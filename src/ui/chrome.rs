@@ -242,4 +242,24 @@ mod tests {
             "if (e.target.closest('.bm-bar-item')) return;\n    e.preventDefault();\n    e.stopPropagation();"
         ));
     }
+
+    #[test]
+    fn performance_memory_saver_controls_are_wired() {
+        let html = chrome_html();
+        for expected in [
+            r#"data-section="performance""#,
+            r#"id="section-performance""#,
+            r#"id="toggle-memory-saver-enabled""#,
+            r#"data-mode="moderate""#,
+            r#"data-mode="balanced""#,
+            r#"data-mode="maximum""#,
+            r#"id="perf-keep-site-input""#,
+            r#"id="perf-keep-sites-list""#,
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing Performance settings UI element: {expected}"
+            );
+        }
+    }
 }

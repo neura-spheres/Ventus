@@ -63,12 +63,15 @@ impl TabManager {
 
     pub fn switch_workspace(&mut self, id: &str) -> bool {
         if self.workspaces.iter().any(|w| w.id == id) {
+            let now = chrono::Utc::now().timestamp_millis();
+            self.touch_active_tab(now);
             self.active_workspace_id = id.to_string();
             let last_active = self
                 .workspace_tabs(id)
                 .max_by_key(|t| t.last_active_at)
                 .map(|t| t.id.clone());
             self.active_tab_id = last_active;
+            self.touch_active_tab(now);
             true
         } else {
             false
@@ -149,7 +152,17 @@ impl TabManager {
         self.tabs.iter_mut().find(|t| t.id == id)
     }
 
+    fn touch_active_tab(&mut self, now: i64) {
+        if let Some(active_id) = self.active_tab_id.as_deref() {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) {
+                tab.last_active_at = now;
+            }
+        }
+    }
+
     pub fn new_tab(&mut self, url: Option<&str>) -> &Tab {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.touch_active_tab(now);
         let ws_id = self.active_workspace_id.clone();
         let url = url.unwrap_or(Tab::new_tab_url());
         let tab = Tab::new(ws_id, url);
@@ -188,6 +201,7 @@ impl TabManager {
     pub fn switch_tab(&mut self, id: &str) -> bool {
         if self.tabs.iter().any(|t| t.id == id) {
             let now = chrono::Utc::now().timestamp_millis();
+            self.touch_active_tab(now);
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                 tab.last_active_at = now;
             }
@@ -269,7 +283,11 @@ impl TabManager {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
             let same_page = same_page_url(&tab.url, url);
             tab.url = url.to_string();
-            if !title.is_empty() && !keep_real_title(same_page, title, &tab.title) {
+            if title.is_empty() {
+                if tab.title.is_empty() || tab.title == "New Tab" || is_url_like(&tab.title) {
+                    tab.title = url.to_string();
+                }
+            } else if !keep_real_title(same_page, title, &tab.title) {
                 tab.title = title.to_string();
             }
             tab.status = crate::browser::tab::TabStatus::Complete;
@@ -355,7 +373,23 @@ fn is_url_like(s: &str) -> bool {
 }
 
 fn same_page_url(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/') == b.trim_end_matches('/')
+    if a.trim_end_matches('/') == b.trim_end_matches('/') {
+        return true;
+    }
+    let (Ok(ua), Ok(ub)) = (url::Url::parse(a), url::Url::parse(b)) else {
+        return false;
+    };
+    let host_of = |u: &url::Url| {
+        u.host_str()
+            .unwrap_or("")
+            .trim_start_matches("www.")
+            .to_ascii_lowercase()
+    };
+    let ha = host_of(&ua);
+    !ha.is_empty()
+        && ha == host_of(&ub)
+        && ua.path().trim_end_matches('/') == ub.path().trim_end_matches('/')
+        && ua.query() == ub.query()
 }
 
 fn keep_real_title(same_page: bool, new_title: &str, current: &str) -> bool {
@@ -492,5 +526,54 @@ mod tests {
         let counts = tabs.workspace_tab_counts();
         assert_eq!(counts.get(&main_id), Some(&2));
         assert_eq!(counts.get(&work_id), Some(&2));
+    }
+
+    #[test]
+    fn switching_away_refreshes_departing_tab_last_active_at() {
+        let mut tabs = TabManager::new();
+        let tab_a = active_id(&tabs);
+        let tab_b = tabs.new_tab(Some("https://example.com")).id.clone();
+
+        // Simulate working inside tab_b for a long time without navigating.
+        tabs.get_tab_mut(&tab_b).unwrap().last_active_at = 1000;
+        assert!(tabs.switch_tab(&tab_a));
+        assert!(tabs.get_tab(&tab_b).unwrap().last_active_at > 1000);
+
+        // Creating a new tab from tab_a must also refresh tab_a's timestamp.
+        tabs.get_tab_mut(&tab_a).unwrap().last_active_at = 1000;
+        let _tab_c = tabs.new_tab(Some("https://example.org")).id.clone();
+        assert!(tabs.get_tab(&tab_a).unwrap().last_active_at > 1000);
+
+        // Switching workspaces must refresh the departing workspace's active tab too.
+        let work_ws = tabs.add_workspace("Work", false, None).id.clone();
+        let current_before_ws = active_id(&tabs);
+        tabs.get_tab_mut(&current_before_ws).unwrap().last_active_at = 1000;
+        assert!(tabs.switch_workspace(&work_ws));
+        assert!(tabs.get_tab(&current_before_ws).unwrap().last_active_at > 1000);
+    }
+
+    #[test]
+    fn replace_tab_nav_preserves_real_title_across_redirects_and_reloads() {
+        let mut tabs = TabManager::new();
+        let id = active_id(&tabs);
+
+        tabs.visit_tab(&id, "https://threads.com", "Threads");
+        // Empty title on reload or redirect keeps the existing real title.
+        tabs.replace_tab_nav(&id, "https://www.threads.com/login", "");
+        assert_eq!(tabs.get_tab(&id).unwrap().title, "Threads");
+
+        // Canonical www. redirect passing the URL as title also keeps the real title.
+        tabs.visit_tab(&id, "https://threads.com", "Threads");
+        tabs.replace_tab_nav(&id, "https://www.threads.com/", "https://www.threads.com/");
+        assert_eq!(tabs.get_tab(&id).unwrap().title, "Threads");
+
+        // If the tab only had a URL fallback title, empty title updates it to the new URL.
+        let url_only_id = tabs.new_tab(None).id.clone();
+        tabs.visit_tab(&url_only_id, "https://threads.com", "");
+        tabs.replace_tab_nav(&url_only_id, "https://www.threads.com/", "");
+        assert_eq!(
+            tabs.get_tab(&url_only_id).unwrap().title,
+            "https://www.threads.com/"
+        );
     }
 }

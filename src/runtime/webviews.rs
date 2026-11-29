@@ -658,15 +658,20 @@ fn suspend_all_for_minimize(
     chrome: &WebView,
     content_views: &HashMap<String, WebView>,
     app_panel_views: &HashMap<String, WebView>,
+    low_memory: bool,
 ) {
     let _ = chrome.set_visible(false);
     for wv in content_views.values() {
         let _ = wv.set_visible(false);
-        set_content_memory_low(wv);
+        if low_memory {
+            set_content_memory_low(wv);
+        }
     }
     for wv in app_panel_views.values() {
         let _ = wv.set_visible(false);
-        set_content_memory_low(wv);
+        if low_memory {
+            set_content_memory_low(wv);
+        }
     }
 }
 
@@ -749,11 +754,23 @@ fn trim_tab_memory(
     allow_idle: bool,
 ) -> TabTrim {
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let enabled = state.settings.performance.memory_saver_enabled;
+    let mode = state.settings.performance.memory_saver_mode;
     let critical = commit_mb <= CRITICAL_COMMIT_MB;
+    let emergency_oom = critical || free_mb <= EMERGENCY_OOM_FREE_MB;
+    let trim_critical = if enabled { critical } else { emergency_oom };
     let pressure_mb = free_mb.min(commit_mb);
     let under_pressure = critical || free_mb <= DISCARD_FREE_MB;
-    let max_live = if under_pressure {
-        max_live_webviews(pressure_mb)
+    let max_live = if !enabled && !emergency_oom {
+        usize::MAX
+    } else if !enabled {
+        if commit_mb <= 256 || free_mb <= 192 {
+            3
+        } else {
+            6
+        }
+    } else if under_pressure {
+        max_live_webviews(mode, pressure_mb)
     } else {
         MAX_PRESERVED_WEBVIEWS
     };
@@ -774,11 +791,16 @@ fn trim_tab_memory(
     let keep_alive = |tab: &crate::browser::tab::Tab| {
         media_keep(tab)
             || is_comm_app(&tab.url)
+            || config::host_matches_keep_active(
+                &tab.url,
+                &state.settings.performance.always_keep_active_sites,
+            )
             || tab_notifications_allowed(&tab.url, &state.settings)
             || view_has_download(&tab.id)
     };
 
-    if allow_idle {
+    if enabled && allow_idle {
+        let sleep_idle = suspend_idle_ms(mode, free_mb);
         let to_sleep: Vec<String> = state
             .tab_manager
             .tabs
@@ -786,12 +808,14 @@ fn trim_tab_memory(
             .filter(|tab| {
                 tab.id != active
                     && !tab.is_neura_page()
+                    && !tab.pinned
+                    && !tab.is_essential
                     && tab.status != crate::browser::tab::TabStatus::Loading
                     && !keep_alive(tab)
                     && content_views.contains_key(&tab.id)
                     && !tab.sleeping
                     && !suspended_tabs.contains(&tab.id)
-                    && (now_ms - tab.last_active_at) >= suspend_idle_ms(free_mb)
+                    && (now_ms - tab.last_active_at) >= sleep_idle
             })
             .map(|tab| tab.id.clone())
             .collect();
@@ -806,12 +830,17 @@ fn trim_tab_memory(
         }
     }
 
+    let allow_discard = under_pressure || mode == config::MemorySaverMode::Maximum;
     let discard_idle = if critical && free_mb > DISCARD_FREE_MB {
-        EMERGENCY_DISCARD_IDLE_MS
+        if mode == config::MemorySaverMode::Maximum {
+            20_000
+        } else {
+            EMERGENCY_DISCARD_IDLE_MS
+        }
     } else {
-        sleep_threshold_ms(free_mb) as i64
+        sleep_threshold_ms(mode, free_mb) as i64
     };
-    let mut to_discard: Vec<String> = if allow_idle && under_pressure {
+    let mut to_discard: Vec<String> = if enabled && allow_idle && allow_discard {
         state
             .tab_manager
             .tabs
@@ -842,7 +871,7 @@ fn trim_tab_memory(
             .filter(|tab| {
                 tab.id != active
                     && !tab.is_neura_page()
-                    && (critical || tab.status != crate::browser::tab::TabStatus::Loading)
+                    && (trim_critical || tab.status != crate::browser::tab::TabStatus::Loading)
                     && !keep_alive(tab)
                     && content_views.contains_key(&tab.id)
                     && !to_discard.iter().any(|id| id == &tab.id)
@@ -896,14 +925,14 @@ fn trim_tab_memory(
             max_live,
             free_mb = if free_mb == u64::MAX { 0 } else { free_mb },
             commit_mb = if commit_mb == u64::MAX { 0 } else { commit_mb },
-            critical,
+            critical = trim_critical,
             "tab memory trim discarded background content views"
         );
     }
     TabTrim {
         changed,
         discarded,
-        critical,
+        critical: trim_critical,
         max_live,
     }
 }
@@ -960,6 +989,7 @@ fn sync_app_panel_views(
     } else {
         None
     };
+    let allow_panel_sleep = state.settings.performance.memory_saver_enabled;
     for (url, wv) in app_panel_views {
         if Some(url.as_str()) == active {
             if let Some(rect) = layout.app_panel_body {
@@ -969,8 +999,12 @@ fn sync_app_panel_views(
                     resume_content_webview(wv);
                 }
             }
-        } else if !suspended.contains(url) && sleep_content_webview(wv) {
-            suspended.insert(url.clone());
+        } else if allow_panel_sleep {
+            if !suspended.contains(url) && sleep_content_webview(wv) {
+                suspended.insert(url.clone());
+            }
+        } else {
+            let _ = wv.set_visible(false);
         }
     }
 }

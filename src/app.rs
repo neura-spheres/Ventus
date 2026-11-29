@@ -2254,6 +2254,26 @@ fn clear_loading_favicon(state: &mut AppState, tab_id: &str) {
     }
 }
 
+fn clear_loading_favicon_if_host_changed(state: &mut AppState, tab_id: &str, next_url: &str) {
+    let host_of = |raw: &str| -> Option<String> {
+        let parsed = url::Url::parse(raw).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return None;
+        }
+        let host = host_key(parsed.host_str());
+        (!host.is_empty()).then_some(host)
+    };
+    let same_host = state
+        .tab_manager
+        .get_tab(tab_id)
+        .and_then(|tab| host_of(&tab.url))
+        .zip(host_of(next_url))
+        .is_some_and(|(a, b)| a == b);
+    if !same_host {
+        clear_loading_favicon(state, tab_id);
+    }
+}
+
 fn navigate_current_tab(url: String, state: &mut AppState, chrome: &WebView) -> Option<TabAction> {
     navigate_current_tab_with_policy(url, state, chrome, state.settings.privacy.https_only)
 }
@@ -2269,11 +2289,11 @@ fn navigate_current_tab_with_policy(
         let raw_url = resolve_navigation_url_with_policy(&url, state, false);
         let resolved_url = secure_nav_url_with_policy(&raw_url, https_only);
         track_https_upgrade(state, &tab_id, &raw_url, &resolved_url);
+        clear_loading_favicon_if_host_changed(state, &tab_id, &resolved_url);
         state.tab_manager.visit_tab(&tab_id, &resolved_url, "");
         if finish_internal_nav(&tab_id, &resolved_url, state, chrome) {
             return Some(TabAction::ContentNavigate(resolved_url));
         }
-        clear_loading_favicon(state, &tab_id);
         state.tab_manager.set_tab_loading(&tab_id, true);
         state.load_progress.insert(tab_id.clone(), 0.0);
         state
@@ -2338,9 +2358,8 @@ fn reload_current_tab(state: &mut AppState, chrome: &WebView) -> Option<TabActio
         return None;
     }
     begin_user_nav(state, chrome, &tab_id);
-    state.tab_manager.replace_tab_nav(&tab_id, &url, &url);
+    state.tab_manager.replace_tab_nav(&tab_id, &url, "");
     state.pending_nav_urls.insert(tab_id.clone(), url.clone());
-    clear_loading_favicon(state, &tab_id);
     state.tab_manager.set_tab_loading(&tab_id, true);
     state.load_recoveries.remove(&load_key(&tab_id, &url));
     state.load_progress.insert(tab_id.clone(), 0.0);
@@ -3809,6 +3828,7 @@ pub fn handle_app_event_inner(
                 tab.played_media = false;
             }
             if new_url {
+                clear_loading_favicon_if_host_changed(state, &tab_id, &clean_url);
                 state
                     .pending_nav_urls
                     .insert(tab_id.clone(), clean_url.clone());
@@ -3826,7 +3846,6 @@ pub fn handle_app_event_inner(
             if track_url {
                 state.history_last_saved.remove(&tab_id);
             }
-            clear_loading_favicon(state, &tab_id);
             state.tab_manager.set_tab_loading(&tab_id, true);
             if new_url || !was_loading {
                 state.load_progress.insert(tab_id.clone(), 0.0);
@@ -3892,9 +3911,7 @@ pub fn handle_app_event_inner(
                         return None;
                     }
                     state.pending_nav_urls.remove(&tab_id);
-                    state
-                        .tab_manager
-                        .replace_tab_nav(&tab_id, &clean_url, &clean_url);
+                    state.tab_manager.replace_tab_nav(&tab_id, &clean_url, "");
                 } else {
                     state.pending_nav_urls.remove(&tab_id);
                 }
@@ -3909,9 +3926,7 @@ pub fn handle_app_event_inner(
                     return None;
                 }
                 state.pending_nav_urls.remove(&tab_id);
-                state
-                    .tab_manager
-                    .replace_tab_nav(&tab_id, &clean_url, &clean_url);
+                state.tab_manager.replace_tab_nav(&tab_id, &clean_url, "");
             }
             if let Some(tab) = state.tab_manager.get_tab(&tab_id) {
                 state.load_recoveries.remove(&load_key(&tab_id, &tab.url));
@@ -4031,9 +4046,7 @@ pub fn handle_app_event_inner(
                     if !can_accept_redirect(state, &tab_id, &clean_url) {
                         return None;
                     }
-                    state
-                        .tab_manager
-                        .replace_tab_nav(&tab_id, &clean_url, &clean_url);
+                    state.tab_manager.replace_tab_nav(&tab_id, &clean_url, "");
                 }
                 state.pending_nav_urls.remove(&tab_id);
                 state.native_loads.remove(&tab_id);
@@ -5841,6 +5854,28 @@ fn handle_save_settings(
         "compact_tabs" => {
             if let Some(v) = value.as_bool() {
                 state.settings.tabs.compact_tabs = v;
+            }
+        }
+        "memory_saver_enabled" => {
+            if let Some(v) = value.as_bool() {
+                state.settings.performance.memory_saver_enabled = v;
+            }
+        }
+        "memory_saver_mode" => {
+            if let Ok(mode) = serde_json::from_value(value.clone()) {
+                state.settings.performance.memory_saver_mode = mode;
+            }
+        }
+        "always_keep_active_sites" => {
+            if let Some(arr) = value.as_array() {
+                let mut seen = std::collections::HashSet::new();
+                state.settings.performance.always_keep_active_sites = arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter_map(crate::config::normalize_keep_active_site)
+                    .filter(|h| seen.insert(h.clone()))
+                    .take(200)
+                    .collect();
             }
         }
         _ => {

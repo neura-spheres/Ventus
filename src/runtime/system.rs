@@ -49,35 +49,75 @@ fn trim_working_set() {
 #[cfg(not(windows))]
 fn trim_working_set() {}
 
-fn sleep_threshold_ms(free_mb: u64) -> u64 {
-    match free_mb {
-        m if m > 8192 => 15 * 60 * 1000,
-        m if m > 4096 => 10 * 60 * 1000,
-        m if m > 2048 => 6 * 60 * 1000,
-        m if m > 1024 => 3 * 60 * 1000,
-        m if m > 512 => 90 * 1000,
-        _ => 30 * 1000,
+fn sleep_threshold_ms(mode: config::MemorySaverMode, free_mb: u64) -> u64 {
+    match mode {
+        config::MemorySaverMode::Moderate => match free_mb {
+            m if m > 4096 => 45 * 60 * 1000,
+            m if m > 2048 => 30 * 60 * 1000,
+            m if m > 1024 => 15 * 60 * 1000,
+            m if m > 512 => 10 * 60 * 1000,
+            _ => 5 * 60 * 1000,
+        },
+        config::MemorySaverMode::Balanced => match free_mb {
+            m if m > 4096 => 30 * 60 * 1000,
+            m if m > 2048 => 15 * 60 * 1000,
+            m if m > 1024 => 8 * 60 * 1000,
+            m if m > 512 => 5 * 60 * 1000,
+            _ => 3 * 60 * 1000,
+        },
+        config::MemorySaverMode::Maximum => match free_mb {
+            m if m > 4096 => 10 * 60 * 1000,
+            m if m > 2048 => 5 * 60 * 1000,
+            m if m > 1024 => 3 * 60 * 1000,
+            m if m > 512 => 90 * 1000,
+            _ => 45 * 1000,
+        },
     }
 }
 
-fn max_live_webviews(free_mb: u64) -> usize {
-    match free_mb {
-        m if m > 8192 => 10,
-        m if m > 4096 => 8,
-        m if m > 2048 => 6,
-        m if m > 1024 => 4,
-        _ => 3,
+fn max_live_webviews(mode: config::MemorySaverMode, free_mb: u64) -> usize {
+    match mode {
+        config::MemorySaverMode::Moderate => match free_mb {
+            m if m > 4096 => 16,
+            m if m > 2048 => 12,
+            m if m > 1024 => 8,
+            _ => 6,
+        },
+        config::MemorySaverMode::Balanced => match free_mb {
+            m if m > 4096 => 12,
+            m if m > 2048 => 10,
+            m if m > 1024 => 6,
+            _ => 4,
+        },
+        config::MemorySaverMode::Maximum => match free_mb {
+            m if m > 4096 => 10,
+            m if m > 2048 => 8,
+            m if m > 1024 => 5,
+            _ => 3,
+        },
     }
 }
 
-fn suspend_idle_ms(free_mb: u64) -> i64 {
-    match free_mb {
-        m if m > 8192 => 180_000,
-        m if m > 4096 => 120_000,
-        m if m > 2048 => 75_000,
-        m if m > 1024 => 45_000,
-        m if m > 512 => 25_000,
-        _ => 12_000,
+fn suspend_idle_ms(mode: config::MemorySaverMode, free_mb: u64) -> i64 {
+    match mode {
+        config::MemorySaverMode::Moderate => match free_mb {
+            m if m > 4096 => 30 * 60 * 1000,
+            m if m > 2048 => 20 * 60 * 1000,
+            m if m > 1024 => 10 * 60 * 1000,
+            _ => 5 * 60 * 1000,
+        },
+        config::MemorySaverMode::Balanced => match free_mb {
+            m if m > 4096 => 15 * 60 * 1000,
+            m if m > 2048 => 10 * 60 * 1000,
+            m if m > 1024 => 5 * 60 * 1000,
+            _ => 2 * 60 * 1000,
+        },
+        config::MemorySaverMode::Maximum => match free_mb {
+            m if m > 4096 => 5 * 60 * 1000,
+            m if m > 2048 => 3 * 60 * 1000,
+            m if m > 1024 => 90 * 1000,
+            _ => 30 * 1000,
+        },
     }
 }
 
@@ -572,5 +612,33 @@ mod clipboard_tests {
             let _ = DestroyWindow(owner);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod memory_saver_policy_tests {
+    use super::*;
+
+    #[test]
+    fn memory_saver_modes_order_thresholds_monotonically() {
+        for free_mb in [256, 768, 1500, 3000, 8192] {
+            let mod_suspend = suspend_idle_ms(config::MemorySaverMode::Moderate, free_mb);
+            let bal_suspend = suspend_idle_ms(config::MemorySaverMode::Balanced, free_mb);
+            let max_suspend = suspend_idle_ms(config::MemorySaverMode::Maximum, free_mb);
+            assert!(mod_suspend > bal_suspend);
+            assert!(bal_suspend > max_suspend);
+
+            let mod_discard = sleep_threshold_ms(config::MemorySaverMode::Moderate, free_mb);
+            let bal_discard = sleep_threshold_ms(config::MemorySaverMode::Balanced, free_mb);
+            let max_discard = sleep_threshold_ms(config::MemorySaverMode::Maximum, free_mb);
+            assert!(mod_discard > bal_discard);
+            assert!(bal_discard > max_discard);
+
+            let mod_live = max_live_webviews(config::MemorySaverMode::Moderate, free_mb);
+            let bal_live = max_live_webviews(config::MemorySaverMode::Balanced, free_mb);
+            let max_live = max_live_webviews(config::MemorySaverMode::Maximum, free_mb);
+            assert!(mod_live >= bal_live);
+            assert!(bal_live >= max_live);
+        }
     }
 }

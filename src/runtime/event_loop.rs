@@ -462,7 +462,9 @@
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowMinimize)) => {
                 tracing::info!(target: "ventus::window", action = "minimize", "window action");
                 window.set_minimized(true);
-                trim_working_set();
+                if state.settings.performance.memory_saver_enabled {
+                    trim_working_set();
+                }
             }
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowMaximize)) => {
@@ -672,7 +674,10 @@
             }
 
             Event::UserEvent(AppEvent::AppPanelSleep { id }) => {
-                if id == app_panel_sleep_id && !state.app_sidebar_open {
+                if id == app_panel_sleep_id
+                    && !state.app_sidebar_open
+                    && state.settings.performance.memory_saver_enabled
+                {
                     app_panel_sleep_id = 0;
                     app_panel_sleep_task = None;
                     let count = app_panel_views.len();
@@ -1229,9 +1234,47 @@
                     AppEvent::Chrome(ChromeCommand::SaveSettings { key, .. })
                         if key == "strict_permissions"
                 );
+                let perf_settings_changed = matches!(
+                    &app_event,
+                    AppEvent::Chrome(ChromeCommand::SaveSettings { key, .. })
+                        if key == "memory_saver_enabled" || key == "always_keep_active_sites"
+                );
                 let cover_before = state.content_cover_open;
                 let app_was_open = state.app_sidebar_open;
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                if perf_settings_changed {
+                    let enabled = state.settings.performance.memory_saver_enabled;
+                    let sites = &state.settings.performance.always_keep_active_sites;
+                    let to_wake: Vec<String> = suspended_tabs
+                        .iter()
+                        .filter(|id| {
+                            !enabled
+                                || state
+                                    .tab_manager
+                                    .get_tab(id)
+                                    .is_some_and(|tab| config::host_matches_keep_active(&tab.url, sites))
+                        })
+                        .cloned()
+                        .collect();
+                    let woke_any = !to_wake.is_empty();
+                    for id in to_wake {
+                        suspended_tabs.remove(&id);
+                        if let Some(wv) = content_views.get(&id) {
+                            resume_content_webview(wv);
+                        }
+                        state.tab_manager.wake_tab(&id);
+                    }
+                    if !enabled {
+                        for url in app_panel_suspended.drain() {
+                            if let Some(wv) = app_panel_views.get(&url) {
+                                resume_content_webview(wv);
+                            }
+                        }
+                    }
+                    if woke_any {
+                        state.push_state_to_chrome(&chrome);
+                    }
+                }
                 if app_was_open && !state.app_sidebar_open {
                     if let Some(task) = app_panel_sleep_task.take() {
                         task.abort();
@@ -2947,8 +2990,16 @@
                 if size.width == 0 || size.height == 0 || window.is_minimized() {
                     if !state.minimized {
                         state.minimized = true;
-                        suspend_all_for_minimize(&chrome, &content_views, &app_panel_views);
-                        trim_working_set();
+                        let low_mem = state.settings.performance.memory_saver_enabled;
+                        suspend_all_for_minimize(
+                            &chrome,
+                            &content_views,
+                            &app_panel_views,
+                            low_mem,
+                        );
+                        if low_mem {
+                            trim_working_set();
+                        }
                     }
                     return;
                 }

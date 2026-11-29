@@ -388,6 +388,13 @@ button,input,select,textarea{font-family:var(--font)}
 #horizontal-tab-list .tab-close{opacity:0}
 #horizontal-tab-list .tab-item:hover .tab-close,
 #horizontal-tab-list .tab-item.active .tab-close{opacity:1}
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned){padding-inline:6px;gap:4px}
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned) .tab-audio-btn,
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned) .tab-close{width:16px;height:16px}
+#horizontal-tab-list.narrow-tabs .tab-item:not(.active):not(:hover):not(.pinned) .tab-close{display:none}
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn, .tab-sleep-icon) .tab-info{display:none}
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn, .tab-sleep-icon) .tab-audio-btn,
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn, .tab-sleep-icon) .tab-sleep-icon{margin-left:auto}
 #horizontal-tab-list .tab-item.pinned{
   width:34px;min-width:34px;max-width:34px;flex:0 0 34px;padding:0;justify-content:center;
 }
@@ -396,10 +403,9 @@ button,input,select,textarea{font-family:var(--font)}
 #horizontal-tab-list .tab-item.pinned .tab-audio-btn{display:none}
 #horizontal-tab-list .tab-item.pinned::before{top:4px;right:4px}
 #horizontal-tab-list .tab-item.active{
-  height:34px;min-height:34px;margin-bottom:0;padding-bottom:4px;border:0;
+  height:34px;min-height:34px;margin-bottom:0;padding-bottom:4px;border:0 solid transparent;
   border-radius:10px 10px 0 0;background:var(--chrome-bg);box-shadow:none;z-index:2;
 }
-#horizontal-tab-list .tab-item.active.loading{animation:none}
 #horizontal-tab-list .tab-item.active::before,
 #horizontal-tab-list .tab-item.active::after{
   content:'';position:absolute;bottom:0;top:auto;
@@ -1545,6 +1551,13 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 }
 .tab-favicon{width:14px;height:14px;border-radius:3px;flex-shrink:0;object-fit:contain}
 .tab-favicon.loading{opacity:0.4}
+.tab-spinner{
+  width:14px;height:14px;flex-shrink:0;border-radius:50%;
+  border:1.75px solid color-mix(in srgb,var(--text-muted) 28%,transparent);
+  border-top-color:var(--accent);
+  animation:tab-spin 0.75s linear infinite;
+}
+@keyframes tab-spin{to{transform:rotate(360deg)}}
 .tab-info{flex:1;min-width:0}
 .tab-title{
   font-size:12px;font-weight:500;color:var(--text);
@@ -1564,8 +1577,6 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 }
 .tab-item:hover .tab-close{opacity:1}
 .tab-close:hover{background:rgba(239,68,68,0.15);color:#f87171}
-.tab-item.loading{animation:tab-chip-pulse 1.8s ease-in-out infinite}
-.tab-item.active.loading{animation:tab-chip-pulse-active 1.8s ease-in-out infinite}
 
 .tab-layout-picker{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .tab-layout-option{
@@ -2386,6 +2397,54 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   width:100%;height:44px;border-radius:8px;margin-bottom:10px;
 }
 .theme-card .theme-name{font-size:12px;font-weight:500;color:var(--text)}
+
+/* performance / memory saver */
+.perf-mode-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.perf-mode-card{
+  display:flex;align-items:flex-start;gap:12px;
+  padding:12px 14px;border-radius:10px;
+  border:1px solid var(--modal-border);background:var(--modal-bg-2);
+  cursor:pointer;transition:border-color var(--transition),background var(--transition);
+}
+.perf-mode-card:hover{border-color:var(--text-muted)}
+.perf-mode-card.selected{border-color:var(--accent);background:rgba(99,102,241,0.1)}
+[data-theme="light"] .perf-mode-card.selected{background:rgba(85,87,232,0.08)}
+.perf-mode-radio{
+  width:16px;height:16px;border-radius:50%;flex-shrink:0;margin-top:2px;
+  border:2px solid var(--text-muted);position:relative;transition:border-color var(--transition);
+}
+.perf-mode-card.selected .perf-mode-radio{border-color:var(--accent)}
+.perf-mode-card.selected .perf-mode-radio::after{
+  content:'';position:absolute;inset:3px;border-radius:50%;background:var(--accent);
+}
+.perf-mode-body{flex:1;min-width:0}
+.perf-mode-title{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--text)}
+.perf-mode-desc{font-size:11px;color:var(--text-muted);margin-top:3px;line-height:1.45}
+.perf-mode-badge{
+  font-size:10px;font-weight:600;padding:2px 7px;border-radius:999px;
+  background:var(--accent-dim);color:var(--accent);
+}
+.perf-sites-box{
+  margin-top:16px;padding:12px 14px;background:var(--bg);
+  border-radius:var(--radius-sm);border:1px solid var(--border-subtle);
+}
+.perf-sites-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px}
+.perf-sites-title{font-size:13px;font-weight:500;color:var(--text)}
+.perf-sites-desc{font-size:11px;color:var(--text-muted);margin-top:2px;line-height:1.4}
+.perf-sites-add{display:flex;gap:8px;margin:10px 0}
+.perf-sites-add .settings-input{flex:1;min-width:0}
+.perf-sites-list{display:flex;flex-direction:column;gap:4px}
+.perf-site-row{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 10px;border-radius:8px;
+  background:var(--modal-bg-2);border:1px solid var(--modal-border);
+}
+.perf-site-host{font-size:12px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.perf-site-remove{
+  background:none;border:none;color:var(--text-muted);cursor:pointer;
+  padding:2px 6px;font-size:11px;border-radius:4px;transition:background var(--transition),color var(--transition);
+}
+.perf-site-remove:hover{background:var(--danger-dim,rgba(239,68,68,0.15));color:var(--danger,#ef4444)}
 
 /* onboarding ──────────────────────────────────────────────────────────────â”€ */
 #onboarding-overlay{
@@ -3765,10 +3824,10 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .dev-warn{
   display:flex;align-items:flex-start;gap:9px;
   margin-top:10px;padding:11px 14px;
-  font-size:12px;line-height:1.5;color:var(--text-muted);
-  background:var(--modal-bg-2);border:1px solid var(--modal-border);border-radius:11px;
+  font-size:12px;line-height:1.5;color:color-mix(in srgb,var(--warning) 82%,var(--text));
+  background:var(--warning-dim);border:1px solid color-mix(in srgb,var(--warning) 35%,transparent);border-radius:11px;
 }
-.dev-warn svg{flex-shrink:0;margin-top:1px;color:var(--accent)}
+.dev-warn svg{flex-shrink:0;margin-top:1px;color:var(--warning)}
 .dev-group-title{
   font-size:12px;font-weight:600;color:var(--text-muted);
   text-transform:uppercase;letter-spacing:0.04em;
@@ -3923,8 +3982,6 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 @keyframes bounce{0%,80%,100%{transform:scale(0.8);opacity:0.5}40%{transform:scale(1);opacity:1}}
 @keyframes slide-up{from{transform:translateY(10px);opacity:0}to{transform:translateY(0);opacity:1}}
-@keyframes tab-chip-pulse{0%,100%{background:transparent}50%{background:var(--bg-hover)}}
-@keyframes tab-chip-pulse-active{0%,100%{background:var(--accent-dim)}50%{background:var(--accent-dim2,color-mix(in srgb,var(--accent) 22%,transparent))}}
 @keyframes fade-in{from{opacity:0}to{opacity:1}}
 /* Ventus-specific animations */
 @keyframes ventus-fade-up{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
@@ -4884,6 +4941,7 @@ svg{display:block;flex-shrink:0}
       <div class="settings-nav-group">AI</div>
       <div class="settings-nav-item" data-section="ai" onclick="switchSettings('ai')">AI Providers</div>
       <div class="settings-nav-group">System</div>
+      <div class="settings-nav-item" data-section="performance" onclick="switchSettings('performance')">Performance</div>
       <div class="settings-nav-item" data-section="privacy" onclick="switchSettings('privacy')">Privacy</div>
       <div class="settings-nav-item" data-section="report" onclick="switchSettings('report')">Report a problem</div>
       <div class="settings-nav-item" data-section="keyboard" onclick="switchSettings('keyboard')">Keyboard</div>
@@ -5309,6 +5367,61 @@ svg{display:block;flex-shrink:0}
           <div class="hint">Use Gemini or a compatible generateContent endpoint.</div>
         </div>
         <button class="ob-btn-primary" onclick="saveAiSettings()">Save AI Settings</button>
+      </div>
+
+      <div class="settings-section" id="section-performance">
+        <h2>Performance</h2>
+        <p class="subtitle">Manage how Ventus frees memory from inactive tabs</p>
+        <div class="settings-toggle">
+          <div class="settings-toggle-info">
+            <div class="toggle-title">Memory Saver</div>
+            <div class="toggle-desc">When on, Ventus frees memory from inactive tabs so active tabs and other apps run smoothly. Inactive tabs automatically reload or wake when you switch back to them.</div>
+          </div>
+          <div class="toggle-switch on" id="toggle-memory-saver-enabled" onclick="toggleSetting('memory_saver_enabled')"></div>
+        </div>
+        <div id="memory-saver-options" style="margin:12px 0 4px">
+          <div style="font-size:12px;font-weight:600;color:var(--text);margin-bottom:4px">Memory savings mode</div>
+          <div class="perf-mode-list">
+            <div class="perf-mode-card" data-mode="moderate" onclick="setMemorySaverMode('moderate')">
+              <div class="perf-mode-radio"></div>
+              <div class="perf-mode-body">
+                <div class="perf-mode-title">Moderate</div>
+                <div class="perf-mode-desc">Sleeps inactive tabs after 5–30 min depending on free RAM. Keeps background tabs responsive longer.</div>
+              </div>
+            </div>
+            <div class="perf-mode-card selected" data-mode="balanced" onclick="setMemorySaverMode('balanced')">
+              <div class="perf-mode-radio"></div>
+              <div class="perf-mode-body">
+                <div class="perf-mode-title">Balanced <span class="perf-mode-badge">Recommended</span></div>
+                <div class="perf-mode-desc">Sleeps inactive tabs after 2–15 min depending on free RAM. Best balance of memory savings and browsing smoothness.</div>
+              </div>
+            </div>
+            <div class="perf-mode-card" data-mode="maximum" onclick="setMemorySaverMode('maximum')">
+              <div class="perf-mode-radio"></div>
+              <div class="perf-mode-body">
+                <div class="perf-mode-title">Maximum</div>
+                <div class="perf-mode-desc">Sleeps inactive tabs after 30 s–5 min and discards idle tabs sooner. Best when running many tabs or low on RAM.</div>
+              </div>
+            </div>
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.5">Pinned tabs, tabs playing media, active downloads, and communication apps stay active automatically. Emergency out-of-memory protection remains active if system memory runs critically low.</div>
+        </div>
+        <div class="perf-sites-box">
+          <div class="perf-sites-head">
+            <div>
+              <div class="perf-sites-title">Always keep these sites active</div>
+              <div class="perf-sites-desc">Tabs on these sites (including subdomains) won't be slept or discarded automatically.</div>
+            </div>
+            <button type="button" class="settings-btn-sm" id="perf-add-current-site" onclick="addCurrentKeepActiveSite()" style="display:none">Add current site</button>
+          </div>
+          <div class="perf-sites-add">
+            <input class="settings-input" id="perf-keep-site-input" type="text" placeholder="example.com or https://app.example.com" onkeydown="if(event.key==='Enter'){event.preventDefault();addKeepActiveSite();}">
+            <button type="button" class="settings-btn" onclick="addKeepActiveSite()">Add</button>
+          </div>
+          <div class="perf-sites-list" id="perf-keep-sites-list">
+            <div style="font-size:12px;color:var(--text-muted);font-style:italic">No sites added</div>
+          </div>
+        </div>
       </div>
 
       <div class="settings-section" id="section-privacy">
@@ -7046,6 +7159,23 @@ function showWsPopDelete() {
   if (wsId) deleteWorkspace(null, wsId);
 }
 
+function formatTabTitle(tab) {
+  const url = (tab && tab.url) || '';
+  const raw = (tab && tab.title ? String(tab.title).trim() : '');
+  if (url === 'neura://newtab') return 'New Tab';
+  if (url.startsWith('neura://')) return raw || 'Ventus';
+  if (raw && raw !== 'New Tab' && !/^https?:\/\//i.test(raw)) return raw;
+  const target = /^https?:\/\//i.test(raw) ? raw : url;
+  if (/^https?:\/\//i.test(target)) {
+    try {
+      const u = new URL(target);
+      const host = (u.hostname || '').replace(/^www\./i, '');
+      if (host) return host;
+    } catch {}
+  }
+  return raw || (tab && tab.status === 'loading' ? 'Loading...' : 'New Tab');
+}
+
 function tabRowHtml(tab, activeId, entering) {
   const active = tab.id === activeId ? 'active' : '';
   const loading = tab.status === 'loading' ? 'loading' : '';
@@ -7056,10 +7186,12 @@ function tabRowHtml(tab, activeId, entering) {
   const ent = entering ? 'tab-enter' : '';
   const iconCands = tabFaviconCandidates(tab);
   const icon = iconCands.shift() || '';
-  const fallback = tabFallbackIcon(loading, !!icon);
-  const faviconEl = icon
-    ? `<img class="tab-favicon ${loading}" src="${escAttr(icon)}" data-fbs="${escAttr(iconCands.join('|'))}" alt="" onerror="tabFaviconError(this)">${fallback}`
-    : fallback;
+  const fallback = tabFallbackIcon('', !!icon);
+  const faviconEl = loading
+    ? '<span class="tab-spinner" aria-hidden="true"></span>'
+    : (icon
+      ? `<img class="tab-favicon" src="${escAttr(icon)}" data-fbs="${escAttr(iconCands.join('|'))}" alt="" onerror="tabFaviconError(this)">${fallback}`
+      : fallback);
   const showAudioBtn = tab.is_media_active || tab.is_audio_playing || tab.is_muted;
   const audioTitle = tab.is_muted ? 'Unmute tab' : 'Mute tab';
   const audioSvg = tab.is_muted
@@ -7074,7 +7206,7 @@ function tabRowHtml(tab, activeId, entering) {
   return `<div class="tab-item ${active} ${loading} ${pinned} ${audioPlaying} ${tabMuted} ${sleeping} ${ent}" draggable="true" data-reorder-id="${escAttr(tab.id)}" data-nav-url="${escAttr(tab.url)}" onclick="switchTab('${tab.id}')" oncontextmenu="tabContextMenu(event,'${tab.id}')">
       ${faviconEl}
       <div class="tab-info">
-        <div class="tab-title">${escHtml(tab.title || 'New Tab')}</div>
+        <div class="tab-title">${escHtml(formatTabTitle(tab))}</div>
         <div class="tab-url">${escHtml(formatDisplayUrl(tab.url))}</div>
       </div>
       ${tab.discarded ? sleepIcon : audioBtn}
@@ -7225,6 +7357,7 @@ function sizeHorizontalTabs() {
     ? Math.max(72, Math.min(154, Math.floor(available / normal)))
     : 72;
   list.style.setProperty('--horizontal-tab-width', width + 'px');
+  list.classList.toggle('narrow-tabs', width < 96);
 }
 
 function animateClosedHorizontalTabs(nextIds) {
@@ -9099,6 +9232,10 @@ function rememberSetting(key, value) {
     if (!state.settings.downloads) state.settings.downloads = {};
     state.settings.downloads.default_folder = value;
   }
+  if (key === 'memory_saver_mode' || key === 'always_keep_active_sites') {
+    if (!state.settings.performance) state.settings.performance = {};
+    state.settings.performance[key] = value;
+  }
   if (['openai_base_url','anthropic_base_url','gemini_base_url','openai_use_responses_api','reasoning_effort'].includes(key)) {
     if (!state.settings.ai) state.settings.ai = {};
     state.settings.ai[key] = value;
@@ -9175,6 +9312,7 @@ function populateSettingsPanel() {
   setToggleEl('toggle-new-tab-show-quick-links', nt.show_quick_links !== false);
   syncNewtabSettingsUI();
   syncSecureDnsSettingsUI();
+  syncPerformanceSettingsUI();
   renderAdBlockExceptions(priv.ad_blocker_exceptions || []);
   updateProviderDdUI(normalizeAiProvider(ai.default_provider || 'openai'));
   setInputValue('set-openai-base-url', ai.openai_base_url || 'https://api.openai.com/v1');
@@ -9208,6 +9346,94 @@ function syncSecureDnsSettingsUI() {
   }
   const custom = document.getElementById('secure-dns-custom-row');
   if (custom) custom.style.display = provider === 'custom' ? 'block' : 'none';
+}
+function normalizeKeepSiteInput(raw) {
+  let s = String(raw || '').trim();
+  if (!s || /\s/.test(s)) return '';
+  if (!/:\/\//.test(s)) s = 'https://' + s.replace(/^\*\./, '').replace(/^\.+/, '');
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    const host = u.hostname.replace(/\.+$/, '').toLowerCase();
+    return host && !host.includes('*') ? host : '';
+  } catch {
+    return '';
+  }
+}
+function currentKeepableHost() {
+  const url = state.active_url || '';
+  if (!/^https?:\/\//i.test(url)) return '';
+  return normalizeKeepSiteInput(url);
+}
+function setMemorySaverMode(mode) {
+  saveSetting('memory_saver_mode', mode);
+  syncPerformanceSettingsUI();
+}
+function renderKeepActiveSites(sites) {
+  const list = document.getElementById('perf-keep-sites-list');
+  if (!list) return;
+  if (!sites || sites.length === 0) {
+    list.innerHTML = '<div style="font-size:12px;color:var(--text-muted);font-style:italic">No sites added</div>';
+    return;
+  }
+  list.innerHTML = sites.map(host => `
+    <div class="perf-site-row">
+      <span class="perf-site-host">${escHtml(host)}</span>
+      <button type="button" class="perf-site-remove" data-remove-keep-active-site="${escAttr(host)}" title="Remove site">✕</button>
+    </div>`).join('');
+}
+function syncPerformanceSettingsUI() {
+  const perf = ((state.settings || {}).performance) || {};
+  const enabled = perf.memory_saver_enabled !== false;
+  const mode = perf.memory_saver_mode || 'balanced';
+  const sites = Array.isArray(perf.always_keep_active_sites) ? perf.always_keep_active_sites : [];
+  setToggleEl('toggle-memory-saver-enabled', enabled);
+  const box = document.getElementById('memory-saver-options');
+  if (box) {
+    box.style.opacity = enabled ? '1' : '0.55';
+    box.style.pointerEvents = enabled ? '' : 'none';
+  }
+  document.querySelectorAll('#section-performance .perf-mode-card').forEach(card => {
+    card.classList.toggle('selected', card.dataset.mode === mode);
+  });
+  renderKeepActiveSites(sites);
+  const curHost = currentKeepableHost();
+  const curBtn = document.getElementById('perf-add-current-site');
+  if (curBtn) {
+    const canAddCur = !!curHost && !sites.includes(curHost);
+    curBtn.style.display = canAddCur ? '' : 'none';
+    curBtn.title = canAddCur ? 'Add ' + curHost : '';
+  }
+}
+function commitKeepActiveSite(host) {
+  const perf = ((state.settings || {}).performance) || {};
+  const existing = Array.isArray(perf.always_keep_active_sites) ? perf.always_keep_active_sites : [];
+  if (!existing.includes(host)) {
+    saveSetting('always_keep_active_sites', [...existing, host]);
+  }
+  syncPerformanceSettingsUI();
+}
+function addKeepActiveSite() {
+  const input = document.getElementById('perf-keep-site-input');
+  if (!input) return;
+  const host = normalizeKeepSiteInput(input.value);
+  if (!host) {
+    toast('Enter a valid website host or URL (e.g. docs.google.com)', 'error');
+    return;
+  }
+  input.value = '';
+  commitKeepActiveSite(host);
+}
+function addCurrentKeepActiveSite() {
+  const host = currentKeepableHost();
+  if (host) commitKeepActiveSite(host);
+}
+function removeKeepActiveSite(host) {
+  const perf = ((state.settings || {}).performance) || {};
+  const next = (Array.isArray(perf.always_keep_active_sites) ? perf.always_keep_active_sites : [])
+    .filter(item => item !== host);
+  saveSetting('always_keep_active_sites', next);
+  syncPerformanceSettingsUI();
 }
 function syncNewtabSettingsUI() {
   const nt = newtabSettings();
@@ -12797,6 +13023,7 @@ function switchSettings(sec) {
   }
   if (sec === 'bookmarks') renderBookmarks();
   if (sec === 'downloads') renderDownloads();
+  if (sec === 'performance') syncPerformanceSettingsUI();
   if (sec === 'account') { renderAccountPanel(); send('GetAccountState'); }
 }
 
@@ -13048,6 +13275,12 @@ function toggleSetting(key) {
     if (!state.settings.privacy) state.settings.privacy = {};
     state.settings.privacy.secure_dns_enabled = val;
     syncSecureDnsSettingsUI();
+  }
+  if (key === 'memory_saver_enabled') {
+    if (!state.settings) state.settings = {};
+    if (!state.settings.performance) state.settings.performance = {};
+    state.settings.performance.memory_saver_enabled = val;
+    syncPerformanceSettingsUI();
   }
   if (['https_only','block_third_party_cookies','storage_partitioning','fingerprint_protection','strict_permissions'].includes(key)) {
     if (!state.settings) state.settings = {};
@@ -16007,6 +16240,13 @@ function handleDelegatedListClick(e) {
     e.preventDefault();
     e.stopPropagation();
     deleteHistoryEntry(Number(deleteHistory.dataset.deleteHistoryId));
+    return;
+  }
+  const removeKeepSite = e.target.closest('[data-remove-keep-active-site]');
+  if (removeKeepSite) {
+    e.preventDefault();
+    e.stopPropagation();
+    removeKeepActiveSite(removeKeepSite.dataset.removeKeepActiveSite);
     return;
   }
   const shortcut = e.target.closest('[data-shortcut-url]');

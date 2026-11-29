@@ -1835,9 +1835,12 @@ fn sync_content_views(
     resize_only: bool,
 ) {
     if state.minimized {
+        let low_memory = state.settings.performance.memory_saver_enabled;
         for wv in content_views.values() {
             let _ = wv.set_visible(false);
-            set_content_memory_low(wv);
+            if low_memory {
+                set_content_memory_low(wv);
+            }
         }
         return;
     }
@@ -1874,13 +1877,11 @@ fn sync_content_views(
         if id == active_id {
             continue;
         }
-        set_content_memory_low(wv);
         let _ = wv.set_visible(false);
     }
 
     if active_is_neura_page {
         if let Some(wv) = content_views.get(active_id) {
-            set_content_memory_low(wv);
             let _ = wv.set_visible(false);
         }
     }

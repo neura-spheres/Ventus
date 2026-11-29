@@ -691,6 +691,74 @@ pub struct ProviderConfig {
     pub max_tokens: u32,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySaverMode {
+    Moderate,
+    #[default]
+    Balanced,
+    Maximum,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PerformanceSettings {
+    pub memory_saver_enabled: bool,
+    pub memory_saver_mode: MemorySaverMode,
+    pub always_keep_active_sites: Vec<String>,
+}
+
+impl Default for PerformanceSettings {
+    fn default() -> Self {
+        Self {
+            memory_saver_enabled: true,
+            memory_saver_mode: MemorySaverMode::Balanced,
+            always_keep_active_sites: Vec::new(),
+        }
+    }
+}
+
+/// Normalize a user-supplied hostname or URL for `always_keep_active_sites`.
+pub fn normalize_keep_active_site(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let u = if s.contains("://") {
+        url::Url::parse(s).ok()?
+    } else {
+        let s = s.trim_start_matches("*.").trim_start_matches('.');
+        url::Url::parse(&format!("https://{s}")).ok()?
+    };
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty() && !host.contains('*')).then_some(host)
+}
+
+/// Return true if `url`'s host matches any normalized site (exact host or subdomain) in `sites`.
+pub fn host_matches_keep_active(url: &str, sites: &[String]) -> bool {
+    if sites.is_empty() {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    else {
+        return false;
+    };
+    sites
+        .iter()
+        .any(|s| host == *s || host.ends_with(&format!(".{s}")))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -704,6 +772,7 @@ pub struct AppSettings {
     pub privacy: PrivacySettings,
     pub downloads: DownloadSettings,
     pub ai: AiSettings,
+    pub performance: PerformanceSettings,
     pub window_width: u32,
     pub window_height: u32,
     pub window_x: Option<i32>,
@@ -733,6 +802,7 @@ impl Default for AppSettings {
             privacy: PrivacySettings::default(),
             downloads: DownloadSettings::default(),
             ai: AiSettings::default(),
+            performance: PerformanceSettings::default(),
             window_width: 1400,
             window_height: 900,
             window_x: None,
@@ -780,6 +850,77 @@ mod tests {
             settings.privacy.secure_dns_mode,
             super::SecureDnsMode::Secure
         );
+        assert!(settings.performance.memory_saver_enabled);
+        assert_eq!(
+            settings.performance.memory_saver_mode,
+            super::MemorySaverMode::Balanced
+        );
+        assert!(settings.performance.always_keep_active_sites.is_empty());
+    }
+
+    #[test]
+    fn normalize_keep_active_site_handles_urls_wildcards_and_invalid_inputs() {
+        assert_eq!(
+            super::normalize_keep_active_site("Example.COM"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            super::normalize_keep_active_site("https://App.Example.com:8443/path?x=1#top"),
+            Some("app.example.com".to_string())
+        );
+        assert_eq!(
+            super::normalize_keep_active_site("*.Example.com/foo"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            super::normalize_keep_active_site("http://localhost:3000"),
+            Some("localhost".to_string())
+        );
+        assert_eq!(
+            super::normalize_keep_active_site("localhost:3000"),
+            Some("localhost".to_string())
+        );
+        for invalid in [
+            "",
+            "   ",
+            "bad host.com",
+            "https://",
+            "*.",
+            "foo.*.bar",
+            "neura://settings",
+        ] {
+            assert_eq!(
+                super::normalize_keep_active_site(invalid),
+                None,
+                "expected None for {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_matches_keep_active_checks_exact_subdomain_and_scheme() {
+        let sites = vec!["example.com".to_string(), "localhost".to_string()];
+        assert!(super::host_matches_keep_active(
+            "https://example.com/page",
+            &sites
+        ));
+        assert!(super::host_matches_keep_active(
+            "https://docs.example.com/edit",
+            &sites
+        ));
+        assert!(super::host_matches_keep_active(
+            "http://localhost:5173/",
+            &sites
+        ));
+        assert!(!super::host_matches_keep_active(
+            "https://notexample.com",
+            &sites
+        ));
+        assert!(!super::host_matches_keep_active("neura://newtab", &sites));
+        assert!(!super::host_matches_keep_active(
+            "neura://example.com",
+            &sites
+        ));
     }
 
     #[test]
