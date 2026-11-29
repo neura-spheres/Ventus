@@ -134,7 +134,7 @@ impl AppLayout {
             0.0
         };
 
-        let rows = ui::chrome::ChromeRows::for_settings(&state.settings);
+        let rows = ui::chrome::ChromeRows::for_state(state);
         let toolbar_css_h = f64::from(rows.total()).min(logical_h.max(1.0));
         let sidebar_w = logical_to_physical(sidebar_css_w, scale);
 
@@ -1002,18 +1002,32 @@ fn apply_layout(
     config: &LayoutConfig,
     window: &tao::window::Window,
 ) {
+    apply_layout_inner(chrome, chrome_hwnd, content_views, state, config, window, false);
+}
+
+fn apply_layout_inner(
+    chrome: &WebView,
+    chrome_hwnd: Option<isize>,
+    content_views: &HashMap<String, WebView>,
+    state: &AppState,
+    config: &LayoutConfig,
+    window: &tao::window::Window,
+    resize_only: bool,
+) {
     let layout = AppLayout::calculate(
         layout_size(window, state),
         window.scale_factor(),
         state,
         config,
     );
-    sync_content_views(content_views, state, layout);
+    sync_content_views(content_views, state, layout, resize_only);
     #[cfg(windows)]
     sync_content_clip(content_views, state, layout);
     sync_chrome(chrome, chrome_hwnd, state, layout);
     #[cfg(windows)]
-    sync_content_z_order(content_views, chrome_hwnd, state, true);
+    if !resize_only {
+        sync_content_z_order(content_views, chrome_hwnd, state, true);
+    }
     #[cfg(windows)]
     native_inspector::sync_hosted(state, layout, chrome_hwnd);
 }
@@ -1249,13 +1263,27 @@ mod layout_shortcut_tests {
             for compact in [true, false] {
                 state.settings.tabs.compact_tabs = compact;
                 let layout = AppLayout::calculate(PhysicalSize::new(1250, 750), 1.25, &state, &config);
-                let top = (if compact { 64 } else { 84 }) + if bookmarks { 30 } else { 0 };
+                let top = (if compact { 62 } else { 84 }) + if bookmarks { 30 } else { 0 };
                 let pixels = logical_to_physical(f64::from(top), 1.25);
                 assert_eq!(layout.toolbar_h, pixels);
                 assert_eq!(layout.content.y, pixels as i32);
                 assert_eq!(layout.content.height, 750 - pixels);
             }
         }
+
+        state.settings.tabs.compact_tabs = false;
+        state.settings.appearance.show_bookmarks_bar = true;
+        state.settings.appearance.bookmarks_bar_new_tab_only = true;
+        let nt_layout = AppLayout::calculate(PhysicalSize::new(1000, 600), 1.0, &state, &config);
+        assert_eq!(nt_layout.toolbar_h, 114);
+        assert_eq!(nt_layout.content.y, 114);
+        assert_eq!(nt_layout.content.height, 486);
+
+        state.tab_manager.visit_tab(&tab_id, "https://example.com", "Example");
+        let web_layout = AppLayout::calculate(PhysicalSize::new(1000, 600), 1.0, &state, &config);
+        assert_eq!(web_layout.toolbar_h, 84);
+        assert_eq!(web_layout.content.y, 84);
+        assert_eq!(web_layout.content.height, 516);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1467,6 +1495,165 @@ fn keep_frameless(window: &tao::window::Window) {
 }
 
 #[cfg(windows)]
+const RESIZE_BORDER_SUBCLASS_ID: usize = 0x5645_4E54;
+
+#[cfg(windows)]
+fn nc_resize_hit_test(
+    cx: i32,
+    cy: i32,
+    client: (i32, i32, i32, i32),
+    window: (i32, i32, i32, i32),
+) -> Option<u32> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    };
+
+    let (cl, ct, cr, cb) = client;
+    let (wl, wt, wr, wb) = window;
+    if cx < wl || cx >= wr || cy < wt || cy >= wb {
+        return None;
+    }
+    if cx >= cl && cx < cr && cy >= ct && cy < cb {
+        return None;
+    }
+
+    let corner = (cl - wl).max(12);
+    let h = if cx < cl.max(wl + corner) {
+        -1
+    } else if cx >= cr.min(wr - corner) {
+        1
+    } else {
+        0
+    };
+    let v = if cy < ct.max(wt + corner) {
+        -1
+    } else if cy >= cb.min(wb - corner) {
+        1
+    } else {
+        0
+    };
+    match (h, v) {
+        (-1, -1) => Some(HTTOPLEFT),
+        (1, -1) => Some(HTTOPRIGHT),
+        (0, -1) => Some(HTTOP),
+        (-1, 1) => Some(HTBOTTOMLEFT),
+        (1, 1) => Some(HTBOTTOMRIGHT),
+        (0, 1) => Some(HTBOTTOM),
+        (-1, 0) => Some(HTLEFT),
+        (1, 0) => Some(HTRIGHT),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn resize_border_subclass_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    id: usize,
+    ref_data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::{
+        Foundation::{LRESULT, RECT},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass},
+            WindowsAndMessaging::{
+                DefWindowProcW, GetWindowInfo, IsZoomed, WINDOWINFO, WM_NCCALCSIZE, WM_NCDESTROY,
+                WM_NCHITTEST,
+            },
+        },
+    };
+
+    let fullscreen = ref_data != 0 && (*(ref_data as *const AtomicBool)).load(Ordering::SeqCst);
+
+    match msg {
+        WM_NCCALCSIZE => {
+            if IsZoomed(hwnd).as_bool() || fullscreen {
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
+            }
+            if lparam.0 != 0 {
+                let rect = lparam.0 as *mut RECT;
+                let orig_top = (*rect).top;
+                let res = DefWindowProcW(hwnd, msg, wparam, lparam);
+                (*rect).top = orig_top;
+                return res;
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_NCHITTEST => {
+            if !IsZoomed(hwnd).as_bool() && !fullscreen {
+                let cx = (lparam.0 as u32 & 0xffff) as i16 as i32;
+                let cy = ((lparam.0 as u32 >> 16) & 0xffff) as i16 as i32;
+                let mut wi = WINDOWINFO {
+                    cbSize: std::mem::size_of::<WINDOWINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetWindowInfo(hwnd, &mut wi).is_ok() {
+                    let (c, w) = (wi.rcClient, wi.rcWindow);
+                    if let Some(ht) = nc_resize_hit_test(
+                        cx,
+                        cy,
+                        (c.left, c.top, c.right, c.bottom),
+                        (w.left, w.top, w.right, w.bottom),
+                    ) {
+                        return LRESULT(ht as isize);
+                    }
+                }
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        WM_NCDESTROY => {
+            let _ = RemoveWindowSubclass(hwnd, Some(resize_border_subclass_proc), id);
+            if ref_data != 0 {
+                drop(Arc::from_raw(ref_data as *const AtomicBool));
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+        _ => DefSubclassProc(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(windows)]
+fn install_resize_border_subclass(window: &tao::window::Window, fullscreen: Arc<AtomicBool>) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::{
+            Shell::SetWindowSubclass,
+            WindowsAndMessaging::{
+                SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER,
+            },
+        },
+    };
+
+    let hwnd = HWND(window.hwnd());
+    let raw = Arc::into_raw(fullscreen) as usize;
+    unsafe {
+        if !SetWindowSubclass(
+            hwnd,
+            Some(resize_border_subclass_proc),
+            RESIZE_BORDER_SUBCLASS_ID,
+            raw,
+        )
+        .as_bool()
+        {
+            drop(Arc::from_raw(raw as *const AtomicBool));
+            return;
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            HWND(0),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(windows)]
 fn set_dwm_attr<T>(
     window: &tao::window::Window,
     attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE,
@@ -1645,6 +1832,7 @@ fn sync_content_views(
     content_views: &HashMap<String, WebView>,
     state: &AppState,
     layout: AppLayout,
+    resize_only: bool,
 ) {
     if state.minimized {
         for wv in content_views.values() {
@@ -1660,43 +1848,38 @@ fn sync_content_views(
         .map(|tab| tab.is_neura_page())
         .unwrap_or(false);
 
-    // content_x is the WebView's left offset in window coordinates. Push it so the
-    // init-script resize detection can determine whether the WebView's left edge is
-    // actually the window's left edge (content_x == 0, auto-hide mode) or the sidebar's
-    // right border (content_x > 0) — in the latter case onL must stay false.
-    let content_left = layout.content.x.max(0);
-    let left_edge_js = format!("window.__vLeftEdge={}", content_left);
-
     if !active_is_neura_page {
         if let Some(wv) = content_views.get(active_id) {
             set_content_bounds(wv, layout.content);
-            set_content_memory_normal(wv);
-            let _ = wv.set_visible(true);
-            let _ = wv.evaluate_script(&format!(
-                "window.__neuraContentFullscreen={};window.__vBottomEdge={};{}",
-                state.content_fullscreen,
-                layout
-                    .window_h
-                    .saturating_sub((layout.content.y as u32) + layout.content.height)
-                    as f64
-                    / layout.scale_factor,
-                left_edge_js
-            ));
+            if !resize_only {
+                // content_x is the WebView's left offset in window coordinates. Push it so the
+                // init script knows whether the WebView sits at the window's left edge (content_x == 0,
+                // auto-hide mode) for drag_edge_peek.
+                let content_left = layout.content.x.max(0);
+                set_content_memory_normal(wv);
+                let _ = wv.set_visible(true);
+                let _ = wv.evaluate_script(&format!(
+                    "window.__neuraContentFullscreen={};window.__vLeftEdge={}",
+                    state.content_fullscreen, content_left
+                ));
+            }
         }
+    }
+
+    if resize_only {
+        return;
     }
 
     for (id, wv) in content_views {
         if id == active_id {
             continue;
         }
-        set_content_bounds(wv, layout.content);
         set_content_memory_low(wv);
         let _ = wv.set_visible(false);
     }
 
     if active_is_neura_page {
         if let Some(wv) = content_views.get(active_id) {
-            set_content_bounds(wv, layout.content);
             set_content_memory_low(wv);
             let _ = wv.set_visible(false);
         }
@@ -2214,4 +2397,71 @@ fn heal_active_content(
     };
     bring_hwnd_to_top(hwnd);
     repaint_content_webview(hwnd);
+}
+
+#[cfg(all(test, windows))]
+mod resize_border_tests {
+    use super::nc_resize_hit_test;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOPLEFT, HTTOPRIGHT,
+    };
+
+    const WINDOW: (i32, i32, i32, i32) = (100, 50, 900, 650);
+    const CLIENT: (i32, i32, i32, i32) = (108, 50, 892, 642);
+
+    #[test]
+    fn ignores_points_inside_client_area_and_scrollbar() {
+        assert_eq!(nc_resize_hit_test(108, 50, CLIENT, WINDOW), None);
+        assert_eq!(nc_resize_hit_test(500, 300, CLIENT, WINDOW), None);
+        // Inside right-side scrollbar track up to client_right - 1
+        assert_eq!(nc_resize_hit_test(875, 300, CLIENT, WINDOW), None);
+        assert_eq!(nc_resize_hit_test(891, 300, CLIENT, WINDOW), None);
+        assert_eq!(nc_resize_hit_test(891, 641, CLIENT, WINDOW), None);
+    }
+
+    #[test]
+    fn hits_outer_non_client_edges() {
+        assert_eq!(nc_resize_hit_test(892, 300, CLIENT, WINDOW), Some(HTRIGHT));
+        assert_eq!(nc_resize_hit_test(899, 300, CLIENT, WINDOW), Some(HTRIGHT));
+        assert_eq!(nc_resize_hit_test(400, 642, CLIENT, WINDOW), Some(HTBOTTOM));
+        assert_eq!(nc_resize_hit_test(400, 649, CLIENT, WINDOW), Some(HTBOTTOM));
+        assert_eq!(nc_resize_hit_test(100, 300, CLIENT, WINDOW), Some(HTLEFT));
+        assert_eq!(nc_resize_hit_test(107, 300, CLIENT, WINDOW), Some(HTLEFT));
+    }
+
+    #[test]
+    fn hits_outer_corners() {
+        assert_eq!(
+            nc_resize_hit_test(895, 645, CLIENT, WINDOW),
+            Some(HTBOTTOMRIGHT)
+        );
+        assert_eq!(
+            nc_resize_hit_test(890, 645, CLIENT, WINDOW),
+            Some(HTBOTTOMRIGHT)
+        );
+        assert_eq!(
+            nc_resize_hit_test(102, 645, CLIENT, WINDOW),
+            Some(HTBOTTOMLEFT)
+        );
+        assert_eq!(
+            nc_resize_hit_test(110, 645, CLIENT, WINDOW),
+            Some(HTBOTTOMLEFT)
+        );
+        assert_eq!(
+            nc_resize_hit_test(895, 55, CLIENT, WINDOW),
+            Some(HTTOPRIGHT)
+        );
+        assert_eq!(
+            nc_resize_hit_test(102, 55, CLIENT, WINDOW),
+            Some(HTTOPLEFT)
+        );
+    }
+
+    #[test]
+    fn ignores_points_outside_window() {
+        assert_eq!(nc_resize_hit_test(99, 300, CLIENT, WINDOW), None);
+        assert_eq!(nc_resize_hit_test(900, 300, CLIENT, WINDOW), None);
+        assert_eq!(nc_resize_hit_test(500, 49, CLIENT, WINDOW), None);
+        assert_eq!(nc_resize_hit_test(500, 650, CLIENT, WINDOW), None);
+    }
 }

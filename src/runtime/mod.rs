@@ -471,6 +471,8 @@ pub fn run() {
     #[cfg(windows)]
     main_hwnd.store(window.hwnd() as isize, Ordering::SeqCst);
     keep_frameless(&window);
+    #[cfg(windows)]
+    install_resize_border_subclass(&window, fullscreen_msg.clone());
     set_window_corners(&window, true);
     #[cfg(windows)]
     set_dwm_attr(

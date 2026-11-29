@@ -113,6 +113,10 @@ impl Tab {
         self.url.starts_with("neura://")
     }
 
+    pub fn is_new_tab(&self) -> bool {
+        self.url.is_empty() || self.url == Self::new_tab_url() || self.url == "about:blank"
+    }
+
     pub fn sync_nav_flags(&mut self) {
         self.can_go_back = !self.back_stack.is_empty();
         self.can_go_forward = !self.forward_stack.is_empty();

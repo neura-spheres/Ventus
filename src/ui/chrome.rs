@@ -6,22 +6,29 @@ pub(crate) struct ChromeRows {
 }
 
 impl ChromeRows {
-    pub fn for_settings(settings: &crate::config::AppSettings) -> Self {
+    pub fn for_settings(settings: &crate::config::AppSettings, is_new_tab: bool) -> Self {
         use crate::config::TabLayout;
         let (tabs, toolbar) = match settings.appearance.tab_layout {
-            TabLayout::Horizontal if settings.tabs.compact_tabs => (30, 34),
+            TabLayout::Horizontal if settings.tabs.compact_tabs => (30, 32),
             TabLayout::Horizontal => (40, 44),
             TabLayout::Vertical => (0, 44),
         };
+        let show_bookmarks = settings.appearance.show_bookmarks_bar
+            && (!settings.appearance.bookmarks_bar_new_tab_only || is_new_tab);
         Self {
             tabs,
             toolbar,
-            bookmarks: if settings.appearance.show_bookmarks_bar {
-                30
-            } else {
-                0
-            },
+            bookmarks: if show_bookmarks { 30 } else { 0 },
         }
+    }
+
+    pub fn for_state(state: &crate::app::AppState) -> Self {
+        let is_new_tab = state
+            .tab_manager
+            .active_tab()
+            .map(|tab| tab.is_new_tab())
+            .unwrap_or(true);
+        Self::for_settings(&state.settings, is_new_tab)
     }
 
     pub fn total(self) -> u32 {
@@ -188,5 +195,51 @@ mod tests {
         assert!(html.contains("if (!isTabDragSource && (!url || url.startsWith('neura://')))"));
         assert!(html.contains("e.dataTransfer.setData('application/x-ventus-tab', dragId);"));
         assert!(html.contains("if (url && !url.startsWith('neura://'))"));
+    }
+
+    #[test]
+    fn bookmarks_bar_new_tab_only_hides_row_off_new_tab() {
+        let mut settings = crate::config::AppSettings::default();
+        assert_eq!(
+            super::ChromeRows::for_settings(&settings, true).bookmarks,
+            0
+        );
+        assert_eq!(
+            super::ChromeRows::for_settings(&settings, false).bookmarks,
+            0
+        );
+
+        settings.appearance.show_bookmarks_bar = true;
+        settings.appearance.bookmarks_bar_new_tab_only = false;
+        assert_eq!(
+            super::ChromeRows::for_settings(&settings, true).bookmarks,
+            30
+        );
+        assert_eq!(
+            super::ChromeRows::for_settings(&settings, false).bookmarks,
+            30
+        );
+
+        settings.appearance.bookmarks_bar_new_tab_only = true;
+        assert_eq!(
+            super::ChromeRows::for_settings(&settings, true).bookmarks,
+            30
+        );
+        assert_eq!(
+            super::ChromeRows::for_settings(&settings, false).bookmarks,
+            0
+        );
+    }
+
+    #[test]
+    fn bookmarks_bar_new_tab_only_controls_are_wired() {
+        let html = chrome_html();
+        assert!(html.contains("id=\"toggle-bookmarks-bar-new-tab-only\""));
+        assert!(html.contains("Only show bookmarks bar on new tab"));
+        assert!(html.contains("Only show on new tab"));
+        assert!(html.contains("Always show bookmarks bar"));
+        assert!(html.contains(
+            "if (e.target.closest('.bm-bar-item')) return;\n    e.preventDefault();\n    e.stopPropagation();"
+        ));
     }
 }

@@ -358,34 +358,28 @@ button,input,select,textarea{font-family:var(--font)}
 .horizontal-workspace-btn.menu-open .horizontal-workspace-chevron{opacity:1;transform:rotate(180deg)}
 .horizontal-tab-divider{width:1px;height:20px;background:var(--chrome-border);flex-shrink:0}
 #horizontal-tab-scroll{
-  flex:1;min-width:0;height:32px;overflow-x:auto;overflow-y:hidden;
+  flex:1;min-width:0;height:100%;overflow-x:auto;overflow-y:hidden;
   scrollbar-width:none;overscroll-behavior-x:contain;scroll-behavior:smooth;
 }
 #horizontal-tab-scroll::-webkit-scrollbar{display:none}
 #horizontal-tab-list{
-  width:max-content;min-width:0;height:32px;
-  display:flex;align-items:center;gap:3px;
+  width:max-content;min-width:0;height:100%;
+  display:flex;align-items:flex-end;gap:3px;padding:0 8px;
 }
 #horizontal-tab-list .tab-item{
-  width:var(--horizontal-tab-width,154px);min-width:72px;max-width:154px;height:32px;min-height:32px;
-  flex:0 0 var(--horizontal-tab-width,154px);padding:0 9px;gap:7px;border-radius:9px;
+  width:var(--horizontal-tab-width,154px);min-width:72px;max-width:154px;height:30px;min-height:30px;margin-bottom:4px;
+  flex:0 0 var(--horizontal-tab-width,154px);padding:0 9px;gap:7px;border-radius:8px;
   border:1px solid transparent;background:transparent;
   transition:transform .18s cubic-bezier(.2,.8,.25,1),opacity .14s ease,width .2s cubic-bezier(.2,.75,.25,1),flex-basis .2s cubic-bezier(.2,.75,.25,1),background var(--transition),border-color var(--transition),box-shadow var(--transition);
 }
 #horizontal-tab-list .tab-item:hover{background:var(--soft-btn-bg)}
-#horizontal-tab-list .tab-item:has(+ .tab-item)::after{
-  content:'';position:absolute;top:9px;right:-2px;width:1px;height:14px;
+#horizontal-tab-list .tab-item:not(.active):has(+ .tab-item:not(.active))::after{
+  content:'';position:absolute;top:8px;right:-2px;width:1px;height:14px;
   border-radius:1px;background:rgba(255,255,255,0.20);pointer-events:none;
   transition:opacity var(--transition);
 }
-[data-theme="light"] #horizontal-tab-list .tab-item:has(+ .tab-item)::after{
+[data-theme="light"] #horizontal-tab-list .tab-item:not(.active):has(+ .tab-item:not(.active))::after{
   background:rgba(0,0,0,0.22);
-}
-#horizontal-tab-list .tab-item.active::after,
-#horizontal-tab-list .tab-item:has(+ .tab-item.active)::after{opacity:0}
-#horizontal-tab-list .tab-item.active{
-  background:var(--bg-elevated);border-color:var(--chrome-border);
-  box-shadow:0 1px 4px var(--ai-shadow),inset 0 1px 0 var(--soft-btn-bg-hover);
 }
 #horizontal-tab-list .tab-info{display:flex;align-items:center;min-width:0}
 #horizontal-tab-list .tab-title{font-size:12px;line-height:1.2;color:var(--text-muted)}
@@ -401,12 +395,32 @@ button,input,select,textarea{font-family:var(--font)}
 #horizontal-tab-list .tab-item.pinned .tab-close,
 #horizontal-tab-list .tab-item.pinned .tab-audio-btn{display:none}
 #horizontal-tab-list .tab-item.pinned::before{top:4px;right:4px}
+#horizontal-tab-list .tab-item.active{
+  height:34px;min-height:34px;margin-bottom:0;padding-bottom:4px;border:0;
+  border-radius:10px 10px 0 0;background:var(--chrome-bg);box-shadow:none;z-index:2;
+}
+#horizontal-tab-list .tab-item.active.loading{animation:none}
+#horizontal-tab-list .tab-item.active::before,
+#horizontal-tab-list .tab-item.active::after{
+  content:'';position:absolute;bottom:0;top:auto;
+  width:8px;height:8px;border-radius:0;pointer-events:none;opacity:1;
+}
+#horizontal-tab-list .tab-item.active::before{
+  left:-8px;right:auto;
+  background:radial-gradient(circle at 0 0,transparent 7.7px,var(--chrome-bg) 8.2px);
+}
+#horizontal-tab-list .tab-item.active::after{
+  right:-8px;left:auto;
+  background:radial-gradient(circle at 100% 0,transparent 7.7px,var(--chrome-bg) 8.2px);
+}
 #horizontal-tab-list .tab-item.dz-line{box-shadow:inset 2px 0 0 0 var(--accent)}
 #horizontal-tab-list .tab-item.dz-line-end{box-shadow:inset -2px 0 0 0 var(--accent)}
 #horizontal-tab-list .tab-item.tab-dragging{
   opacity:0;background:transparent;border-color:transparent;box-shadow:none;
   transform:translateY(-1px) scale(.96);z-index:0;transition:none;
 }
+#horizontal-tab-list .tab-item.active.tab-dragging::before,
+#horizontal-tab-list .tab-item.active.tab-dragging::after{display:none}
 #horizontal-tab-list.tab-drag-active .tab-item.dz-line,
 #horizontal-tab-list.tab-drag-active .tab-item.dz-line-end{
   background:var(--accent-dim);border-color:rgba(59,130,246,0.28);
@@ -414,6 +428,7 @@ button,input,select,textarea{font-family:var(--font)}
 .horizontal-new-tab{
   width:30px;height:30px;border:none;border-radius:9px;background:transparent;
   color:var(--text-muted);display:flex;align-items:center;justify-content:center;
+  align-self:center;
   cursor:pointer;flex:0 0 30px;transition:background var(--transition),color var(--transition),transform .2s cubic-bezier(.2,.75,.25,1);
 }
 .horizontal-new-tab:hover{background:var(--soft-btn-bg-hover);color:var(--text)}
@@ -4025,14 +4040,15 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
 #app.compact-tabs .tab-favicon{width:12px;height:12px}
 #app.compact-tabs .tab-title{font-size:11px}
 #app.compact-tabs .tab-url{display:none}
-#app.tabs-horizontal.compact-tabs #horizontal-tab-scroll,
-#app.tabs-horizontal.compact-tabs #horizontal-tab-list,
-#app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item,
-#app.tabs-horizontal.compact-tabs .horizontal-workspace-btn{height:26px}
-#app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item{padding-block:0}
+#app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item{height:24px;min-height:24px;margin-bottom:3px;padding-block:0}
+#app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item.active{height:27px;min-height:27px;margin-bottom:0;padding-bottom:3px;border-radius:9px 9px 0 0}
+#app.tabs-horizontal.compact-tabs .horizontal-workspace-btn{height:24px}
 #app.tabs-horizontal.compact-tabs .horizontal-workspace-avatar{width:18px;height:18px}
+#app.tabs-horizontal.compact-tabs .horizontal-new-tab{width:24px;height:24px;flex:0 0 24px}
 #app.tabs-horizontal.compact-tabs #address-bar,
 #app.tabs-horizontal.compact-tabs #toolbar .tb-btn{height:28px}
+#app.tabs-horizontal.compact-tabs #address-bar:focus-within{box-shadow:none}
+#app.window-resizing #horizontal-tab-list .tab-item{transition:none}
 
 /* hide-tab-url */
 #app.hide-tab-url .tab-url{display:none}
@@ -4194,13 +4210,13 @@ svg{display:block;flex-shrink:0}
   <div id="url-group">
   <button id="site-info-btn" class="site-info-btn other" onclick="event.stopPropagation();toggleSiteInfo()" title="Site info">
     <span id="lock-icon">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
     </span>
     <span id="insecure-icon">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
     </span>
     <span id="site-info-icon">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
     </span>
   </button>
   <div id="address-bar" onclick="focusUrl()">
@@ -4218,19 +4234,19 @@ svg{display:block;flex-shrink:0}
         onblur="handleUrlBlur()">
     </div>
     <button class="ab-icon-btn" id="btn-zoom" onclick="event.stopPropagation();toggleZoomModal()" title="Zoom" style="display:none">
-      <svg id="zoom-icon-in" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
-      <svg id="zoom-icon-out" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+      <svg id="zoom-icon-in" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+      <svg id="zoom-icon-out" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
     </button>
     <button class="ab-icon-btn" id="btn-translate" onclick="event.stopPropagation();openTranslateModal()" title="Translate page" style="display:none">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
     </button>
     <button class="ab-icon-btn" id="btn-bookmark" onclick="event.stopPropagation();toggleBookmark()" title="Bookmark (Ctrl+D)">
-      <svg id="bm-icon-empty" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
-      <svg id="bm-icon-filled" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;color:var(--accent)"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+      <svg id="bm-icon-empty" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
+      <svg id="bm-icon-filled" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;color:var(--accent)"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
     </button>
     <button class="ab-icon-btn" id="btn-adblock" onclick="event.stopPropagation();openAdBlockModal()" title="Ad blocker">
-      <svg id="adblock-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-      <svg id="adblock-icon-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+      <svg id="adblock-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <svg id="adblock-icon-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
     </button>
   </div>
   </div>
@@ -5003,6 +5019,13 @@ svg{display:block;flex-shrink:0}
             <div class="toggle-desc">Display a bar below the toolbar with your most-used bookmarks</div>
           </div>
           <div class="toggle-switch" id="toggle-show-bookmarks-bar" onclick="toggleSetting('show_bookmarks_bar')"></div>
+        </div>
+        <div class="settings-toggle">
+          <div class="settings-toggle-info">
+            <div class="toggle-title">Only show bookmarks bar on new tab</div>
+            <div class="toggle-desc">Hide the bookmarks bar on websites to save vertical space</div>
+          </div>
+          <div class="toggle-switch" id="toggle-bookmarks-bar-new-tab-only" onclick="toggleSetting('bookmarks_bar_new_tab_only')"></div>
         </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
@@ -5933,6 +5956,7 @@ let hTabIds = [];
 let hTabWorkspace = '';
 let hTabsReady = false;
 let lastTabsHtml = null;
+let lastActiveTabId = null;
 let lastRenderedIds = [];
 let lastRowSig = {};
 let tabDrag = null;
@@ -6114,6 +6138,7 @@ window.__neura = {
     const tabChanged = Object.prototype.hasOwnProperty.call(s, 'active_tab_id') && s.active_tab_id !== prevTab;
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
     if (findOpen && (tabChanged || urlChanged)) closeFindBar(true, prevTab || findLastTabId);
+    if (tabChanged || urlChanged) translateLang = null;
     render();
   },
   setActiveZoom(level) {
@@ -6277,6 +6302,8 @@ window.__neura = {
     updateTranslateBtn(url);
     document.title = 'Ventus';
     checkNewtabPlaceholder(url);
+    document.getElementById('app').classList.toggle('show-bookmarks-bar', bookmarksBarVisible(url));
+    renderBookmarksBar();
     checkHttpWarningPlaceholder(url);
     checkErrorPlaceholder(url);
     checkAppsPlaceholder(url);
@@ -7061,10 +7088,19 @@ function tabIdsEqual(a, b) {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
 }
-function replaceTabRow(container, id, html) {
-  if (!container) return;
-  const el = container.querySelector('[data-reorder-id="' + id + '"]');
-  if (el) el.outerHTML = html;
+function parseEl(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html;
+  return tpl.content.firstElementChild;
+}
+function patchTabEl(el, html, isActive) {
+  if (!el) return;
+  const next = parseEl(html);
+  if (!next) return;
+  el.className = next.className;
+  el.classList.toggle('active', isActive);
+  el.dataset.navUrl = next.dataset.navUrl || '';
+  el.innerHTML = next.innerHTML;
 }
 function renderTabs() {
   if (tabDrag && !tabDropPending) {
@@ -7090,6 +7126,7 @@ function renderTabs() {
   hTabsReady = true;
   if (tabs.length === 0) {
     lastTabsHtml = null;
+    lastActiveTabId = null;
     lastRenderedIds = [];
     lastRowSig = {};
     list.innerHTML = '<div style="text-align:center;padding:20px 8px;color:var(--text-dim);font-size:11px">No tabs open</div>';
@@ -7101,20 +7138,25 @@ function renderTabs() {
     });
     return;
   }
-  const rows = tabs.map(tab => tabRowHtml(tab, state.active_tab_id, enteringIds.has(tab.id)));
-  const html = rows.join('');
-  if (html === lastTabsHtml) return;
+  const sigRows = tabs.map(tab => tabRowHtml(tab, '', false));
+  const html = sigRows.join('');
+  if (html === lastTabsHtml && lastActiveTabId === state.active_tab_id) return;
 
   const structural = tabDropPending || !sameWorkspace || !tabIdsEqual(nextIds, lastRenderedIds);
   if (!structural) {
     for (let i = 0; i < tabs.length; i++) {
       const id = tabs[i].id;
-      if (rows[i] === lastRowSig[id]) continue;
-      lastRowSig[id] = rows[i];
-      replaceTabRow(list, id, rows[i]);
-      replaceTabRow(horizontalList, id, rows[i]);
+      const isActive = id === state.active_tab_id;
+      const changed = sigRows[i] !== lastRowSig[id];
+      if (changed) lastRowSig[id] = sigRows[i];
+      for (const c of [list, horizontalList]) {
+        const el = tabById(id, c);
+        if (changed) patchTabEl(el, sigRows[i], isActive);
+        else if (el) el.classList.toggle('active', isActive);
+      }
     }
     lastTabsHtml = html;
+    lastActiveTabId = state.active_tab_id || null;
     if (horizontalScroll) horizontalScroll.scrollLeft = horizontalLeft;
     requestAnimationFrame(() => {
       sizeHorizontalTabs();
@@ -7123,12 +7165,43 @@ function renderTabs() {
     return;
   }
 
+  const prevRowSig = lastRowSig;
+  const activeRows = tabs.map(tab => tabRowHtml(tab, state.active_tab_id, enteringIds.has(tab.id)));
   lastTabsHtml = html;
+  lastActiveTabId = state.active_tab_id || null;
   lastRenderedIds = nextIds.slice();
   lastRowSig = {};
-  for (let i = 0; i < tabs.length; i++) lastRowSig[tabs[i].id] = rows[i];
-  list.innerHTML = html;
-  if (horizontalList) horizontalList.innerHTML = html + H_TAB_ADD;
+  for (let i = 0; i < tabs.length; i++) lastRowSig[tabs[i].id] = sigRows[i];
+  list.innerHTML = activeRows.join('');
+  if (horizontalList) {
+    if (sameWorkspace && !tabDropPending && horizontalList.querySelector('.tab-item')) {
+      tabListItems(horizontalList).forEach(el => {
+        if (!nextIdSet.has(el.dataset.reorderId)) el.remove();
+      });
+      let addBtn = horizontalList.querySelector('.horizontal-new-tab');
+      if (!addBtn) {
+        addBtn = parseEl(H_TAB_ADD);
+        horizontalList.appendChild(addBtn);
+      }
+      const existing = new Map(tabListItems(horizontalList).map(el => [el.dataset.reorderId, el]));
+      let cursor = horizontalList.firstElementChild;
+      for (let i = 0; i < tabs.length; i++) {
+        const tab = tabs[i];
+        const isActive = tab.id === state.active_tab_id;
+        let el = existing.get(tab.id);
+        if (el) {
+          if (sigRows[i] !== prevRowSig[tab.id]) patchTabEl(el, sigRows[i], isActive);
+          else el.classList.toggle('active', isActive);
+        } else {
+          el = parseEl(activeRows[i]);
+        }
+        if (el && el !== cursor) horizontalList.insertBefore(el, cursor || addBtn);
+        else if (el) cursor = cursor.nextElementSibling;
+      }
+    } else {
+      horizontalList.innerHTML = activeRows.join('') + H_TAB_ADD;
+    }
+  }
   if (horizontalScroll) horizontalScroll.scrollLeft = horizontalLeft;
   __animateSbPageEntry(list);
   requestAnimationFrame(() => {
@@ -7147,7 +7220,7 @@ function sizeHorizontalTabs() {
   const pinned = tabs.filter(tab => tab.classList.contains('pinned')).length;
   const normal = tabs.length - pinned;
   const gaps = tabs.length * 3;
-  const available = scroll.clientWidth - pinned * 34 - 30 - gaps;
+  const available = scroll.clientWidth - 16 - pinned * 34 - 30 - gaps;
   const width = normal > 0
     ? Math.max(72, Math.min(154, Math.floor(available / normal)))
     : 72;
@@ -7167,6 +7240,7 @@ function animateClosedHorizontalTabs(nextIds) {
     if (!id || nextIds.has(id)) return;
     const rect = tab.getBoundingClientRect();
     if (rect.right <= scrollRect.left || rect.left >= scrollRect.right) return;
+    const cs = getComputedStyle(tab);
     const ghost = tab.cloneNode(true);
     ghost.className = 'horizontal-tab-ghost';
     ghost.removeAttribute('draggable');
@@ -7175,6 +7249,14 @@ function animateClosedHorizontalTabs(nextIds) {
     ghost.style.left = (rect.left - shellRect.left) + 'px';
     ghost.style.top = (rect.top - shellRect.top) + 'px';
     ghost.style.width = rect.width + 'px';
+    ghost.style.height = rect.height + 'px';
+    ghost.style.minHeight = rect.height + 'px';
+    ghost.style.paddingBottom = cs.paddingBottom;
+    ghost.style.borderRadius = cs.borderRadius;
+    if (tab.classList.contains('active')) {
+      ghost.style.background = 'var(--chrome-bg)';
+      ghost.style.borderColor = 'transparent';
+    }
     shell.appendChild(ghost);
     requestAnimationFrame(() => ghost.classList.add('leaving'));
     setTimeout(() => ghost.remove(), 240);
@@ -8059,6 +8141,26 @@ function renderTabLayoutSettings() {
   });
 }
 
+function bookmarksBarVisible(url) {
+  const a = state.settings && state.settings.appearance;
+  if (!a || !a.show_bookmarks_bar) return false;
+  if (!a.bookmarks_bar_new_tab_only) return true;
+  const u = url !== undefined ? url : state.active_url;
+  return !u || u === 'neura://newtab' || u === 'about:blank';
+}
+function setBookmarksBarSetting(key, next) {
+  const val = !!next;
+  if (!state.settings) state.settings = {};
+  if (!state.settings.appearance) state.settings.appearance = {};
+  state.settings.appearance[key] = val;
+  setToggleEl('toggle-' + key.replace(/_/g, '-'), val);
+  if (key === 'bookmarks_bar_new_tab_only' && val) {
+    state.settings.appearance.show_bookmarks_bar = true;
+    setToggleEl('toggle-show-bookmarks-bar', true);
+  }
+  send('SaveSettings', {key, value: val});
+  applySidebarMode();
+}
 function applySidebarMode() {
   const s = state.settings || {};
   const mode = (s.appearance && s.appearance.sidebar_mode) || 'expanded';
@@ -8071,7 +8173,7 @@ function applySidebarMode() {
   app.classList.toggle('sidebar-collapsed', isCompact && !isAutoHide);
   app.classList.toggle('hide-tab-url', !(s.appearance && s.appearance.show_tab_url !== false));
   app.classList.toggle('compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
-  app.classList.toggle('show-bookmarks-bar', !!(s.appearance && s.appearance.show_bookmarks_bar));
+  app.classList.toggle('show-bookmarks-bar', bookmarksBarVisible());
   if ((!isAutoHide || horizontal) && sidebarPeeking) {
     cancelSidebarHide();
     sidebarPeeking = false;
@@ -8356,7 +8458,13 @@ function clearToolbarDropMarks() {
 // ============================================================
 // ACTIONS
 // ============================================================
-function switchTab(id) { send('SwitchTab', {id}); }
+function switchTab(id) {
+  if (id === state.active_tab_id) return;
+  document.querySelectorAll('#sb-page .tab-item, #horizontal-tab-list .tab-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.reorderId === id);
+  });
+  send('SwitchTab', {id});
+}
 
 // ── Workspace page-slide animation state ──────────────────────────────────â”€
 let __wsSlideDir = 0; // -1 = going left (higher index), 1 = going right (lower index)
@@ -9041,6 +9149,7 @@ function populateSettingsPanel() {
   if (tc) tc.classList.add('selected');
   setSelectValue('set-font-family', fontFamilyKey(app.font_family || 'system'));
   setToggleEl('toggle-show-bookmarks-bar', !!app.show_bookmarks_bar);
+  setToggleEl('toggle-bookmarks-bar-new-tab-only', !!app.bookmarks_bar_new_tab_only);
   setToggleEl('toggle-show-url', app.show_tab_url !== false);
   setToggleEl('toggle-reduce-motion', !!app.reduce_motion);
   setToggleEl('toggle-compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
@@ -12895,6 +13004,11 @@ function accountPhotoChange(input) {
   reader.readAsDataURL(file);
 }
 function toggleSetting(key) {
+  if (key === 'show_bookmarks_bar' || key === 'bookmarks_bar_new_tab_only') {
+    const cur = !!(state.settings && state.settings.appearance && state.settings.appearance[key]);
+    setBookmarksBarSetting(key, !cur);
+    return;
+  }
   const el = document.getElementById('toggle-' + key.replace(/_/g,'-'));
   if (el) el.classList.toggle('on');
   const val = el ? el.classList.contains('on') : null;
@@ -12916,12 +13030,6 @@ function toggleSetting(key) {
     if (!state.settings.downloads) state.settings.downloads = {};
     state.settings.downloads.ask_where_to_save = val;
     updateGeneralSettingsReadout();
-  }
-  if (key === 'show_bookmarks_bar') {
-    if (!state.settings) state.settings = {};
-    if (!state.settings.appearance) state.settings.appearance = {};
-    state.settings.appearance.show_bookmarks_bar = val;
-    applySidebarMode();
   }
   if (key === 'reduce_motion') {
     if (!state.settings) state.settings = {};
@@ -14979,7 +15087,7 @@ function renderBookmarksBar() {
     bookmarkRenderPending = false;
   }
   const show = document.getElementById('app').classList.contains('show-bookmarks-bar');
-  if (!show) return;
+  if (!show) { closeBmOverflowPanel(); return; }
   const folders = state.bookmark_folders || [];
   const allBms = state.bookmarks || [];
   const hasUnfiled = allBms.some(b => !b.folder_id);
@@ -16761,28 +16869,41 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'F11') { e.preventDefault(); send('ToggleFullscreen'); }
   else if (e.key === 'F12') { e.preventDefault(); send('OpenDevtools'); }
 });
+let _resizeRaf = 0;
+let _resizeIdleTimer = 0;
 window.addEventListener('resize', () => {
-  refreshSuggestionOverlayBounds();
-  syncFindOverlay();
-  syncUpdateModalClip();
-  syncSiteInfoPopover();
-  sizeHorizontalTabs();
-  scrollHorizontalActiveTab();
-  if (_activeFolderId) {
-    _activeFolderAnchor = folderAnchor(_activeFolderId, _activeFolderAnchor);
-    placeFolderModal(_activeFolderAnchor);
-  }
-  // Keep the download panel's chrome clip aligned with its (right-anchored) position.
-  const dlp = document.getElementById('download-panel');
-  if (dlp && dlp.classList.contains('open')) {
-    const dlBtn = toolbarAnchor('downloads') || document.getElementById('btn-more');
-    if (dlBtn) {
-      const rect = dlBtn.getBoundingClientRect();
-      dlp.style.top = rect.bottom + 4 + 'px';
-      dlp.style.right = (window.innerWidth - rect.right) + 'px';
+  const appEl = document.getElementById('app');
+  if (appEl) appEl.classList.add('window-resizing');
+  clearTimeout(_resizeIdleTimer);
+  _resizeIdleTimer = setTimeout(() => {
+    if (appEl) appEl.classList.remove('window-resizing');
+  }, 120);
+  if (_resizeRaf) return;
+  _resizeRaf = requestAnimationFrame(() => {
+    _resizeRaf = 0;
+    refreshSuggestionOverlayBounds();
+    syncFindOverlay();
+    syncUpdateModalClip();
+    syncSiteInfoPopover();
+    sizeHorizontalTabs();
+    scrollHorizontalActiveTab();
+    if (appEl && appEl.classList.contains('show-bookmarks-bar')) renderBookmarksBar();
+    if (_activeFolderId) {
+      _activeFolderAnchor = folderAnchor(_activeFolderId, _activeFolderAnchor);
+      placeFolderModal(_activeFolderAnchor);
     }
-    _syncDownloadOverlay();
-  }
+    // Keep the download panel's chrome clip aligned with its (right-anchored) position.
+    const dlp = document.getElementById('download-panel');
+    if (dlp && dlp.classList.contains('open')) {
+      const dlBtn = toolbarAnchor('downloads') || document.getElementById('btn-more');
+      if (dlBtn) {
+        const rect = dlBtn.getBoundingClientRect();
+        dlp.style.top = rect.bottom + 4 + 'px';
+        dlp.style.right = (window.innerWidth - rect.right) + 'px';
+      }
+      _syncDownloadOverlay();
+    }
+  });
 }, {passive: true});
 
 // Middle-click anywhere in the chrome UI opens the target URL in a new tab.
@@ -17153,11 +17274,17 @@ setupDropZone(document.getElementById('bookmarks-bar'), {
   bmBar.addEventListener('contextmenu', function(e) {
     if (e.target.closest('.bm-bar-item')) return;
     e.preventDefault();
+    e.stopPropagation();
+    const newTabOnly = !!(state.settings && state.settings.appearance && state.settings.appearance.bookmarks_bar_new_tab_only);
     showContextMenu(e.clientX, e.clientY, [
       { label: 'New folder', action: () => send('BookmarkNewFolder') },
       { label: 'Add this page', action: () => send('BookmarkAdd') },
       { sep: true },
-      { label: 'Hide bookmarks bar', action: () => toggleSetting('show_bookmarks_bar') },
+      {
+        label: newTabOnly ? 'Always show bookmarks bar' : 'Only show on new tab',
+        action: () => setBookmarksBarSetting('bookmarks_bar_new_tab_only', !newTabOnly),
+      },
+      { label: 'Hide bookmarks bar', action: () => setBookmarksBarSetting('show_bookmarks_bar', false) },
     ]);
   });
 })();

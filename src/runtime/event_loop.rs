@@ -1134,7 +1134,7 @@
                     }
                     // Page navigation creates a new window context, resetting any JS
                     // globals we injected via evaluate_script (including __vLeftEdge).
-                    // Re-inject it so the resize-cursor guard stays correct after load.
+                    // Re-inject it so the auto-hide sidebar edge peek stays accurate after load.
                     let nav_layout = AppLayout::calculate(
                         layout_size(&window, &state),
                         window.scale_factor(),
@@ -1806,14 +1806,6 @@
                             }
                         }
                         TabAction::ContentNavigate(url) => {
-                            apply_layout(
-                                &chrome,
-                                chrome_hwnd,
-                                &content_views,
-                                &state,
-                                &layout_config,
-                                &window,
-                            );
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 if url.starts_with("neura://") {
                                     drop_content_view(&mut content_views, id);
@@ -2072,14 +2064,6 @@
                             url,
                             loading,
                         } => {
-                            apply_layout(
-                                &chrome,
-                                chrome_hwnd,
-                                &content_views,
-                                &state,
-                                &layout_config,
-                                &window,
-                            );
                             if let Some(wv) = content_views.get(&tab_id) {
                                 let restored = restored_tabs.contains(&tab_id);
                                 let sleeping = state
@@ -2968,24 +2952,29 @@
                     }
                     return;
                 }
+                let restored_from_minimize = state.minimized;
                 if state.minimized {
                     state.minimized = false;
                     let _ = chrome.set_visible(true);
                 }
-                custom_maximized = window.is_maximized();
-                sync_window_maximized(&chrome, custom_maximized);
+                let is_maximized = window.is_maximized();
+                if is_maximized != custom_maximized {
+                    custom_maximized = is_maximized;
+                    sync_window_maximized(&chrome, custom_maximized);
+                }
                 if state.content_fullscreen {
                     set_fullscreen_z(&window, true);
                 } else {
                     keep_frameless(&window);
                 }
-                apply_layout(
+                apply_layout_inner(
                     &chrome,
                     chrome_hwnd,
                     &content_views,
                     &state,
                     &layout_config,
                     &window,
+                    !restored_from_minimize,
                 );
                 sync_app_panel_views(
                     &app_panel_views,

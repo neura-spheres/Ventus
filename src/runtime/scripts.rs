@@ -514,7 +514,6 @@ fn content_initialization_script(
   }, false);
 
   const fsChange = function() {
-    __clearResizeEdge();
     post({cmd: 'content_fullscreen_change', active: !!document.fullscreenElement || !!document.webkitFullscreenElement});
   };
   const fsNames = ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'msRequestFullscreen'];
@@ -582,24 +581,16 @@ fn content_initialization_script(
     post({cmd:'zoom_delta', delta});
   }, {capture:true, passive:false});
 
-  // Signal Rust when cursor enters the content area so the auto-hide sidebar can close.
-  // Chrome's SetWindowRgn clip means WM_MOUSELEAVE never fires when cursor moves from
-  // sidebar (inside clip) to content area (outside clip but inside window rectangle).
-  // This IPC is the only reliable signal source for that transition.
-  // Also tracks cursor proximity to the window edge so resize handles work.
-  const RESIZE_ZONE = 6; // px from edge to show resize cursor
-  let __resizeEdge = null;
-  const __resizeBlocked = function() {
+  // Signal Rust when cursor enters the content area so the auto-hide sidebar can close
+  // or open at the left window edge. Chrome's SetWindowRgn clip means WM_MOUSELEAVE never
+  // fires when cursor moves between sidebar and content area.
+  const __isContentFullscreen = function() {
     return !!(window.__neuraContentFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
-  };
-  const __clearResizeEdge = function() {
-    if (__resizeEdge !== null) document.documentElement.style.cursor = '';
-    __resizeEdge = null;
   };
   let __sbThrottle = false;
   let atSidebarEdge = false;
   document.addEventListener('mousemove', function(e) {
-    const nearEdge = !__resizeBlocked() && window.__vLeftEdge === 0 && e.clientX < 5;
+    const nearEdge = !__isContentFullscreen() && window.__vLeftEdge === 0 && e.clientX < 5;
     if (nearEdge && !atSidebarEdge) post({cmd:'drag_edge_peek'});
     atSidebarEdge = nearEdge;
     if (!nearEdge && !__sbThrottle) {
@@ -607,42 +598,9 @@ fn content_initialization_script(
       try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
       setTimeout(function() { __sbThrottle = false; }, 300);
     }
-    // Window-edge resize cursor detection
-    if (__resizeBlocked()) {
-      __clearResizeEdge();
-      return;
-    }
-    var W = document.documentElement.clientWidth;
-    var H = document.documentElement.clientHeight;
-    var x = e.clientX, y = e.clientY;
-    var onR = x >= W - RESIZE_ZONE;
-    var __wbe = (typeof window.__vBottomEdge === 'number') ? window.__vBottomEdge : 0;
-    var onB = y >= H - RESIZE_ZONE && __wbe <= RESIZE_ZONE;
-    // __vLeftEdge is the content WebView's left offset in window coords, injected by Rust
-    // via evaluate_script on every layout change + page load. When a sidebar is visible
-    // content_x > 0, so the content's left edge is NOT the window's left edge — adding
-    // the offset makes onL false for all practical cursor positions, suppressing the
-    // spurious ew-resize cursor that otherwise appears at the sidebar's right border.
-    var __wle = (typeof window.__vLeftEdge === 'number') ? window.__vLeftEdge : 0;
-    var onL = (x + __wle) <= RESIZE_ZONE;
-    var edge = null;
-    var cur  = '';
-    if (onR && onB) { edge = 'bottomright'; cur = 'nwse-resize'; }
-    else if (onL && onB) { edge = 'bottomleft'; cur = 'nesw-resize'; }
-    else if (onR)  { edge = 'right';  cur = 'ew-resize'; }
-    else if (onB)  { edge = 'bottom'; cur = 's-resize'; }
-    else if (onL)  { edge = 'left';   cur = 'ew-resize'; }
-    if (edge !== __resizeEdge) {
-      __resizeEdge = edge;
-      document.documentElement.style.cursor = cur;
-    }
   }, {passive: true, capture: true});
 
-  document.addEventListener('mousedown', function(e) {
-    if (__resizeEdge && e.button === 0 && !__resizeBlocked()) {
-      try { post({cmd: 'begin_resize', edge: __resizeEdge}); } catch(_) {}
-      // Don't preventDefault — let the page also handle it normally
-    }
+  document.addEventListener('mousedown', function() {
     // A press inside the live page dismisses chrome popovers that are clipped to their
     // own rect (e.g. the download panel), giving them click-outside-to-close behaviour
     // without the chrome having to cover — and block — the whole page.
@@ -1049,5 +1007,15 @@ mod content_menu_tests {
         assert!(!script.contains("__neuraSiteCtx"));
         assert!(!script.contains("e.stopImmediatePropagation();\n      __neuraPostContextMenu(e);"));
         assert!(!script.contains("e.preventDefault();\n    e.stopPropagation();\n    const target = e.target;"));
+    }
+
+    #[test]
+    fn content_script_leaves_window_resize_to_native_frame() {
+        let script = script();
+        assert!(!script.contains("RESIZE_ZONE"));
+        assert!(!script.contains("begin_resize"));
+        assert!(!script.contains("document.documentElement.clientWidth"));
+        assert!(script.contains("drag_edge_peek"));
+        assert!(script.contains("sidebar_auto_close"));
     }
 }

@@ -693,15 +693,6 @@ fn switch_to_tab(state: &mut AppState, chrome: &WebView, id: String) -> Option<T
         return None;
     }
 
-    if let Some(tab) = state.tab_manager.tabs.iter().find(|t| t.id == id) {
-        let url = serde_json::to_string(&tab.url).unwrap_or_default();
-        let title = serde_json::to_string(&tab.title).unwrap_or_default();
-        let _ = chrome.evaluate_script(&format!(
-            "window.__neura && window.__neura.setUrl({}, {})",
-            url, title
-        ));
-    }
-
     state.push_state_to_chrome(chrome);
     let Some(tab) = state.tab_manager.get_tab(&id) else {
         return Some(TabAction::SyncViews);
@@ -1318,6 +1309,7 @@ pub fn handle_chrome_command(
                 || key == "compact_tabs"
                 || key == "sidebar_mode"
                 || key == "show_bookmarks_bar"
+                || key == "bookmarks_bar_new_tab_only"
                 || key == "dev_allow_incognito_screenshot";
             let ad_blocker_toggled = key == "ad_blocker_enabled";
             let security_changed = key.starts_with("secure_dns_")
@@ -3619,7 +3611,7 @@ fn content_css_origin(state: &AppState) -> (f64, f64) {
     } else {
         SIDEBAR_EXPANDED_W
     };
-    let y = crate::ui::chrome::ChromeRows::for_settings(&state.settings).total() as f64;
+    let y = crate::ui::chrome::ChromeRows::for_state(state).total() as f64;
     (x, y)
 }
 
@@ -5655,6 +5647,14 @@ fn handle_save_settings(
         "show_bookmarks_bar" => {
             if let Some(v) = value.as_bool() {
                 state.settings.appearance.show_bookmarks_bar = v;
+            }
+        }
+        "bookmarks_bar_new_tab_only" => {
+            if let Some(v) = value.as_bool() {
+                state.settings.appearance.bookmarks_bar_new_tab_only = v;
+                if v {
+                    state.settings.appearance.show_bookmarks_bar = true;
+                }
             }
         }
         "reduce_motion" => {

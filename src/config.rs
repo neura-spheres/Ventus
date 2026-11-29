@@ -127,6 +127,8 @@ pub struct AppearanceSettings {
     pub show_bookmarks_button: bool,
     pub show_bookmarks_bar: bool,
     #[serde(default)]
+    pub bookmarks_bar_new_tab_only: bool,
+    #[serde(default)]
     pub reduce_motion: bool,
     pub corner_radius: String,
     pub font_size: String,
@@ -153,6 +155,7 @@ impl Default for AppearanceSettings {
             show_home_button: true,
             show_bookmarks_button: true,
             show_bookmarks_bar: false,
+            bookmarks_bar_new_tab_only: false,
             reduce_motion: false,
             corner_radius: "soft".to_string(),
             font_size: "medium".to_string(),
@@ -761,6 +764,8 @@ mod tests {
         assert!(settings.privacy.storage_partitioning);
         assert!(!settings.privacy.fingerprint_protection);
         assert!(settings.privacy.strict_permissions);
+        assert!(!settings.appearance.show_bookmarks_bar);
+        assert!(!settings.appearance.bookmarks_bar_new_tab_only);
         assert_eq!(settings.appearance.toolbar_buttons, vec!["ai".to_string()]);
         assert!(matches!(
             settings.appearance.tab_layout,
