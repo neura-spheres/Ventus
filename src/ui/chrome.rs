@@ -1,3 +1,34 @@
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChromeRows {
+    pub tabs: u32,
+    pub toolbar: u32,
+    bookmarks: u32,
+}
+
+impl ChromeRows {
+    pub fn for_settings(settings: &crate::config::AppSettings) -> Self {
+        use crate::config::TabLayout;
+        let (tabs, toolbar) = match settings.appearance.tab_layout {
+            TabLayout::Horizontal if settings.tabs.compact_tabs => (30, 34),
+            TabLayout::Horizontal => (40, 44),
+            TabLayout::Vertical => (0, 44),
+        };
+        Self {
+            tabs,
+            toolbar,
+            bookmarks: if settings.appearance.show_bookmarks_bar {
+                30
+            } else {
+                0
+            },
+        }
+    }
+
+    pub fn total(self) -> u32 {
+        self.tabs + self.toolbar + self.bookmarks
+    }
+}
+
 pub fn chrome_html() -> String {
     let logo = crate::ui::assets::logo_data_url();
     let logo_text_white = crate::ui::assets::logo_text_white_data_url();

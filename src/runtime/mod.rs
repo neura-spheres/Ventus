@@ -20,7 +20,9 @@ use wry::{Rect, Theme as WebViewTheme, WebView, WebViewBuilder};
 use crate::{ai, app, browser, cloud, config, notify, storage, ui, updater, utils, version};
 
 #[cfg(windows)]
-use tao::platform::windows::{EventLoopBuilderExtWindows, WindowExtWindows};
+use tao::platform::windows::{
+    EventLoopBuilderExtWindows, WindowBuilderExtWindows, WindowExtWindows,
+};
 #[cfg(windows)]
 use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 
@@ -113,19 +115,6 @@ fn webview_theme(theme: &config::Theme) -> WebViewTheme {
 // explicit page background, inherited the forced-dark canvas → dark-on-dark and unreadable.
 fn content_bg_for_theme(_theme: WebViewTheme) -> (u8, u8, u8, u8) {
     CONTENT_BG
-}
-
-fn window_backing_colorref(theme: WebViewTheme) -> u32 {
-    let dark = match theme {
-        WebViewTheme::Dark => true,
-        WebViewTheme::Light => false,
-        _ => crate::utils::sysinfo::os_prefers_dark(),
-    };
-    if dark {
-        0x0014_1414
-    } else {
-        0x00f7_f3f2
-    }
 }
 
 static WORST_FREEZE: std::sync::Mutex<Option<(u64, &'static str)>> = std::sync::Mutex::new(None);
@@ -467,30 +456,35 @@ pub fn run() {
         tao::window::Icon::from_rgba(img.to_rgba8().into_raw(), w, h).ok()
     });
 
-    let window = WindowBuilder::new()
+    let mut window_builder = WindowBuilder::new()
         .with_title("Ventus")
         .with_inner_size(LogicalSize::new(win_w, win_h))
         .with_min_inner_size(LogicalSize::new(460u32, 420u32))
         .with_window_icon(window_icon)
         .with_decorations(false)
-        .with_visible(false)
-        .build(&event_loop)
-        .expect("build window");
+        .with_visible(false);
+    #[cfg(windows)]
+    {
+        window_builder = window_builder.with_undecorated_shadow(false);
+    }
+    let window = window_builder.build(&event_loop).expect("build window");
     #[cfg(windows)]
     main_hwnd.store(window.hwnd() as isize, Ordering::SeqCst);
     keep_frameless(&window);
-    set_square_corners(&window);
-    set_window_background(
+    set_window_corners(&window, true);
+    #[cfg(windows)]
+    set_dwm_attr(
         &window,
-        window_backing_colorref(webview_theme(&settings.appearance.theme)),
+        windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR,
+        windows::Win32::Graphics::Dwm::DWMWA_COLOR_NONE,
     );
+    set_window_shadow(&window, true);
+    set_window_theme(&window, webview_theme(&settings.appearance.theme));
     clamp_window_to_work_area(&window);
 
     let layout_config = LayoutConfig {
         sidebar_expanded_w: settings.sidebar_width,
         sidebar_collapsed_w: 52,
-        horizontal_tabs_h: 40,
-        toolbar_h: 44,
         ai_sidebar_w: 340,
         min_content_w: 320,
         min_ai_sidebar_w: 280,

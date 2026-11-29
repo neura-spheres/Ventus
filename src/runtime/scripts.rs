@@ -597,9 +597,12 @@ fn content_initialization_script(
     __resizeEdge = null;
   };
   let __sbThrottle = false;
+  let atSidebarEdge = false;
   document.addEventListener('mousemove', function(e) {
-    // Sidebar auto-close throttle
-    if (!__sbThrottle) {
+    const nearEdge = !__resizeBlocked() && window.__vLeftEdge === 0 && e.clientX < 5;
+    if (nearEdge && !atSidebarEdge) post({cmd:'drag_edge_peek'});
+    atSidebarEdge = nearEdge;
+    if (!nearEdge && !__sbThrottle) {
       __sbThrottle = true;
       try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
       setTimeout(function() { __sbThrottle = false; }, 300);

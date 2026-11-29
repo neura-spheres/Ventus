@@ -666,11 +666,12 @@ fn spawn_popup_window(
         .with_decorations(false)
         .with_resizable(false)
         .with_visible(false)
+        .with_undecorated_shadow(false)
         .build(elwt)
         .ok()?;
     center_popup(&window, main_window, w, total_h);
-    set_square_corners(&window);
-    set_window_background(&window, window_backing_colorref(theme));
+    set_window_corners(&window, false);
+    set_window_theme(&window, theme);
 
     let size = window.inner_size();
     let scale = window.scale_factor();

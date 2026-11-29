@@ -70,9 +70,7 @@ pub struct AppState {
     pub chrome_overlay_open: bool,
     pub sidebar_auto_hide_open: bool,
     pub sidebar_pinned: bool,
-    /// Live clip-column width (CSS px) streamed by JS while the auto-hide sidebar
-    /// slides. When `Some`, the layout uses it for the chrome clip + content cut so
-    /// they follow the sidebar's animated edge. `None` = no animation in progress.
+    /// Visible sidebar width (CSS px) streamed by JS during a slide or resize.
     pub sidebar_clip_w_override: Option<f64>,
     pub suggestion_overlay_rects: HashMap<String, ChromeClipRect>,
     pub content_cover_open: bool,
@@ -586,6 +584,7 @@ pub enum TabAction {
     CaptureContentBlur,
     SyncClipOnly,
     SyncSidebarClip,
+    SyncSidebarWidth,
     ContentScript(String),
     SetTabMuted {
         tab_id: String,
@@ -1316,6 +1315,7 @@ pub fn handle_chrome_command(
         ChromeCommand::SaveSettings { key, value } => {
             let should_close_overlay = key == "onboarding_done";
             let needs_layout = key == "tab_layout"
+                || key == "compact_tabs"
                 || key == "sidebar_mode"
                 || key == "show_bookmarks_bar"
                 || key == "dev_allow_incognito_screenshot";
@@ -1527,7 +1527,7 @@ pub fn handle_chrome_command(
             Some(TabAction::SyncViews)
         }
         ChromeCommand::CaptureBlurBackdrop => Some(TabAction::CaptureContentBlur),
-        ChromeCommand::SidebarToggle => {
+        ChromeCommand::SidebarToggle { from_width } => {
             if matches!(
                 state.settings.appearance.tab_layout,
                 crate::config::TabLayout::Horizontal
@@ -1551,7 +1551,9 @@ pub fn handle_chrome_command(
             };
             state.sidebar_auto_hide_open = false;
             state.sidebar_pinned = false;
-            state.sidebar_clip_w_override = None;
+            state.sidebar_clip_w_override = from_width
+                .filter(|width| width.is_finite() && *width >= 0.0)
+                .filter(|_| !state.settings.appearance.reduce_motion);
             let _ = settings_store::set(&state.conn, "sidebar_mode", &next);
             let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
             state.push_state_to_chrome(chrome);
@@ -1848,10 +1850,23 @@ pub fn handle_chrome_command(
                 state.sidebar_clip_w_override = None;
                 return None;
             }
-            // JS streams the sliding sidebar's live edge so the clip column + content
-            // cut track it (no dark gap). `w < 0` ends the animation → normal clip.
-            state.sidebar_clip_w_override = if w < 0.0 { None } else { Some(w.max(0.0)) };
-            Some(TabAction::SyncSidebarClip)
+            let auto_hide = matches!(
+                state.settings.appearance.sidebar_mode,
+                crate::config::SidebarMode::AutoHide
+            );
+            if !auto_hide && state.sidebar_clip_w_override.is_none() {
+                return None;
+            }
+            let width = (w.is_finite() && w >= 0.0).then_some(w);
+            if state.sidebar_clip_w_override == width {
+                return None;
+            }
+            state.sidebar_clip_w_override = width;
+            Some(if auto_hide {
+                TabAction::SyncSidebarClip
+            } else {
+                TabAction::SyncSidebarWidth
+            })
         }
         ChromeCommand::SidebarAutoClose => {
             if matches!(
@@ -3589,12 +3604,8 @@ fn push_passwords_list(state: &AppState, chrome: &WebView) {
 
 fn content_css_origin(state: &AppState) -> (f64, f64) {
     use crate::config::{SidebarMode, TabLayout};
-    const TOOLBAR_H: f64 = 44.0;
-    const BM_BAR_H: f64 = 30.0;
-    const TAB_BAR_H: f64 = 40.0;
     const SIDEBAR_EXPANDED_W: f64 = 240.0;
     const SIDEBAR_COLLAPSED_W: f64 = 52.0;
-    const FRAME_SIDE: f64 = 5.0;
     let is_horizontal = matches!(state.settings.appearance.tab_layout, TabLayout::Horizontal);
     let is_auto_hide = !is_horizontal
         && matches!(
@@ -3602,19 +3613,13 @@ fn content_css_origin(state: &AppState) -> (f64, f64) {
             SidebarMode::AutoHide
         );
     let x = if is_horizontal || (is_auto_hide && !state.sidebar_pinned) {
-        FRAME_SIDE
+        0.0
     } else if state.sidebar_collapsed {
-        SIDEBAR_COLLAPSED_W + FRAME_SIDE
+        SIDEBAR_COLLAPSED_W
     } else {
-        SIDEBAR_EXPANDED_W + FRAME_SIDE
+        SIDEBAR_EXPANDED_W
     };
-    let y = TOOLBAR_H
-        + if state.settings.appearance.show_bookmarks_bar {
-            BM_BAR_H
-        } else {
-            0.0
-        }
-        + if is_horizontal { TAB_BAR_H } else { 0.0 };
+    let y = crate::ui::chrome::ChromeRows::for_settings(&state.settings).total() as f64;
     (x, y)
 }
 
@@ -5601,6 +5606,7 @@ fn handle_save_settings(
                 };
                 state.sidebar_auto_hide_open = false;
                 state.sidebar_pinned = false;
+                state.sidebar_clip_w_override = None;
                 state.sidebar_collapsed = m == "compact";
                 let _ = settings_store::set(&state.conn, "sidebar_mode", &m);
             }

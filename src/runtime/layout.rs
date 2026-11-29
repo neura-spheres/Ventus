@@ -2,8 +2,6 @@
 struct LayoutConfig {
     sidebar_expanded_w: u32,
     sidebar_collapsed_w: u32,
-    horizontal_tabs_h: u32,
-    toolbar_h: u32,
     ai_sidebar_w: u32,
     min_content_w: u32,
     min_ai_sidebar_w: u32,
@@ -20,6 +18,8 @@ struct AppLayout {
     toolbar_h: u32,
     ai_w: u32,
     sidebar_css_w: f64,
+    sidebar_target_css_w: f64,
+    rows: ui::chrome::ChromeRows,
     toolbar_css_h: f64,
     ai_css_w: f64,
     app_w: u32,
@@ -27,10 +27,6 @@ struct AppLayout {
     app_header_h: u32,
     app_body_chrome_owned: bool,
     app_panel_body: Option<Rect>,
-    frame_side_w: u32,
-    frame_bottom_h: u32,
-    frame_side_css: f64,
-    frame_bottom_css: f64,
     content: Rect,
     devtools: Option<Rect>,
     devtools_header: Option<Rect>,
@@ -60,6 +56,8 @@ impl AppLayout {
                 toolbar_h: 0,
                 ai_w: 0,
                 sidebar_css_w: 0.0,
+                sidebar_target_css_w: 0.0,
+                rows: ui::chrome::ChromeRows::default(),
                 toolbar_css_h: 0.0,
                 ai_css_w: 0.0,
                 app_w: 0,
@@ -67,10 +65,6 @@ impl AppLayout {
                 app_header_h: 0,
                 app_body_chrome_owned: false,
                 app_panel_body: None,
-                frame_side_w: 0,
-                frame_bottom_h: 0,
-                frame_side_css: 0.0,
-                frame_bottom_css: 0.0,
                 content: Rect {
                     x: 0,
                     y: 0,
@@ -98,21 +92,29 @@ impl AppLayout {
                 crate::config::SidebarMode::Compact
             );
         let min_content_w = config.min_content_w as f64;
-        let sidebar_css_w = if is_horizontal {
+        let expanded_w = (config.sidebar_expanded_w as f64).min((logical_w - min_content_w).max(0.0));
+        let sidebar_target_css_w = if is_horizontal {
             0.0
         } else if is_auto_hide {
             // Pinned auto-hide sidebar is solid and pushes content aside; unpinned it is
             // a zero-width overlay (the floating sidebar paints on top of full-width
             // content, so the content WebView stays full width and is visually clipped).
             if state.sidebar_pinned {
-                (config.sidebar_expanded_w as f64).min((logical_w - min_content_w).max(0.0))
+                expanded_w
             } else {
                 0.0
             }
         } else if is_compact || state.sidebar_collapsed {
             config.sidebar_collapsed_w as f64
         } else {
-            (config.sidebar_expanded_w as f64).min((logical_w - min_content_w).max(0.0))
+            expanded_w
+        };
+        let sidebar_css_w = if !is_horizontal && !is_auto_hide {
+            state.sidebar_clip_w_override.map_or(sidebar_target_css_w, |width| {
+                width.min(expanded_w.max(config.sidebar_collapsed_w as f64))
+            })
+        } else {
+            sidebar_target_css_w
         };
 
         // AI sidebar pushes content from the right.
@@ -132,27 +134,11 @@ impl AppLayout {
             0.0
         };
 
-        let bm_bar_extra = if state.settings.appearance.show_bookmarks_bar {
-            30u32
-        } else {
-            0u32
-        };
-        let tab_bar_extra = if is_horizontal {
-            config.horizontal_tabs_h
-        } else {
-            0
-        };
-        let toolbar_css_h =
-            ((config.toolbar_h + tab_bar_extra + bm_bar_extra) as f64).min(logical_h.max(1.0));
+        let rows = ui::chrome::ChromeRows::for_settings(&state.settings);
+        let toolbar_css_h = f64::from(rows.total()).min(logical_h.max(1.0));
         let sidebar_w = logical_to_physical(sidebar_css_w, scale);
 
-        const FRAME_LOGICAL: f64 = 5.0;
-        let frame_side = logical_to_physical(FRAME_LOGICAL, scale);
-        let frame_bottom = logical_to_physical(FRAME_LOGICAL, scale);
-
-        let clip_sidebar_w = if is_horizontal {
-            frame_side
-        } else if is_auto_hide && !state.sidebar_pinned {
+        let clip_sidebar_w = if is_auto_hide && !state.sidebar_pinned {
             let exp_w = logical_to_physical(config.sidebar_expanded_w as f64, scale);
             if let Some(ov) = state.sidebar_clip_w_override {
                 // JS streams the sidebar's live edge during the slide animation so the
@@ -163,12 +149,10 @@ impl AppLayout {
             } else if state.sidebar_auto_hide_open {
                 exp_w
             } else {
-                frame_side
+                0
             }
         } else {
-            // Solid sidebar (non-auto-hide, or pinned auto-hide): clip covers the full
-            // sidebar column plus the left frame strip, aligning with content_offset.
-            sidebar_w + frame_side
+            sidebar_w
         };
 
         let toolbar_h = logical_to_physical(toolbar_css_h, scale);
@@ -177,24 +161,13 @@ impl AppLayout {
         let right_w = (ai_w + app_w).min(size.width);
         let app_header_h = logical_to_physical(config.app_header_h as f64, scale);
 
-        let content_offset = if is_horizontal || is_auto_hide && !state.sidebar_pinned {
-            frame_side
-        } else {
-            sidebar_w + frame_side
-        };
-
-        let content_x = content_offset as i32;
+        let content_x = sidebar_w as i32;
         let content_w = size
             .width
             .saturating_sub(right_w)
-            .saturating_sub(content_offset)
-            .saturating_sub(frame_side) // right frame strip
+            .saturating_sub(sidebar_w)
             .max(1);
-        let mut content_h = size
-            .height
-            .saturating_sub(toolbar_h)
-            .saturating_sub(frame_bottom)
-            .max(1);
+        let mut content_h = size.height.saturating_sub(toolbar_h).max(1);
 
         let devtools_open = state
             .tab_manager
@@ -241,7 +214,6 @@ impl AppLayout {
             let body_h = size
                 .height
                 .saturating_sub(toolbar_h + app_header_h)
-                .saturating_sub(frame_bottom)
                 .max(1);
             Some(Rect {
                 x: size.width.saturating_sub(app_w) as i32,
@@ -261,6 +233,8 @@ impl AppLayout {
             toolbar_h,
             ai_w,
             sidebar_css_w,
+            sidebar_target_css_w,
+            rows,
             toolbar_css_h,
             ai_css_w,
             app_w,
@@ -268,10 +242,6 @@ impl AppLayout {
             app_header_h,
             app_body_chrome_owned,
             app_panel_body,
-            frame_side_w: frame_side,
-            frame_bottom_h: frame_bottom,
-            frame_side_css: FRAME_LOGICAL,
-            frame_bottom_css: FRAME_LOGICAL,
             content: Rect {
                 x: content_x,
                 y: toolbar_h as i32,
@@ -1239,8 +1209,6 @@ mod layout_shortcut_tests {
         let config = LayoutConfig {
             sidebar_expanded_w: 240,
             sidebar_collapsed_w: 52,
-            horizontal_tabs_h: 40,
-            toolbar_h: 44,
             ai_sidebar_w: 340,
             min_content_w: 320,
             min_ai_sidebar_w: 280,
@@ -1259,10 +1227,7 @@ mod layout_shortcut_tests {
             assert_eq!(layout.content.y + layout.content.height as i32, divider.y);
             assert_eq!(divider.y + divider.height as i32, header.y);
             assert_eq!(header.y + header.height as i32, body.y);
-            assert_eq!(
-                body.y + body.height as i32,
-                size.height as i32 - layout.frame_bottom_h as i32
-            );
+            assert_eq!(body.y + body.height as i32, size.height as i32);
             assert_eq!(body.width, layout.content.width);
             state.content_fullscreen = true;
             let full = AppLayout::calculate(size, scale, &state, &config);
@@ -1271,12 +1236,26 @@ mod layout_shortcut_tests {
             state.content_fullscreen = false;
         }
         state.devtools_tabs.clear();
+        state.settings.appearance.tab_layout = crate::config::TabLayout::Horizontal;
         let closed = AppLayout::calculate(PhysicalSize::new(1000, 600), 1.0, &state, &config);
         assert!(closed.devtools.is_none());
-        assert_eq!(
-            closed.content.height,
-            600 - closed.toolbar_h - closed.frame_bottom_h
-        );
+        assert_eq!(closed.content.x, 0);
+        assert_eq!(closed.content.width, 1000);
+        assert_eq!(closed.content.height, 600 - closed.toolbar_h);
+
+        // Both densities must move the WebView and its chrome clip by the same amount.
+        for bookmarks in [false, true] {
+            state.settings.appearance.show_bookmarks_bar = bookmarks;
+            for compact in [true, false] {
+                state.settings.tabs.compact_tabs = compact;
+                let layout = AppLayout::calculate(PhysicalSize::new(1250, 750), 1.25, &state, &config);
+                let top = (if compact { 64 } else { 84 }) + if bookmarks { 30 } else { 0 };
+                let pixels = logical_to_physical(f64::from(top), 1.25);
+                assert_eq!(layout.toolbar_h, pixels);
+                assert_eq!(layout.content.y, pixels as i32);
+                assert_eq!(layout.content.height, 750 - pixels);
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1488,33 +1467,75 @@ fn keep_frameless(window: &tao::window::Window) {
 }
 
 #[cfg(windows)]
-fn set_square_corners(window: &tao::window::Window) {
-    use windows::Win32::{
-        Foundation::HWND,
-        Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND},
-    };
+fn set_dwm_attr<T>(
+    window: &tao::window::Window,
+    attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE,
+    val: T,
+) {
+    use windows::Win32::{Foundation::HWND, Graphics::Dwm::DwmSetWindowAttribute};
     unsafe {
-        let hwnd = HWND(window.hwnd());
-        let pref = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const _,
-            std::mem::size_of_val(&pref) as u32,
+            HWND(window.hwnd()),
+            attr,
+            &val as *const T as *const _,
+            std::mem::size_of_val(&val) as u32,
         );
     }
 }
 
+#[cfg(windows)]
+fn set_window_corners(window: &tao::window::Window, rounded: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    };
+    set_dwm_attr(
+        window,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        if rounded { DWMWCP_ROUND } else { DWMWCP_DONOTROUND },
+    );
+}
+
 #[cfg(not(windows))]
-fn set_square_corners(_window: &tao::window::Window) {}
+fn set_window_corners(_window: &tao::window::Window, _rounded: bool) {}
 
 #[cfg(windows)]
-fn set_window_background(window: &tao::window::Window, color: u32) {
+fn set_window_shadow(window: &tao::window::Window, enabled: bool) {
     use windows::Win32::{
-        Foundation::{COLORREF, HWND},
-        Graphics::Gdi::{CreateSolidBrush, InvalidateRect},
+        Foundation::HWND,
+        Graphics::Dwm::DwmExtendFrameIntoClientArea,
+        UI::Controls::MARGINS,
+    };
+    let margins = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 0,
+        cyBottomHeight: if enabled { 1 } else { 0 },
+    };
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(HWND(window.hwnd()), &margins);
+    }
+}
+
+#[cfg(not(windows))]
+fn set_window_shadow(_window: &tao::window::Window, _enabled: bool) {}
+
+#[cfg(windows)]
+fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
+    use windows::Win32::{
+        Foundation::{BOOL, COLORREF, HWND},
+        Graphics::{
+            Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE,
+            Gdi::{CreateSolidBrush, InvalidateRect},
+        },
         UI::WindowsAndMessaging::{SetClassLongPtrW, GET_CLASS_LONG_INDEX},
     };
+    let dark = match theme {
+        WebViewTheme::Dark => true,
+        WebViewTheme::Light => false,
+        _ => crate::utils::sysinfo::os_prefers_dark(),
+    };
+    set_dwm_attr(window, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL::from(dark));
+    let color = if dark { 0x0014_1414 } else { 0x00f7_f3f2 };
     unsafe {
         let hwnd = HWND(window.hwnd());
         let brush = CreateSolidBrush(COLORREF(color));
@@ -1524,7 +1545,7 @@ fn set_window_background(window: &tao::window::Window, color: u32) {
 }
 
 #[cfg(not(windows))]
-fn set_window_background(_window: &tao::window::Window, _color: u32) {}
+fn set_window_theme(_window: &tao::window::Window, _theme: WebViewTheme) {}
 
 /// Prevent the window from appearing in screenshots/screen-recordings when in incognito mode.
 /// Uses WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+). Silently no-ops on older builds.
@@ -1733,14 +1754,27 @@ fn sync_chrome(chrome: &WebView, chrome_hwnd: Option<isize>, state: &AppState, l
         height: layout.window_h,
     });
     let _ = chrome.evaluate_script(&format!(
-        "window.__neura&&window.__neura.setLayout({:.3},{:.3},{:.3},{:.3},{:.3},{:.3})",
+        "window.__neura&&window.__neura.setLayout({:.3},{:.3},{:.3},{:.3},{},{},{:.3},{})",
         layout.sidebar_css_w,
         layout.toolbar_css_h,
         layout.ai_css_w,
-        layout.frame_side_css,
-        layout.frame_bottom_css,
-        layout.app_css_w
+        layout.app_css_w,
+        layout.rows.tabs,
+        layout.rows.toolbar,
+        layout.sidebar_target_css_w,
+        !state.content_fullscreen
+            && state.sidebar_clip_w_override.is_some()
+            && !matches!(state.settings.appearance.sidebar_mode, config::SidebarMode::AutoHide)
     ));
+    sync_devtools_layout(chrome, layout);
+    #[cfg(windows)]
+    if let Some(hwnd) = chrome_hwnd {
+        move_child_window(hwnd, 0, 0, layout.window_w, layout.window_h);
+    }
+    sync_chrome_clip(chrome_hwnd, state, layout);
+}
+
+fn sync_devtools_layout(chrome: &WebView, layout: AppLayout) {
     let dock = layout.devtools_header.map(|rect| serde_json::json!({
         "x": rect.x as f64 / layout.scale_factor,
         "y": rect.y as f64 / layout.scale_factor,
@@ -1754,44 +1788,6 @@ fn sync_chrome(chrome: &WebView, chrome_hwnd: Option<isize>, state: &AppState, l
             .unwrap_or_else(|| "null".into())
     ));
 
-    #[cfg(windows)]
-    if let Some(hwnd) = chrome_hwnd {
-        let mut floating_rects = state
-            .suggestion_overlay_rects
-            .values()
-            .map(|rect| rect.to_physical(layout.scale_factor))
-            .collect::<Vec<_>>();
-        floating_rects.extend(layout.devtools_header.map(|rect| PhysicalClipRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width as i32,
-            height: rect.height as i32,
-        }));
-        floating_rects.extend(layout.devtools_divider.map(|rect| PhysicalClipRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width as i32,
-            height: rect.height as i32,
-        }));
-        move_child_window(hwnd, 0, 0, layout.window_w, layout.window_h);
-        set_chrome_clip_region(
-            hwnd,
-            layout.window_w,
-            layout.window_h,
-            layout.clip_sidebar_w,
-            layout.toolbar_h,
-            layout.ai_w,
-            state.ai_sidebar_open,
-            chrome_owns_content(state),
-            &floating_rects,
-            layout.frame_side_w,
-            layout.frame_bottom_h,
-            layout.app_w,
-            state.app_sidebar_open,
-            layout.app_header_h,
-            layout.app_body_chrome_owned,
-        );
-    }
 }
 
 fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLayout) {
@@ -1814,7 +1810,6 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             width: rect.width as i32,
             height: rect.height as i32,
         }));
-        native_inspector::sync_hosted(state, layout, Some(hwnd));
         set_chrome_clip_region(
             hwnd,
             layout.window_w,
@@ -1825,8 +1820,6 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             state.ai_sidebar_open,
             chrome_owns_content(state),
             &floating_rects,
-            layout.frame_side_w,
-            layout.frame_bottom_h,
             layout.app_w,
             state.app_sidebar_open,
             layout.app_header_h,
@@ -1901,22 +1894,8 @@ fn sync_content_clip(
         return;
     };
     let cut = content_cut_w(state, layout);
-    let radius = if state.content_fullscreen {
-        0
-    } else {
-        logical_to_physical(CONTENT_CORNER_LOGICAL, layout.scale_factor)
-    };
-    set_content_clip_region(
-        hwnd,
-        layout.content.width,
-        layout.content.height,
-        cut,
-        radius,
-    );
+    set_content_clip_region(hwnd, layout.content.width, layout.content.height, cut);
 }
-
-#[cfg(windows)]
-const CONTENT_CORNER_LOGICAL: f64 = 8.0;
 
 #[cfg(windows)]
 fn content_cut_w(state: &AppState, layout: AppLayout) -> u32 {
@@ -2029,8 +2008,6 @@ fn set_chrome_clip_region(
     ai_open: bool,
     overlay_open: bool,
     floating_rects: &[PhysicalClipRect],
-    frame_side_w: u32,
-    frame_bottom_h: u32,
     app_w: u32,
     app_open: bool,
     app_header_h: u32,
@@ -2051,8 +2028,6 @@ fn set_chrome_clip_region(
         ai_open: bool,
         overlay_open: bool,
         floating_rects: &'a [PhysicalClipRect],
-        frame_side_w: u32,
-        frame_bottom_h: u32,
         app_w: u32,
         app_open: bool,
         app_header_h: u32,
@@ -2121,30 +2096,6 @@ fn set_chrome_clip_region(
             }
         }
 
-        // Right frame strip: between content and window/AI-panel edge
-        if spec.frame_side_w > 0 {
-            let right_r = spec.window_w.saturating_sub(spec.ai_sidebar_w + spec.app_w) as i32;
-            let right_l = right_r - spec.frame_side_w as i32;
-            if right_l >= 0 && right_r > right_l {
-                let rf = CreateRectRgn(
-                    right_l,
-                    spec.toolbar_h as i32,
-                    right_r,
-                    spec.window_h as i32,
-                );
-                let _ = CombineRgn(toolbar, toolbar, rf, RGN_OR);
-                let _ = DeleteObject(rf);
-            }
-        }
-
-        // Bottom frame strip
-        if spec.frame_bottom_h > 0 {
-            let bot_top = spec.window_h.saturating_sub(spec.frame_bottom_h) as i32;
-            let bf = CreateRectRgn(0, bot_top, spec.window_w as i32, spec.window_h as i32);
-            let _ = CombineRgn(toolbar, toolbar, bf, RGN_OR);
-            let _ = DeleteObject(bf);
-        }
-
         toolbar
     }
 
@@ -2158,8 +2109,6 @@ fn set_chrome_clip_region(
             ai_open,
             overlay_open,
             floating_rects,
-            frame_side_w,
-            frame_bottom_h,
             app_w,
             app_open,
             app_header_h,
@@ -2171,35 +2120,22 @@ fn set_chrome_clip_region(
 }
 
 #[cfg(windows)]
-fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32, radius: u32) {
+fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32) {
     use windows::Win32::{
         Foundation::HWND,
-        Graphics::Gdi::{
-            CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, HRGN,
-            RGN_DIFF,
-        },
+        Graphics::Gdi::{CreateRectRgn, SetWindowRgn, HRGN},
     };
 
     unsafe {
-        if cut_w == 0 && radius == 0 {
+        if cut_w == 0 {
             let _ = SetWindowRgn(HWND(hwnd), HRGN(0), false);
             return;
         }
         let w = width.max(1) as i32;
         let h = height.max(1) as i32;
-        let r = radius.min(width / 2).min(height / 2) as i32;
-        let base = if r > 0 {
-            let d = r * 2 + 1;
-            CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d)
-        } else {
-            CreateRectRgn(0, 0, w, h)
-        };
-        if cut_w > 0 {
-            let cut = CreateRectRgn(0, 0, cut_w.min(width).max(1) as i32, h);
-            let _ = CombineRgn(base, base, cut, RGN_DIFF);
-            let _ = DeleteObject(cut);
-        }
-        let _ = SetWindowRgn(HWND(hwnd), base, false);
+        let left = cut_w.min(width).max(1) as i32;
+        let region = CreateRectRgn(left, 0, w, h);
+        let _ = SetWindowRgn(HWND(hwnd), region, false);
     }
 }
 

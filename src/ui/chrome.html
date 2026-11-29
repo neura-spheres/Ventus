@@ -18,7 +18,7 @@
   --radius-sm:5px;
   --radius-lg:12px;
   --transition:0.15s ease;
-  --font:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
+  --font:'Inter','Segoe UI Variable Text',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
 
   /* Ventus dark theme — pure neutral dark grey */
   --bg:#0f0f0f;
@@ -307,8 +307,8 @@ button,input,select,textarea{font-family:var(--font)}
 #horizontal-tabs{
   display:none;align-items:center;gap:6px;
   height:var(--horizontal-tabs-h);flex:0 0 var(--horizontal-tabs-h);
-  padding:4px 0 4px 8px;
-  background:var(--horizontal-tabs-bg);border-bottom:1px solid var(--chrome-border);
+  padding-left:8px;
+  background:var(--horizontal-tabs-bg);
   min-width:0;position:relative;z-index:102;overflow:hidden;
 }
 #app.tabs-horizontal #horizontal-tabs{display:flex}
@@ -317,10 +317,8 @@ button,input,select,textarea{font-family:var(--font)}
 #app.tabs-horizontal #sidebar-toggle-sep{display:none}
 #app.tabs-horizontal #win-controls{display:none}
 .horizontal-win-controls{
-  display:flex;align-items:stretch;align-self:center;flex-shrink:0;
-  height:32px;background:var(--horizontal-tabs-bg);
+  display:flex;align-self:stretch;flex-shrink:0;
 }
-.horizontal-win-controls .win-btn{height:32px}
 .horizontal-workspace-btn{
   --ws-color:#8b5cf6;
   height:30px;max-width:180px;min-width:42px;padding:3px 8px 3px 4px;
@@ -346,7 +344,7 @@ button,input,select,textarea{font-family:var(--font)}
 }
 .horizontal-workspace-name{
   min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  font-size:11.5px;font-weight:600;letter-spacing:-0.01em;color:var(--text-muted);
+  font-size:12px;font-weight:600;letter-spacing:-0.01em;color:var(--text-muted);
   transition:color var(--transition);
 }
 .horizontal-workspace-chevron{display:flex;color:var(--text-dim);flex-shrink:0;opacity:.6;transition:opacity var(--transition),transform .18s ease}
@@ -390,7 +388,7 @@ button,input,select,textarea{font-family:var(--font)}
   box-shadow:0 1px 4px var(--ai-shadow),inset 0 1px 0 var(--soft-btn-bg-hover);
 }
 #horizontal-tab-list .tab-info{display:flex;align-items:center;min-width:0}
-#horizontal-tab-list .tab-title{font-size:11.5px;line-height:1.2;color:var(--text-muted)}
+#horizontal-tab-list .tab-title{font-size:12px;line-height:1.2;color:var(--text-muted)}
 #horizontal-tab-list .tab-item.active .tab-title{color:var(--text)}
 #horizontal-tab-list .tab-url{display:none}
 #horizontal-tab-list .tab-close{opacity:0}
@@ -428,7 +426,7 @@ button,input,select,textarea{font-family:var(--font)}
   transform-origin:center;transition:opacity .18s ease,transform .22s cubic-bezier(.4,0,1,1),width .22s cubic-bezier(.4,0,1,1),padding .22s ease;
 }
 .horizontal-tab-ghost .tab-info{display:flex;align-items:center;min-width:0;flex:1}
-.horizontal-tab-ghost .tab-title{font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.horizontal-tab-ghost .tab-title{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .horizontal-tab-ghost .tab-url,.horizontal-tab-ghost .tab-close{display:none}
 .horizontal-tab-ghost.leaving{width:0!important;padding-left:0;padding-right:0;opacity:0;transform:translateY(-2px) scale(.82)}
 @keyframes horizontal-tab-in{
@@ -453,6 +451,7 @@ button,input,select,textarea{font-family:var(--font)}
   overflow:hidden;
   position:relative;
 }
+#app:not(.tabs-horizontal) #toolbar{padding-right:0}
 #toolbar-nav,
 #toolbar-actions{
   display:flex;
@@ -505,8 +504,7 @@ button,input,select,textarea{font-family:var(--font)}
   transform:translateX(0);
   box-shadow:var(--sidebar-shadow);
 }
-#app:not(.sidebar-auto-hide).sidebar-collapsed #sidebar{width:52px}
-#app:not(.sidebar-auto-hide):not(.sidebar-collapsed) #sidebar{width:var(--sidebar-w,240px)}
+#app:not(.sidebar-auto-hide) #sidebar{width:var(--sidebar-target-w,var(--sidebar-w))}
 
 #content-area{
   grid-area:content;
@@ -720,24 +718,10 @@ button,input,select,textarea{font-family:var(--font)}
   opacity:1;
   animation:address-load-orbit 2.9s linear infinite;
 }
-#address-bar.loading.done{border-color:var(--border)}
-#address-bar.loading.done:focus-within{border-color:var(--accent)}
-#address-bar.loading.done::before{
-  animation:none;
-  opacity:0;
-}
 #address-bar.suggestions-open::before{opacity:0}
 @keyframes address-load-orbit{
   to{--load-angle:360deg}
 }
-#address-bar .favicon{width:14px;height:14px;flex-shrink:0;border-radius:2px}
-#active-loading-icon svg{overflow:visible}
-#active-loading-icon .ld-ring{animation:ld-pulse 1.6s ease-in-out infinite}
-#active-loading-icon .ld-arc{animation:ld-spin .9s linear infinite;transform-origin:center}
-#active-loading-icon .ld-dot{animation:ld-orbit .9s linear infinite;transform-origin:7px 7px}
-@keyframes ld-spin{to{transform:rotate(360deg)}}
-@keyframes ld-orbit{to{transform:rotate(360deg)}}
-@keyframes ld-pulse{0%,100%{opacity:.22;transform:scale(1)}50%{opacity:.12;transform:scale(.88)}}
 /* small icon buttons inside the address bar pill */
 #address-bar .ab-icon-btn{
   width:22px;height:22px;border-radius:6px;
@@ -766,8 +750,6 @@ button,input,select,textarea{font-family:var(--font)}
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;
 }
 #url-display .subdomain{opacity:.5}
-#active-favicon[draggable="true"]{cursor:grab}
-#active-favicon[draggable="true"]:active{cursor:grabbing}
 .site-info-btn{
   width:24px;height:24px;border-radius:999px;
   display:flex;align-items:center;justify-content:center;
@@ -776,9 +758,12 @@ button,input,select,textarea{font-family:var(--font)}
   flex-shrink:0;
 }
 .site-info-btn:hover{background:var(--bg-active);color:var(--text)}
-.site-info-btn.secure{color:var(--success);background:var(--success-dim)}
-.site-info-btn.insecure{color:var(--warning);background:var(--warning-dim)}
-.site-info-btn.internal{color:var(--accent);background:var(--accent-dim)}
+.site-info-btn.secure:not(:hover),
+.site-info-btn.insecure:not(:hover),
+.site-info-btn.internal:not(:hover){background:transparent}
+.site-info-btn.secure{color:var(--success)}
+.site-info-btn.insecure{color:var(--warning)}
+.site-info-btn.internal{color:var(--accent)}
 #lock-icon,#insecure-icon,#site-info-icon{display:none;flex-shrink:0}
 .site-info-btn.secure #lock-icon{display:flex}
 .site-info-btn.insecure #insecure-icon{display:flex}
@@ -1051,7 +1036,7 @@ button,input,select,textarea{font-family:var(--font)}
   position:fixed;z-index:9999;
   background:transparent;
 }
-body.content-fullscreen .resize-handle{display:none!important}
+body.content-fullscreen .resize-handle,body.window-maximized .resize-handle{display:none!important}
 #devtools-dock-header{display:none;position:fixed;height:32px;z-index:200;background:var(--bg-elevated);color:var(--text);align-items:center;gap:8px;padding:0 8px;border-top:1px solid var(--border);font-size:12px}
 #devtools-dock-header .devtools-title{flex:1;font-weight:600}
 #devtools-dock-header button{height:26px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:inherit;cursor:pointer}
@@ -1545,11 +1530,6 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 }
 .tab-favicon{width:14px;height:14px;border-radius:3px;flex-shrink:0;object-fit:contain}
 .tab-favicon.loading{opacity:0.4}
-/* Rotating spinner on a tab while it loads — mirrors #active-loading-icon in the address bar */
-.tab-favicon.tab-loading-spin{opacity:1;overflow:visible}
-.tab-favicon.tab-loading-spin .ld-ring{animation:ld-pulse 1.6s ease-in-out infinite}
-.tab-favicon.tab-loading-spin .ld-arc{animation:ld-spin .9s linear infinite;transform-origin:center}
-.tab-favicon.tab-loading-spin .ld-dot{animation:ld-orbit .9s linear infinite;transform-origin:7px 7px}
 .tab-info{flex:1;min-width:0}
 .tab-title{
   font-size:12px;font-weight:500;color:var(--text);
@@ -2109,7 +2089,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 /* settings overlay — sits in front of the live content WebView */
 #content-blur{
   position:absolute;top:0;right:0;bottom:0;
-  left:calc(var(--sidebar-w) + var(--frame-side-w,5px));
+  left:var(--sidebar-w);
   z-index:9;
   background-position:center;background-size:cover;background-repeat:no-repeat;
   opacity:0;display:none;pointer-events:none;
@@ -2628,7 +2608,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 
 #newtab-placeholder{
   position:absolute;top:0;right:0;bottom:0;
-  left:calc(var(--sidebar-w) + var(--frame-side-w,5px));
+  left:var(--sidebar-w);
   display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;
   color:var(--nt-white);
   background:var(--nt-vignette),var(--nt-scrim),var(--nt-bg-image,linear-gradient(transparent,transparent)),linear-gradient(135deg,var(--bg),var(--bg-elevated));
@@ -2641,7 +2621,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   overflow-y:auto;
   isolation:isolate;
 }
-#http-warning-placeholder{position:absolute;top:0;right:0;bottom:0;left:calc(var(--sidebar-w) + var(--frame-side-w,5px));display:none;align-items:center;justify-content:center;padding:32px clamp(18px,4.4vw,56px) 36px;background:#310707;color:#fff;z-index:7;pointer-events:auto;box-sizing:border-box}
+#http-warning-placeholder{position:absolute;top:0;right:0;bottom:0;left:var(--sidebar-w);display:none;align-items:center;justify-content:center;padding:32px clamp(18px,4.4vw,56px) 36px;background:#310707;color:#fff;z-index:7;pointer-events:auto;box-sizing:border-box}
 .http-warning-shell{width:min(720px,100%);display:flex;flex-direction:column;gap:18px}
 .http-warning-mark{width:58px;height:58px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:#ef4444;color:#fff;font-size:30px;font-weight:900;box-shadow:0 18px 50px rgba(0,0,0,.35)}
 .http-warning-title{font-size:32px;line-height:1.08;font-weight:850;letter-spacing:0;color:#fff}
@@ -2650,7 +2630,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .http-warning-actions{display:flex;gap:10px;flex-wrap:wrap}
 .http-warning-btn{height:38px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.10);color:#fff;border-radius:8px;padding:0 14px;font-family:var(--font);font-size:13px;font-weight:800;cursor:pointer}
 .http-warning-btn.primary{background:#fff;color:#310707;border-color:#fff}
-#error-placeholder{position:absolute;top:0;right:0;bottom:0;left:calc(var(--sidebar-w) + var(--frame-side-w,5px));display:none;align-items:center;justify-content:center;padding:36px clamp(18px,5vw,72px);background:var(--bg);color:var(--text);z-index:7;pointer-events:auto;box-sizing:border-box}
+#error-placeholder{position:absolute;top:0;right:0;bottom:0;left:var(--sidebar-w);display:none;align-items:center;justify-content:center;padding:36px clamp(18px,5vw,72px);background:var(--bg);color:var(--text);z-index:7;pointer-events:auto;box-sizing:border-box}
 .error-shell{width:min(560px,100%);display:flex;flex-direction:column;align-items:flex-start}
 .error-brand{position:absolute;top:34px;left:34px;display:flex;align-items:center;gap:9px;color:var(--text);font-size:13px;font-weight:800}
 .error-brand img{width:28px;height:28px;object-fit:contain}
@@ -2996,7 +2976,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 #find-bar{
   position:fixed;
   top:calc(var(--top-chrome-h) + 10px);
-  right:calc(var(--ai-w) + var(--frame-side-w,5px) + 12px);
+  right:calc(var(--ai-w) + 12px);
   width:clamp(290px,calc(100vw - var(--sidebar-w) - var(--ai-w) - 34px),430px);
   height:42px;
   display:none;align-items:center;gap:6px;
@@ -3094,8 +3074,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   padding:34px 20px;gap:6px;
 }
 .dl-panel-empty-icon{
-  width:32px;height:32px;border-radius:8px;
-  background:var(--modal-bg-2);
+  width:32px;height:32px;
   display:flex;align-items:center;justify-content:center;
   color:var(--text-dim);margin-bottom:4px;
 }
@@ -3540,7 +3519,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .bm-bar-item{
   display:flex;align-items:center;gap:5px;
   padding:3px 8px;border-radius:var(--radius-sm);
-  font-size:11px;color:var(--text-muted);cursor:pointer;
+  font-size:12px;color:var(--text-muted);cursor:pointer;
   white-space:nowrap;overflow:hidden;max-width:160px;
   transition:transform .2s cubic-bezier(.2,.85,.25,1),opacity .14s ease,background var(--transition),color var(--transition),box-shadow var(--transition);
   flex-shrink:0;
@@ -3552,9 +3531,9 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .bm-bar-fallback{display:flex;align-items:center;justify-content:center;background:var(--accent-dim);color:var(--accent);font-size:8px;font-weight:800}
 .bm-bar-fallback.hidden{display:none}
 .bm-bar-text{overflow:hidden;text-overflow:ellipsis}
-.bm-bar-empty{font-size:11px;color:var(--text-muted);padding:0 8px}
+.bm-bar-empty{font-size:12px;color:var(--text-muted);padding:0 8px}
 /* Bookmarks bar overflow button + panel */
-.bm-bar-overflow-btn{display:none;align-items:center;gap:4px;padding:0 10px;height:100%;border:none;border-left:1px solid var(--border-subtle);background:transparent;color:var(--text-muted);font-size:11px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background var(--transition),color var(--transition)}
+.bm-bar-overflow-btn{display:none;align-items:center;gap:4px;padding:0 10px;height:100%;border:none;border-left:1px solid var(--border-subtle);background:transparent;color:var(--text-muted);font-size:12px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background var(--transition),color var(--transition)}
 .bm-bar-overflow-btn:hover{background:var(--bg-hover);color:var(--text)}
 .bm-bar-overflow-btn.active{background:var(--bg-active);color:var(--text)}
 #bm-bar-overflow-panel{position:fixed;z-index:9010;min-width:200px;max-width:280px;max-height:320px;overflow-y:auto;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,0.35);padding:4px;display:none;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
@@ -3948,10 +3927,7 @@ html.reduce-motion *::after{
   animation-iteration-count:1!important;
   scroll-behavior:auto!important;
 }
-html.reduce-motion #address-bar.loading::before{animation:address-load-orbit 2.9s linear infinite!important}
-html.reduce-motion .ld-ring{animation:ld-pulse 1.6s ease-in-out infinite!important}
-html.reduce-motion .ld-arc{animation:ld-spin .9s linear infinite!important}
-html.reduce-motion .ld-dot{animation:ld-orbit .9s linear infinite!important}
+html.reduce-motion #address-bar.loading::before{animation:none!important}
 html.reduce-motion .ai-tool-icon{animation:spin 1.2s linear infinite!important}
 html.reduce-motion .dl-spin{animation:spin 0.7s linear infinite!important}
 html.reduce-motion .update-spin{animation:spin 1s linear infinite!important}
@@ -3993,41 +3969,17 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
   transform:translateX(0);
   box-shadow:var(--sidebar-float-shadow);
 }
-/* Content frame: thin strips on left, right, and bottom matching toolbar background.
-   Left strip doubles as the auto-hide sidebar trigger. */
-#sidebar-float-trigger{
+/* Transparent hover target for the auto-hide sidebar on chrome-rendered pages. */
+#sidebar-float-trigger{display:none}
+#app.sidebar-auto-hide:not(.tabs-horizontal):not(.sidebar-pinned):not(.content-fullscreen) #sidebar-float-trigger{
   display:block;position:fixed;
-  top:var(--top-chrome-h);left:var(--sidebar-w);
-  width:var(--frame-side-w,5px);
-  height:calc(100vh - var(--top-chrome-h) - var(--frame-bottom-h,5px));
+  top:var(--top-chrome-h);left:0;bottom:0;width:5px;
   z-index:155;cursor:default;
-  background:var(--chrome-bg);
-  overflow:visible;
 }
-#app.tabs-horizontal #sidebar-float-trigger{left:0;pointer-events:none}
-#app.tabs-horizontal #sidebar-pill{display:none}
-#frame-right{
-  display:block;position:fixed;
-  top:var(--top-chrome-h);right:var(--ai-w);
-  width:var(--frame-side-w,5px);
-  height:calc(100vh - var(--top-chrome-h) - var(--frame-bottom-h,5px));
-  z-index:155;
-  background:var(--chrome-bg);
-}
-#frame-bottom{
-  display:block;position:fixed;
-  bottom:0;left:0;right:0;
-  height:var(--frame-bottom-h,5px);
-  z-index:155;
-  background:var(--chrome-bg);
-}
-#app.content-fullscreen #sidebar-float-trigger,
-#app.content-fullscreen #frame-right,
-#app.content-fullscreen #frame-bottom{display:none!important}
-/* while sidebar is floating open the left strip passes events through */
+/* Let the open sidebar receive pointer events at the edge. */
 #app.sidebar-auto-hide.sidebar-floating-open #sidebar-float-trigger{pointer-events:none}
 
-/* pill indicator inside left frame — only shown in auto-hide mode */
+/* Auto-hide sidebar indicator */
 #sidebar-pill{
   position:absolute;
   left:0;top:50%;
@@ -4073,6 +4025,14 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
 #app.compact-tabs .tab-favicon{width:12px;height:12px}
 #app.compact-tabs .tab-title{font-size:11px}
 #app.compact-tabs .tab-url{display:none}
+#app.tabs-horizontal.compact-tabs #horizontal-tab-scroll,
+#app.tabs-horizontal.compact-tabs #horizontal-tab-list,
+#app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item,
+#app.tabs-horizontal.compact-tabs .horizontal-workspace-btn{height:26px}
+#app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item{padding-block:0}
+#app.tabs-horizontal.compact-tabs .horizontal-workspace-avatar{width:18px;height:18px}
+#app.tabs-horizontal.compact-tabs #address-bar,
+#app.tabs-horizontal.compact-tabs #toolbar .tb-btn{height:28px}
 
 /* hide-tab-url */
 #app.hide-tab-url .tab-url{display:none}
@@ -4093,7 +4053,7 @@ html.reduce-motion #content-loading .content-spinner{animation:spin 1.4s linear 
 
 #apps-placeholder{
   position:absolute;top:0;right:0;bottom:0;
-  left:calc(var(--sidebar-w) + var(--frame-side-w,5px));
+  left:var(--sidebar-w);
   display:none;overflow-x:hidden;overflow-y:auto;
   background:var(--bg);color:var(--text);isolation:isolate;
   -webkit-font-smoothing:antialiased;
@@ -4247,10 +4207,6 @@ svg{display:block;flex-shrink:0}
     <span id="toolbar-incognito-badge" onclick="event.stopPropagation()" title="Incognito workspace - history not saved">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5h18"/><path d="M6 12.5l1.2-4.6A2 2 0 0 1 9.1 6.5h5.8a2 2 0 0 1 1.9 1.4l1.2 4.6"/><circle cx="8" cy="16" r="2.4"/><circle cx="16" cy="16" r="2.4"/><path d="M10.4 16h3.2"/></svg>
       <span id="toolbar-incognito-label">Incognito</span>
-    </span>
-    <img id="active-favicon" class="favicon" style="display:none" src="" alt="" draggable="true" title="Drag to bookmark or open in new tab" onerror="activeFaviconError(this)">
-    <span id="active-loading-icon" class="favicon" style="display:none">
-      <svg width="14" height="14" viewBox="0 0 14 14"><circle class="ld-ring" cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".22"/><circle class="ld-arc" cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="10 24"/><circle class="ld-dot" cx="7" cy="1.5" r="1.3" fill="currentColor"/></svg>
     </span>
     <div id="url-field" oncontextmenu="urlInputContextMenu(event)">
       <div id="url-display"></div>
@@ -4550,8 +4506,6 @@ svg{display:block;flex-shrink:0}
 </div>
 
 <div id="sidebar-float-trigger"><div id="sidebar-pill"></div></div>
-<div id="frame-right"></div>
-<div id="frame-bottom"></div>
 <div id="sidebar-float-backdrop" onclick="hideFloatingSidebar(true)"></div>
 
 <!-- Workspace dot hover popover -->
@@ -5012,7 +4966,7 @@ svg{display:block;flex-shrink:0}
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Compact tab style</div>
-            <div class="toggle-desc">Show smaller tabs in the sidebar</div>
+            <div class="toggle-desc">Use smaller sidebar tabs or shorter tab and address bars in horizontal layout</div>
           </div>
           <div class="toggle-switch" id="toggle-compact-tabs" onclick="toggleSetting('compact_tabs')"></div>
         </div>
@@ -6011,8 +5965,6 @@ let aiStreamVisualTextLength = 0;
 let aiAttachments = [];
 let _thinkThrottleTimer = null;
 let _lastThinkingHtml = '';
-let loadProgress = 0;
-let loadProgressTimer = null;
 let activeSuggestionTarget = null;
 let activeSuggestionIndex = -1;
 let editingWorkspaceId = null;
@@ -6177,15 +6129,13 @@ window.__neura = {
     applyAppsWallpaper();
     syncNewtabSettingsUI();
   },
-  setLayout(sidebarW, toolbarH, aiW, frameSideW, frameBottomH, appW) {
+  setLayout(sidebarW, topH, aiW, appW, tabH, toolbarH, sidebarTargetW, animateWidth) {
     const root = document.documentElement;
-    const mainH = Math.min(toolbarH, 44);
-    root.style.setProperty('--sidebar-w', sidebarW + 'px');
-    root.style.setProperty('--toolbar-h', mainH + 'px');
-    root.style.setProperty('--top-chrome-h', toolbarH + 'px');
+    syncSidebarWidth(sidebarW, sidebarTargetW, animateWidth);
+    root.style.setProperty('--horizontal-tabs-h', tabH + 'px');
+    root.style.setProperty('--toolbar-h', toolbarH + 'px');
+    root.style.setProperty('--top-chrome-h', topH + 'px');
     root.style.setProperty('--ai-w', aiW + 'px');
-    if (frameSideW != null) root.style.setProperty('--frame-side-w', frameSideW + 'px');
-    if (frameBottomH != null) root.style.setProperty('--frame-bottom-h', frameBottomH + 'px');
     if (appW != null) root.style.setProperty('--app-w', appW + 'px');
   },
   setWindowMaximized(v) { setWindowMaximized(!!v); },
@@ -6297,21 +6247,20 @@ window.__neura = {
     document.getElementById('btn-back').disabled = !canBack;
     document.getElementById('btn-forward').disabled = !canForward;
     const reloadBtn = document.getElementById('btn-reload');
+    setAddressLoading(loading);
     if (loading) {
-      if (!loadProgressTimer && loadProgress <= 0) startLoadProgress();
       reloadBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
       reloadBtn.onclick = () => nav('Stop');
       reloadBtn.title = 'Stop loading';
     } else {
-      if (loadProgressTimer || loadProgress > 0 && loadProgress < 1) finishLoadProgress();
       reloadBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
       reloadBtn.onclick = () => nav('Reload');
       reloadBtn.title = 'Reload (F5)';
     }
   },
-  startLoadProgress() { startLoadProgress(); },
-  setLoadProgress(progress) { setLoadProgress(progress); },
-  finishLoadProgress() { finishLoadProgress(); },
+  startLoadProgress() { setAddressLoading(true); },
+  setLoadProgress(progress) { if (progress > 0) setAddressLoading(true); },
+  finishLoadProgress() { setAddressLoading(false); },
   showContentLoading() { setContentLoading(true); },
   hideContentLoading() { setContentLoading(false); },
   setUrl(url, title) {
@@ -6324,7 +6273,7 @@ window.__neura = {
       input.value = formatDisplayUrl(url);
     }
     syncAddressDisplay(url);
-    updateLockIcon(url);
+    updateSiteInfoButton(url);
     updateTranslateBtn(url);
     document.title = 'Ventus';
     checkNewtabPlaceholder(url);
@@ -7711,11 +7660,12 @@ function tabFaviconError(img) {
 }
 
 function tabFaviconCandidates(tab) {
-  if (!tab || tab.status === 'loading') return [];
+  if (!tab) return [];
   const url = tab.url || '';
   if (!/^https?:\/\//i.test(url)) return [];
   const list = [];
   if (/^https?:\/\//i.test(tab.favicon || '')) list.push(tab.favicon);
+  if (tab.status === 'loading') return list;
   try {
     const origin = new URL(url);
     origin.pathname = '/favicon.ico';
@@ -7728,10 +7678,6 @@ function tabFaviconCandidates(tab) {
 
 function tabFallbackIcon(loading, hidden) {
   const style = hidden ? ' style="display:none"' : '';
-  if (loading) {
-    // Same spinner SVG as #active-loading-icon in the address bar
-    return `<svg class="tab-favicon tab-loading-spin ${loading}"${style} width="14" height="14" viewBox="0 0 14 14" style="overflow:visible"><circle class="ld-ring" cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".22"/><circle class="ld-arc" cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="10 24"/><circle class="ld-dot" cx="7" cy="1.5" r="1.3" fill="currentColor"/></svg>`;
-  }
   return `<svg class="tab-favicon ${loading}"${style} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
 }
 
@@ -7743,7 +7689,7 @@ function renderAddressBar() {
     input.value = formatDisplayUrl(tab.url);
   }
   syncAddressDisplay(tab.url);
-  updateLockIcon(tab.url);
+  updateSiteInfoButton(tab.url);
   checkNewtabPlaceholder(tab.url);
   checkHttpWarningPlaceholder(tab.url);
   checkErrorPlaceholder(tab.url);
@@ -8006,7 +7952,7 @@ function renderBookmarkIcon() {
 }
 
 const BROWSER_FONT_STACKS = {
-  system: "'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif",
+  system: "'Inter','Segoe UI Variable Text',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif",
   segoe: "'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif",
   aptos: "'Aptos','Segoe UI',system-ui,sans-serif",
   rounded: "'SF Pro Rounded','Aptos Rounded','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif",
@@ -8482,7 +8428,8 @@ function toggleSidebar() {
     app.classList.toggle('sidebar-collapsed', state.sidebar_collapsed);
     const sel = document.getElementById('set-sidebar-mode');
     if (sel) sel.value = next;
-    send('SidebarToggle');
+    const from_width = document.getElementById('sidebar').getBoundingClientRect().width;
+    send('SidebarToggle', {from_width});
   }
 }
 function toggleAi() {
@@ -8782,6 +8729,7 @@ function handleToolbarDblClick(e) {
   send('WindowMaximize');
 }
 function setWindowMaximized(v) {
+  document.body.classList.toggle('window-maximized', !!v);
   const html = v
     ? '<svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1"><path d="M3.5 0.5h7v7h-3"/><rect x="0.5" y="3.5" width="7" height="7"/></svg>'
     : '<svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1"><rect x="0.5" y="0.5" width="10" height="10"/></svg>';
@@ -8811,10 +8759,52 @@ function cancelSidebarHide() {
 }
 
 function clearSidebarClipTimer() {
+  ++sidebarClipAnimId;
   if (sidebarClipTimer !== null) {
     clearTimeout(sidebarClipTimer);
     sidebarClipTimer = null;
   }
+}
+
+function syncSidebarWidth(width, target, animate) {
+  const root = document.documentElement;
+  const targetPx = target + 'px';
+  if (animate && sidebarWidthAnimation && root.style.getPropertyValue('--sidebar-target-w') === targetPx) return;
+  if (sidebarWidthAnimation) {
+    sidebarWidthAnimation.cancel();
+    sidebarWidthAnimation = null;
+  }
+  root.style.setProperty('--sidebar-target-w', targetPx);
+  root.style.setProperty('--sidebar-w', width + 'px');
+  if (!animate) return;
+  if (Math.abs(width - target) < 0.01 || root.classList.contains('reduce-motion')) {
+    root.style.setProperty('--sidebar-w', targetPx);
+    send('SidebarClipWidth', {w: -1});
+    return;
+  }
+  const sidebar = document.getElementById('sidebar');
+  const animation = sidebar.animate([{width: width + 'px'}, {width: targetPx}], {
+    duration: 220, easing: 'cubic-bezier(0.4,0,0.2,1)'
+  });
+  sidebarWidthAnimation = animation;
+  let lastWidth = width;
+  animation.onfinish = () => {
+    if (sidebarWidthAnimation !== animation) return;
+    sidebarWidthAnimation = null;
+    root.style.setProperty('--sidebar-w', targetPx);
+    send('SidebarClipWidth', {w: -1});
+  };
+  function frame() {
+    if (sidebarWidthAnimation !== animation) return;
+    const w = sidebar.getBoundingClientRect().width;
+    if (w !== lastWidth) {
+      lastWidth = w;
+      root.style.setProperty('--sidebar-w', w + 'px');
+      send('SidebarClipWidth', {w});
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
 }
 
 function clearSidebarPinTimer() {
@@ -8878,13 +8868,13 @@ function animSidebarClip() {
 function showFloatingSidebar(pin) {
   if (horizontalTabs()) return;
   cancelSidebarHide();
-  clearSidebarClipTimer();
   if (!sidebarPeeking) {
+    clearSidebarClipTimer();
     sidebarPinned = !!pin;
     sidebarPeeking = true;
     document.getElementById('app').classList.add('sidebar-floating-open');
-    // Start the clip collapsed so it grows with the slide-in (no full-width flash).
-    send('SidebarClipWidth', {w: 0});
+    const right = document.getElementById('sidebar').getBoundingClientRect().right;
+    send('SidebarClipWidth', {w: Math.max(0, right)});
     send('SidebarPeek', {visible: true, pinned: false});
     if (pin) scheduleSidebarPin();
     animSidebarClip();
@@ -9191,43 +9181,8 @@ function setContentLoading(visible) {
   if (el) el.classList.toggle('visible', !!visible);
 }
 
-function startLoadProgress() {
-  if (loadProgressTimer && loadProgress > 0 && loadProgress < 1) return;
-  clearInterval(loadProgressTimer);
-  loadProgress = 0.08;
-  setAddressLoadProgress(loadProgress);
-  loadProgressTimer = setInterval(() => {
-    if (loadProgress < 0.88) {
-      loadProgress += Math.max(0.015, (0.9 - loadProgress) * 0.06);
-      setAddressLoadProgress(loadProgress);
-    }
-  }, 350);
-}
-function setLoadProgress(progress) {
-  const next = Math.max(loadProgress || 0, Math.min(progress, 0.98));
-  if (next <= 0) return;
-  loadProgress = next;
-  setAddressLoadProgress(next);
-}
-function finishLoadProgress() {
-  clearInterval(loadProgressTimer);
-  loadProgressTimer = null;
-  loadProgress = 1;
-  setAddressLoadProgress(1);
-  const bar = document.getElementById('address-bar');
-  if (bar) bar.classList.add('done');
-  setTimeout(() => {
-    if (bar) {
-      bar.classList.remove('loading','done');
-    }
-    loadProgress = 0;
-  }, 420);
-}
-function setAddressLoadProgress(progress) {
-  const bar = document.getElementById('address-bar');
-  if (!bar) return;
-  bar.classList.add('loading');
-  bar.classList.remove('done');
+function setAddressLoading(loading) {
+  document.getElementById('address-bar').classList.toggle('loading', !!loading);
 }
 
 // ============================================================
@@ -9935,6 +9890,9 @@ function updateSiteInfoButton(url) {
   else if (url && url.startsWith('http://')) cls = 'insecure';
   else if (url && url.startsWith('neura://')) cls = 'internal';
   btn.className = 'site-info-btn ' + cls;
+  btn.draggable = cls === 'secure' || cls === 'insecure';
+  if (btn.draggable) btn.dataset.navUrl = url;
+  else delete btn.dataset.navUrl;
   const c = siteConnection(url);
   btn.title = c.label;
 }
@@ -10088,34 +10046,6 @@ function toggleSiteTracking() {
   renderAdBlockBtn();
   send('AdBlockToggleSite');
 }
-function activeFaviconCandidates(tab, url) {
-  if (!/^https?:\/\//i.test(url || '')) return [];
-  const list = [];
-  if (tab && /^https?:\/\//i.test(tab.favicon || '')) list.push(tab.favicon);
-  try {
-    const origin = new URL(url);
-    origin.pathname = '/favicon.ico';
-    origin.search = '';
-    origin.hash = '';
-    list.push(origin.href);
-  } catch {}
-  list.push(shortcutIconUrl(url));
-  return Array.from(new Set(list.filter(Boolean)));
-}
-function activeFaviconError(img) {
-  const failed = new Set((img.getAttribute('data-failed') || '').split('|').filter(Boolean));
-  const src = img.getAttribute('src') || '';
-  if (src) failed.add(src);
-  img.setAttribute('data-failed', Array.from(failed).join('|'));
-  const rest = (img.getAttribute('data-fbs') || '').split('|').filter(Boolean).filter(url => !failed.has(url));
-  if (rest.length) {
-    const next = rest.shift();
-    img.setAttribute('data-fbs', rest.join('|'));
-    img.src = next;
-    return;
-  }
-  img.style.display = 'none';
-}
 function updateTranslateBtn(url) {
   const btn = document.getElementById('btn-translate');
   if (!btn) return;
@@ -10138,33 +10068,6 @@ function updateTranslateBtn(url) {
     if (modal && modal.classList.contains('open')) closeTranslateModal();
   }
   btn.style.display = hide ? 'none' : '';
-}
-function updateLockIcon(url) {
-  const favicon = document.getElementById('active-favicon');
-  const loadingIcon = document.getElementById('active-loading-icon');
-  const tab = state.tabs && state.tabs.find(t => t.id === state.active_tab_id);
-  updateSiteInfoButton(url);
-  if (tab && tab.status === 'loading') {
-    loadingIcon.style.display = 'flex';
-    favicon.style.display = 'none';
-  } else {
-    if (favicon.dataset.navUrl !== (url || '')) favicon.removeAttribute('data-failed');
-    const failed = new Set((favicon.getAttribute('data-failed') || '').split('|').filter(Boolean));
-    const candidates = activeFaviconCandidates(tab, url).filter(icon => !failed.has(icon));
-    const icon = candidates.shift();
-    if (!icon) {
-      favicon.style.display = 'none';
-      favicon.removeAttribute('data-fbs');
-      delete favicon.dataset.navUrl;
-      loadingIcon.style.display = 'none';
-      return;
-    }
-    favicon.setAttribute('data-fbs', candidates.join('|'));
-    if (favicon.getAttribute('src') !== icon) favicon.src = icon;
-    favicon.dataset.navUrl = url || '';
-    favicon.style.display = 'block';
-    loadingIcon.style.display = 'none';
-  }
 }
 function checkNewtabPlaceholder(url) {
   const show = !url || url === 'neura://newtab' || url === 'about:blank';
@@ -16283,6 +16186,7 @@ let sidebarHideTimer = null;
 let sidebarClipTimer = null;
 let sidebarPinTimer = null;
 let sidebarClipAnimId = 0;
+let sidebarWidthAnimation = null;
 const sidebarHideDelay = 100;
 let tabSearchIdx = -1;
 function openTabSearch(fromRust) {
@@ -17008,8 +16912,7 @@ document.addEventListener('dragstart', function(e) {
   } else {
     dragKind = 'url'; dragId = null; dragPinned = false;
     dragFolderId = '';
-    // For favicon drags from the address bar, use the current page title.
-    dragTitle = el.closest('#address-bar') ? (state.active_title || '') : '';
+    dragTitle = el.id === 'site-info-btn' ? (state.active_title || '') : '';
   }
   e.dataTransfer.effectAllowed = dragKind === 'url' ? 'copy' : 'copyMove';
   if (dragKind === 'tab') e.dataTransfer.setData('application/x-ventus-tab', dragId);

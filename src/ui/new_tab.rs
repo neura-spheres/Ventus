@@ -12,7 +12,7 @@ pub fn new_tab_html() -> String {
   --bg:#0d0f1a;--text:#e8eaf6;--text-muted:#8890b5;--text-dim:#484e72;
   --accent:#6366f1;--border:#2a2e54;--bg-elevated:#13162a;--bg-hover:#1a1d36;
   --accent-dim:rgba(99,102,241,0.15);--accent-glow:rgba(99,102,241,0.32);
-  --font:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
+  --font:'Inter','Segoe UI Variable Text',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;
 }
 [data-theme="light"]{
   --bg:#f7f8ff;--text:#1a1b2e;--text-muted:#5c6082;--text-dim:#7a7fa0;

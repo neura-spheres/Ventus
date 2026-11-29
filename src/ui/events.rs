@@ -216,7 +216,10 @@ pub enum ChromeCommand {
     WindowMinimize,
     WindowMaximize,
     ThemeToggle,
-    SidebarToggle,
+    SidebarToggle {
+        #[serde(default)]
+        from_width: Option<f64>,
+    },
     SearchTabs {
         q: String,
     },
@@ -321,11 +324,7 @@ pub enum ChromeCommand {
     /// Cursor dwelled at the left window edge during a drag — open the auto-hide sidebar so
     /// the user can drop onto it.
     DragEdgePeek,
-    /// During the auto-hide sidebar's slide animation, JS streams the sidebar's
-    /// live right-edge position (CSS px) so Rust can size the chrome clip column
-    /// and content cut to track it exactly — preventing the dark window background
-    /// from showing through the transparent chrome behind the sliding sidebar.
-    /// `w < 0` clears the override (animation finished, return to normal clip).
+    /// The animated sidebar edge in CSS pixels. A negative width ends the override.
     SidebarClipWidth {
         w: f64,
     },
@@ -542,7 +541,7 @@ impl ChromeCommand {
             ChromeCommand::WindowMinimize => Some("window_minimize"),
             ChromeCommand::WindowMaximize => Some("window_maximize"),
             ChromeCommand::ThemeToggle => Some("theme_toggle"),
-            ChromeCommand::SidebarToggle => Some("sidebar_toggle"),
+            ChromeCommand::SidebarToggle { .. } => Some("sidebar_toggle"),
             ChromeCommand::FocusAddressBar => Some("focus_address_bar"),
             ChromeCommand::OpenTabSearch => Some("open_tab_search"),
             ChromeCommand::OpenFindBar => Some("open_find_bar"),

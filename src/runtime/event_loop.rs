@@ -14,6 +14,7 @@
                 let _ = chrome
                     .evaluate_script(&format!("window.__neura&&window.__neura.setState({})", js));
                 sync_window_maximized(&chrome, custom_maximized || window.is_maximized());
+                apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
                 state.push_newtab_wallpaper_to_chrome(&chrome);
                 if state.content_cover_open {
                     let _ = chrome.evaluate_script(
@@ -1255,8 +1256,7 @@
                     for popup in popups.values() {
                         let _ = popup.content.set_theme(theme);
                     }
-                    #[cfg(windows)]
-                    set_window_background(&window, window_backing_colorref(theme));
+                    set_window_theme(&window, theme);
                 }
                 #[cfg(not(windows))]
                 let _ = theme_changed;
@@ -1364,18 +1364,32 @@
                             save_session(&state);
                         }
                     }
-                    if matches!(action, TabAction::SyncClipOnly | TabAction::SyncSidebarClip) {
+                    if matches!(action, TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth) {
                         let layout = AppLayout::calculate(
                             layout_size(&window, &state),
                             window.scale_factor(),
                             &state,
                             &layout_config,
                         );
+                        if matches!(action, TabAction::SyncSidebarWidth) {
+                            if let Some(view) = state
+                                .tab_manager
+                                .active_tab_id
+                                .as_ref()
+                                .and_then(|id| content_views.get(id))
+                            {
+                                set_content_bounds(view, layout.content);
+                            }
+                            if layout.devtools.is_some() {
+                                sync_devtools_layout(&chrome, layout);
+                            }
+                        }
                         sync_chrome_clip(chrome_hwnd, &state, layout);
                         #[cfg(windows)]
                         sync_content_clip(&content_views, &state, layout);
                         #[cfg(windows)]
                         {
+                            native_inspector::sync_hosted(&state, layout, chrome_hwnd);
                             let repaint = matches!(action, TabAction::SyncClipOnly);
                             sync_content_z_order(&content_views, chrome_hwnd, &state, repaint);
                         }
@@ -1411,7 +1425,7 @@
 
                     let focus_spotlight = matches!(action, TabAction::FocusSpotlight);
                     match action {
-                        TabAction::SyncClipOnly | TabAction::SyncSidebarClip => unreachable!(),
+                        TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth => unreachable!(),
                         TabAction::FetchSearchSuggestions { .. } => unreachable!(),
                         TabAction::CacheFavicon {
                             domain,
@@ -2469,6 +2483,10 @@
                             }
                         }
                         TabAction::SetFullscreen(active) => {
+                            set_window_corners(&window, !active);
+                            if active {
+                                set_window_shadow(&window, false);
+                            }
                             let _ = chrome.evaluate_script(&format!(
                                 "window.__neura && window.__neura.setContentFullscreen({})",
                                 active
@@ -2496,6 +2514,7 @@
                                 window.set_fullscreen(None);
                                 set_fullscreen_z(&window, false);
                                 keep_frameless(&window);
+                                set_window_shadow(&window, true);
                                 restore_maximized_after_fullscreen = should_restore_maximized;
                             }
                             apply_layout(
