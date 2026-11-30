@@ -503,19 +503,21 @@ fn attach_new_window_handler(
             let url = take_pwstr(ptr);
 
             let mut sized: wv2win::Win32::Foundation::BOOL = Default::default();
+            let mut show_toolbar = wv2win::Win32::Foundation::BOOL::from(true);
             let mut win_w = 0u32;
             let mut win_h = 0u32;
             if let Ok(features) = args.WindowFeatures() {
                 let _ = features.HasSize(&mut sized);
+                let _ = features.ShouldDisplayToolbar(&mut show_toolbar);
                 let _ = features.Width(&mut win_w);
                 let _ = features.Height(&mut win_h);
             }
 
-            // Sized popup → wrap it. We take a deferral so the request stays pending while the
+            // Popup window → wrap it. We take a deferral so the request stays pending while the
             // main loop (which can create windows) builds the wrapper and hands our WebView
             // back via SetNewWindow. If anything fails, the deferral completes without a new
             // window and WebView2 falls back to its own popup — the opener never breaks.
-            if sized.as_bool() || is_auth_popup_url(&url) {
+            if sized.as_bool() || !show_toolbar.as_bool() || is_auth_popup_url(&url) {
                 if let Ok(deferral) = args.GetDeferral() {
                     PENDING_POPUPS.with(|q| {
                         q.borrow_mut().push(PendingPopup {
@@ -563,13 +565,9 @@ fn is_auth_popup_url(url: &str) -> bool {
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let path = parsed.path().to_ascii_lowercase();
     if host == "accounts.google.com" {
-        return true;
-    }
-    if host == "appleid.apple.com" {
-        return true;
-    }
-    if host == "login.live.com" || host == "login.microsoftonline.com" {
-        return true;
+        return path.starts_with("/gsi/")
+            || path.starts_with("/o/oauth2/")
+            || path.starts_with("/signin/oauth");
     }
     if host.ends_with(".facebook.com") && path.contains("/dialog/oauth") {
         return true;
@@ -579,12 +577,6 @@ fn is_auth_popup_url(url: &str) -> bool {
         || path.contains("oauth20_authorize")
         || path.starts_with("/authorize")
         || path.contains("/authorize/")
-        || path.starts_with("/signin")
-        || path.contains("/signin/")
-        || path.starts_with("/sign-in")
-        || path.contains("/sign-in/")
-        || path.starts_with("/sign_in")
-        || path.contains("/sign_in/")
         || path.contains("/single_sign_on")
 }
 
@@ -635,6 +627,22 @@ thread_local! {
 }
 
 #[cfg(windows)]
+fn handoff_new_window(
+    wv: &WebView,
+    args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
+) -> bool {
+    unsafe {
+        wv.controller()
+            .CoreWebView2()
+            .and_then(|core| args.SetNewWindow(&core))
+            .inspect(|_| {
+                let _ = args.SetHandled(true);
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(windows)]
 fn spawn_popup_window(
     elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
     main_window: &tao::window::Window,
@@ -645,8 +653,6 @@ fn spawn_popup_window(
     browser_args: &str,
     theme: WebViewTheme,
 ) -> Option<PopupWindow> {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
-
     let bar_h = 40u32;
     let w = if pending.width >= 200 {
         pending.width.min(1600)
@@ -703,16 +709,7 @@ fn spawn_popup_window(
 
     // SetNewWindow is the last fallible step: if it succeeds we keep everything, and if it
     // fails both WebViews drop and the caller completes the deferral → default popup.
-    let ok = unsafe {
-        match content.controller().CoreWebView2() {
-            Ok(core) => {
-                let core: ICoreWebView2 = core;
-                pending.args.SetNewWindow(&core).is_ok()
-            }
-            Err(_) => false,
-        }
-    };
-    if !ok {
+    if !handoff_new_window(&content, &pending.args) {
         return None;
     }
 
@@ -741,11 +738,13 @@ fn build_popup_content_webview(
         .with_bounds(rect)
         .with_background_color(CONTENT_BG)
         .with_incognito(false)
+        .with_user_agent(&browser_user_agent())
         .with_browser_accelerator_keys(false)
         .with_theme(theme)
         .with_additional_browser_args(browser_args.to_string());
     let wv = builder.with_web_context(web_context).build().ok()?;
     let _ = wv.set_background_color(CONTENT_BG);
+    attach_client_hints_rewrite(&wv);
     Some(wv)
 }
 
@@ -829,6 +828,29 @@ fn attach_popup_content_handlers(
     attach_download_handler(content, proxy.clone(), format!("popup:{id}"));
     // Nested new windows from inside the popup follow the same tab/popup rules.
     attach_new_window_handler(content, proxy, incognito);
+}
+
+#[cfg(windows)]
+fn attach_window_close_handler(
+    wv: &WebView,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    tab_id: String,
+) {
+    use webview2_com::WindowCloseRequestedEventHandler;
+
+    let Ok(webview) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let handler = WindowCloseRequestedEventHandler::create(Box::new(move |_sender, _args| {
+        let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::CloseTab {
+            id: tab_id.clone(),
+        }));
+        Ok(())
+    }));
+    let mut token = Default::default();
+    unsafe {
+        let _ = webview.add_WindowCloseRequested(&handler, &mut token);
+    }
 }
 
 #[cfg(windows)]

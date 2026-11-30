@@ -558,7 +558,6 @@
             Event::UserEvent(AppEvent::CreateTabFromHandoff) => {
                 #[cfg(windows)]
                 {
-                    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
                     let pendings: Vec<PendingTabHandoff> =
                         PENDING_TAB_HANDOFFS.with(|q| q.borrow_mut().drain(..).collect());
                     for pending in pendings {
@@ -602,15 +601,7 @@
                                 continue;
                             }
                         };
-                        let ok = unsafe {
-                            match wv.controller().CoreWebView2() {
-                                Ok(core) => {
-                                    let core: ICoreWebView2 = core;
-                                    pending.args.SetNewWindow(&core).is_ok()
-                                }
-                                Err(_) => false,
-                            }
-                        };
+                        let ok = handoff_new_window(&wv, &pending.args);
                         unsafe {
                             let _ = pending.deferral.Complete();
                         }

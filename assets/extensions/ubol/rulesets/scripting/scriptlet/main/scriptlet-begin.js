@@ -4528,7 +4528,7 @@ function xmlPrune(
     });
 }
 
-function zeta_77c8b410804e4a15a7cb2a3b7d57edca() { // fingerprint2.js
+function zeta_dbc0c472d8174fa69e402cc6270fd0fd() { // fingerprint2.js
 // Reference:
 // https://github.com/fingerprintjs/fingerprintjs/tree/v2
 
@@ -4565,7 +4565,7 @@ function zeta_77c8b410804e4a15a7cb2a3b7d57edca() { // fingerprint2.js
 })();
 }
 
-function zeta_54552bdfa18d4308820d6be315d92476() { // google-ima.js
+function zeta_04806aa3734542e296214821744fedca() { // google-ima.js
 'use strict';
 
 
@@ -5194,7 +5194,7 @@ if (!window.google || !window.google.ima || !window.google.ima.VERSION) {
 }
 }
 
-function zeta_34f66a7de3ee4b8bba66c40e6e26b2cb() { // nobab2.js
+function zeta_b53b812c550a41e99ff6c60c1e9f227e() { // nobab2.js
 (function() {
     'use strict';
     const script = document.currentScript;
@@ -5218,7 +5218,7 @@ function zeta_34f66a7de3ee4b8bba66c40e6e26b2cb() { // nobab2.js
 })();
 }
 
-function zeta_469b81e2f02f4b7aaabfba1eb926a953() { // noeval.js
+function zeta_68ed4b1bb6074e3992fa634520342543() { // noeval.js
 (function() {
     'use strict';
     const log = console.log.bind(console);
@@ -5230,7 +5230,7 @@ function zeta_469b81e2f02f4b7aaabfba1eb926a953() { // noeval.js
 })();
 }
 
-function zeta_b5eb93153e774be79bc519b6efd1a73e() { // nofab.js
+function zeta_84f62d5c93c14b47bfcac97afa974235() { // nofab.js
 (function() {
     'use strict';
     const noopfn = function() {
@@ -5279,7 +5279,7 @@ function zeta_b5eb93153e774be79bc519b6efd1a73e() { // nofab.js
 })();
 }
 
-function zeta_549e8f67a0a245f6abe3ef85a2891bdf() { // popads-dummy.js
+function zeta_5c38fef28a9d47c7a77fe5d9172c2a13() { // popads-dummy.js
 (function() {
     'use strict';
     delete window.PopAds;
@@ -5338,11 +5338,11 @@ scriptletGlobals.origins = (( ) => {
     return out;
 })();
 
-scriptletGlobals.functionRefs = /* 59 */ [trustedEditInboundObject,adjustSetTimeout,jsonPruneFetchResponse,jsonPruneXhrResponse,trustedReplaceXhrResponse,trustedReplaceFetchResponse,trustedPreventDomBypass,jsonPrune,jsonEdit,jsonlEditXhrResponse,noWindowOpenIf,setConstant,abortCurrentScript,preventXhr,preventSetTimeout,preventFetch,trustedReplaceArgument,abortOnPropertyRead,removeAttr,trustedOverrideElementMethod,trustedReplaceOutboundText,trustedSuppressNativeMethod,preventAddEventListener,abortOnStackTrace,trustedPreventFetch,trustedPreventXhr,adjustSetInterval,preventSetInterval,zeta_77c8b410804e4a15a7cb2a3b7d57edca,trustedSetConstant,jsonEditFetchResponse,zeta_469b81e2f02f4b7aaabfba1eb926a953,abortOnPropertyWrite,noWebrtc,zeta_b5eb93153e774be79bc519b6efd1a73e,zeta_549e8f67a0a245f6abe3ef85a2891bdf,preventRequestAnimationFrame,noEvalIf,preventBab,disableNewtabLinks,trustedJsonEditFetchResponse,preventInnerHTML,editObjectOnSetter,trustedJsonEdit,trustedJsonEditXhrResponse,preventClipboardWrite,jsonEditXhrResponse,xmlPrune,m3uPrune,spoofCSS,zeta_54552bdfa18d4308820d6be315d92476,alertBuster,preventCanvas,mpegdashPrune,jsonEditFetchRequest,proxyApplyConfig,jsonlEditFetchResponse,evaldataPrune,zeta_34f66a7de3ee4b8bba66c40e6e26b2cb];
+scriptletGlobals.functionRefs = /* 59 */ [trustedEditInboundObject,adjustSetTimeout,jsonPruneFetchResponse,jsonPruneXhrResponse,trustedReplaceXhrResponse,trustedReplaceFetchResponse,trustedPreventDomBypass,jsonPrune,jsonEdit,jsonlEditXhrResponse,noWindowOpenIf,setConstant,abortCurrentScript,preventXhr,preventSetTimeout,preventFetch,trustedReplaceArgument,abortOnPropertyRead,removeAttr,trustedOverrideElementMethod,trustedReplaceOutboundText,trustedSuppressNativeMethod,preventAddEventListener,abortOnStackTrace,trustedPreventFetch,trustedPreventXhr,adjustSetInterval,preventSetInterval,zeta_dbc0c472d8174fa69e402cc6270fd0fd,trustedSetConstant,jsonEditFetchResponse,zeta_68ed4b1bb6074e3992fa634520342543,abortOnPropertyWrite,noWebrtc,zeta_84f62d5c93c14b47bfcac97afa974235,zeta_5c38fef28a9d47c7a77fe5d9172c2a13,preventRequestAnimationFrame,noEvalIf,preventBab,disableNewtabLinks,trustedJsonEditFetchResponse,preventInnerHTML,editObjectOnSetter,trustedJsonEdit,trustedJsonEditXhrResponse,preventClipboardWrite,jsonEditXhrResponse,xmlPrune,m3uPrune,spoofCSS,zeta_04806aa3734542e296214821744fedca,alertBuster,preventCanvas,mpegdashPrune,jsonEditFetchRequest,proxyApplyConfig,jsonlEditFetchResponse,evaldataPrune,zeta_b53b812c550a41e99ff6c60c1e9f227e];
 
 /******************************************************************************/
 
 // End of local scope
-})("28049053-2f06-4210-9323-9d4634fd8974");
+})("53fcf4d2-49bb-4393-a71d-8b50f97f973d");
 
 void 0;

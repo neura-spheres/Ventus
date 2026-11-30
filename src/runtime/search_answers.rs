@@ -519,11 +519,31 @@ mod webview_arg_tests {
             "https://accounts.google.com/gsi/confirm?client_id=abc"
         ));
         assert!(is_auth_popup_url(
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=abc"
+        ));
+        assert!(is_auth_popup_url(
+            "https://accounts.google.com/signin/oauth?client_id=abc"
+        ));
+        assert!(is_auth_popup_url(
             "https://x.com/i/flow/single_sign_on?provider=google"
         ));
         assert!(is_auth_popup_url(
             "https://login.live.com/oauth20_authorize.srf"
         ));
+        assert!(!is_auth_popup_url(
+            "https://accounts.google.com/AddSession?hl=en&continue=https://mail.google.com/mail/u/0/"
+        ));
+        assert!(!is_auth_popup_url(
+            "https://accounts.google.com/AccountChooser?continue=https://drive.google.com/"
+        ));
+        assert!(!is_auth_popup_url(
+            "https://accounts.google.com/ServiceLogin?continue=https://mail.google.com/"
+        ));
+        assert!(!is_auth_popup_url(
+            "https://accounts.google.com/v3/signin?continue=https://www.google.com/"
+        ));
+        assert!(!is_auth_popup_url("https://login.live.com/login.srf"));
+        assert!(!is_auth_popup_url("https://example.com/signin"));
         assert!(!is_auth_popup_url(
             "https://example.com/article/oauth-history"
         ));
