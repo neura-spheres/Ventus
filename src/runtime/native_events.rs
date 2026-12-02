@@ -396,11 +396,16 @@ fn set_browser_identity(
     }
 }
 
-/// Reloads the page in place without the HTTP cache, like Chrome's Ctrl+Shift+R.
+/// Reloads the page in place the way Chrome does (CDP Page.reload, a real reload):
+/// - normal (F5, Ctrl+R): the page re-checks with the server (Chrome's LOAD_VALIDATE_CACHE),
+///   other files still come from the cache if they are fresh;
+/// - `bypass_cache` (Ctrl+Shift+R, Shift/Ctrl+F5): the page and every file it loads skip the
+///   HTTP cache and the service worker (Chrome's LOAD_BYPASS_CACHE + skip_service_worker).
+/// Neither clears cookies, local storage or IndexedDB, same as Chrome.
 /// Returns false when the view is not showing `url` (error page, HTTPS upgrade, ...),
-/// so the caller falls back to a normal reload.
+/// so the caller falls back to loading the URL again.
 #[cfg(windows)]
-fn hard_reload_webview(wv: &WebView, url: &str) -> bool {
+fn reload_webview(wv: &WebView, url: &str, bypass_cache: bool) -> bool {
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use wv2core::PCWSTR;
 
@@ -412,10 +417,10 @@ fn hard_reload_webview(wv: &WebView, url: &str) -> bool {
     };
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let method = wide("Page.reload");
-    let params = wide(r#"{"ignoreCache":true}"#);
+    let params = wide(&serde_json::json!({ "ignoreCache": bypass_cache }).to_string());
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
         if let Err(error) = result {
-            tracing::warn!(target: "ventus::nav", %error, "hard reload failed");
+            tracing::warn!(target: "ventus::nav", %error, "reload failed");
         }
         Ok(())
     }));
@@ -426,7 +431,56 @@ fn hard_reload_webview(wv: &WebView, url: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-fn hard_reload_webview(_wv: &WebView, _url: &str) -> bool {
+fn reload_webview(_wv: &WebView, _url: &str, _bypass_cache: bool) -> bool {
+    false
+}
+
+/// Deletes what the current site stored in the browser (local storage, IndexedDB, service
+/// workers, Cache Storage), then hard reloads it. Cookies stay, so the user stays signed in.
+/// Fixes sites stuck on old saved state, which a reload alone never clears.
+#[cfg(windows)]
+fn clear_site_data(wv: &WebView, origin: &str) -> bool {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use wv2core::PCWSTR;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return false;
+    };
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let method = wide("Storage.clearDataForOrigin");
+    let params = wide(
+        &serde_json::json!({
+            "origin": origin,
+            "storageTypes": "file_systems,indexeddb,local_storage,websql,service_workers,cache_storage",
+        })
+        .to_string(),
+    );
+    let reload_core = core.clone();
+    // Reload only once the data is gone, or the page could save its old state again.
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, _| {
+        if let Err(error) = &result {
+            tracing::warn!(target: "ventus::nav", %error, "clear site data failed");
+        }
+        let method = wide("Page.reload");
+        let params = wide(r#"{"ignoreCache":true}"#);
+        let noop = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = reload_core.CallDevToolsProtocolMethod(
+                PCWSTR(method.as_ptr()),
+                PCWSTR(params.as_ptr()),
+                &noop,
+            );
+        }
+        Ok(())
+    }));
+    unsafe {
+        core.CallDevToolsProtocolMethod(PCWSTR(method.as_ptr()), PCWSTR(params.as_ptr()), &done)
+            .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_site_data(_wv: &WebView, _origin: &str) -> bool {
     false
 }
 

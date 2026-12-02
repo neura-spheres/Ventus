@@ -46,6 +46,10 @@ pub fn chrome_html() -> String {
         .replace("__LOGO_TEXT_WHITE__", &logo_text_white)
         .replace("__LOGO_TEXT_BLACK__", &logo_text_black)
         .replace("__APP_VERSION__", version)
+        .replace(
+            "__ENGINE_VERSION__",
+            &wry::webview_version().unwrap_or_else(|_| "unknown".into()),
+        )
 }
 
 #[cfg(test)]

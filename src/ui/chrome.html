@@ -2663,6 +2663,9 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   display:flex;align-items:center;justify-content:space-between;
   padding:14px 16px;border-bottom:1px solid var(--border);font-size:14px;font-weight:600;
 }
+.pwd-manager-actions{display:flex;align-items:center;gap:8px}
+.pwd-gen-value{font-family:var(--font-mono, Consolas, monospace);font-size:12px;padding:3px 8px;border-radius:var(--radius-sm);
+  background:var(--bg-active);border:1px solid var(--border);user-select:all;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .pwd-manager-close{background:none;border:none;cursor:pointer;color:var(--text-muted);font-size:18px;padding:0 4px}
 .pwd-manager-close:hover{color:var(--text)}
 .pwd-manager-list{overflow-y:auto;flex:1;padding:8px}
@@ -2960,22 +2963,24 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   border:1px solid var(--modal-border);
   border-radius:18px;
   box-shadow:var(--modal-shadow);
-  overflow:hidden;pointer-events:auto;
+  overflow:hidden;pointer-events:auto;position:relative;
   animation:ventus-scale-in 0.24s cubic-bezier(0.16,1,0.3,1);
 }
-.update-modal-head{display:flex;align-items:center;gap:12px;padding:18px 18px 14px}
+.update-modal-head{display:flex;align-items:center;gap:12px;padding:18px 44px 14px 18px}
 .update-modal-icon{
   width:28px;height:28px;display:flex;align-items:center;justify-content:center;
   background:transparent;color:var(--accent);flex-shrink:0;
 }
 .update-modal-icon svg{width:22px;height:22px;display:block}
-.update-modal-icon[data-status="up_to_date"]{color:var(--success)}
+.update-modal-icon[data-status="up_to_date"],
+.update-modal-icon[data-status="ready"]{color:var(--success)}
 .update-modal-icon[data-status="installing"]{color:var(--text)}
 .update-modal-icon[data-status="error"]{color:var(--danger)}
 .update-modal-copy{flex:1;min-width:0}
 .update-modal-title{font-size:16px;font-weight:680;letter-spacing:0;color:var(--text)}
 .update-modal-sub{font-size:12px;color:var(--text-muted);line-height:1.45;margin-top:2px}
 .update-modal-close{
+  position:absolute;top:10px;right:10px;
   width:26px;height:26px;border-radius:999px;border:none;background:transparent;
   color:var(--text-muted);display:flex;align-items:center;justify-content:center;cursor:pointer;
   transition:background var(--transition),color var(--transition);flex-shrink:0;
@@ -5437,7 +5442,7 @@ svg{display:block;flex-shrink:0}
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Saved passwords</div>
-            <div class="toggle-desc">View or delete logins Ventus saved. Showing a password asks for Windows Hello or your Windows password.</div>
+            <div class="toggle-desc">View, delete, or import logins from a CSV. Showing a password asks for Windows Hello or your Windows password.</div>
           </div>
           <button class="pwd-save-btn" onclick="openPasswordManager()">Manage</button>
         </div>
@@ -5654,6 +5659,10 @@ svg{display:block;flex-shrink:0}
           <div class="about-row">
             <span class="about-row-label">Version</span>
             <span class="about-row-val">__APP_VERSION__</span>
+          </div>
+          <div class="about-row">
+            <span class="about-row-label">Web engine</span>
+            <span class="about-row-val">WebView2 __ENGINE_VERSION__</span>
           </div>
           <div class="about-row">
             <span class="about-row-label">Platform</span>
@@ -5925,8 +5934,8 @@ svg{display:block;flex-shrink:0}
         <div class="update-modal-title" id="update-modal-title">Checking for updates</div>
         <div class="update-modal-sub" id="update-modal-sub">This should only take a moment.</div>
       </div>
-      <button class="update-modal-close" onclick="closeUpdateModal(false)" title="Close">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      <button class="update-modal-close" id="update-modal-min" onclick="minimizeUpdateModal()" title="Minimize" aria-label="Minimize">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12h14"/></svg>
       </button>
     </div>
     <div class="update-modal-body">
@@ -5951,12 +5960,12 @@ svg{display:block;flex-shrink:0}
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6m0 0 3-3m-3 3-3-3"/><path d="M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0"/><path d="M12 12v6"/></svg>
   </div>
   <div class="ut-body">
-    <div class="ut-title">Update available</div>
+    <div class="ut-title" id="ut-title-text">Update available</div>
     <div class="ut-version" id="ut-version-text"></div>
   </div>
   <div class="ut-buttons">
     <button class="ut-btn-later" onclick="dismissUpdateToast()">Later</button>
-    <button class="ut-btn-update" onclick="installUpdate();dismissUpdateToast()">Update</button>
+    <button class="ut-btn-update" id="ut-btn-update" onclick="updateToastAction()">Update</button>
   </div>
 </div>
 
@@ -6026,9 +6035,18 @@ svg{display:block;flex-shrink:0}
     <button class="pwd-save-btn" onclick="hideFillPasswordBanner()">Not now</button>
   </div>
 </div>
+<div id="pwd-gen-bar" class="pwd-save-bar" style="display:none">
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+  <span id="pwd-gen-text"></span>
+  <code id="pwd-gen-value" class="pwd-gen-value"></code>
+  <div class="pwd-save-actions" style="margin-left:auto">
+    <button class="pwd-save-btn primary" onclick="useGeneratedPassword()">Use password</button>
+    <button class="pwd-save-btn" onclick="hideGeneratedPasswordBanner()">Not now</button>
+  </div>
+</div>
 <div id="pwd-manager-overlay" class="pwd-manager-overlay" style="display:none" onclick="if(event.target===this)closePasswordManager()">
   <div class="pwd-manager">
-    <div class="pwd-manager-head"><span>Saved passwords</span><button class="pwd-manager-close" onclick="closePasswordManager()">&times;</button></div>
+    <div class="pwd-manager-head"><span>Saved passwords</span><span class="pwd-manager-actions"><button class="pwd-row-btn" onclick="send('PwdImportCsv')" title="Import a password CSV exported from Chrome, Edge, Firefox, Bitwarden, Safari or 1Password">Import CSV</button><button class="pwd-manager-close" onclick="closePasswordManager()">&times;</button></span></div>
     <div id="pwd-manager-list" class="pwd-manager-list"></div>
   </div>
 </div>
@@ -6275,7 +6293,7 @@ window.__neura = {
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
     if (findOpen && (tabChanged || urlChanged)) closeFindBar(true, prevTab || findLastTabId);
     if (tabChanged || urlChanged) translateLang = null;
-    if (tabChanged || urlChanged) hideFillPasswordBanner();
+    if (tabChanged || urlChanged) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
     render();
   },
   setActiveZoom(level) {
@@ -6368,6 +6386,7 @@ window.__neura = {
   showSavePassword(origin, username, isUpdate) { showSavePasswordBanner(origin, username, isUpdate); },
   hideSavePassword() { hideSavePasswordBanner(); },
   showFillPassword(tabId, origin, accounts) { showFillPasswordBanner(tabId, origin, accounts); },
+  showGeneratedPassword(tabId, origin, password) { showGeneratedPasswordBanner(tabId, origin, password); },
   setPasswords(list) { renderPasswords(list || []); },
   revealPassword(id, password) { revealPasswordRow(id, password); },
   setAccount(a) {
@@ -6580,23 +6599,51 @@ window.__neura = {
       }
       __manualUpdateCheck = false;
     } else if (status === 'downloading') {
-      if (btn) btn.disabled = true;
-      const pct = total > 0 ? Math.round((received / total) * 100) : null;
+      __updateJob = {status, version, received: received || 0, total: total || 0};
+      // Reopen the progress instead of a disabled button, so a minimized download is reachable.
+      if (btn) { btn.disabled = false; btn.classList.remove('accent'); btn.onclick = openUpdateProgress; btn.textContent = 'Show progress'; }
+      const pct = total > 0 ? Math.floor((received / total) * 100) : null;
       setState('available', pct !== null ? `Downloading… ${pct}%` : 'Downloading…');
       if (area && pct !== null) area.innerHTML = `<div style="height:5px;background:var(--border);border-radius:3px;overflow:hidden"><div style="height:100%;background:var(--accent);width:${pct}%;border-radius:3px;transition:width 0.3s ease"></div></div>`;
-      if (isUpdateModalOpen()) showUpdateModal({status, received, total});
+      if (isUpdateModalOpen()) showUpdateModal(__updateJob);
+    } else if (status === 'ready') {
+      // Install on its own only when the user watched this download finish. Reopening an
+      // update that was already waiting must never restart Ventus by surprise.
+      const justFinished = !!__updateJob && __updateJob.status === 'downloading';
+      const wasWatching = justFinished && isUpdateModalOpen() && !__updateMinimized;
+      __updateJob = {status, version};
+      updateAvailable = true;
+      if (btn) { btn.disabled = false; btn.classList.add('accent'); btn.onclick = restartToUpdate; btn.textContent = 'Restart now'; }
+      setState('available', version ? `Version ${escHtml(version)} is ready to install` : 'The update is ready to install');
+      if (wasWatching) {
+        // The user waited on the popup: install right away, as before.
+        restartToUpdate();
+      } else if (isUpdateModalOpen()) {
+        showUpdateModal(__updateJob);
+      } else if (!isSettingsOpen()) {
+        showUpdateToast(version, '', true);
+      }
     } else if (status === 'installing') {
       if (btn) btn.disabled = true;
       updateAvailable = false;
       setState('available', 'Installing update and restarting…');
       if (isUpdateModalOpen()) showUpdateModal({status});
     } else if (status === 'error') {
+      const hadJob = !!__updateJob;
+      __updateJob = null;
       if (btn) btn.disabled = false;
       resetBtn();
       setState('error', escHtml(error || 'Update check failed.'));
-      if (__manualUpdateCheck || isUpdateModalOpen()) showUpdateModal({status, error});
+      if (__manualUpdateCheck || isUpdateModalOpen()) {
+        showUpdateModal({status, error});
+      } else if (hadJob) {
+        // A background download failed while minimized: say so instead of failing silently.
+        toast('The update download failed. Open Check for updates to try again.', 'error');
+      }
       __manualUpdateCheck = false;
     }
+    if (status !== 'downloading' && status !== 'ready' && status !== 'installing') __updateJob = null;
+    refreshUpdateMenuItem();
     refreshMoreAttention();
   },
   showContextMenu(data) { showBrowserContextMenu(data); },
@@ -9555,6 +9602,7 @@ function showSavePasswordBanner(origin, username, isUpdate) {
   document.getElementById('pwd-save-text').textContent =
     (isUpdate ? 'Update password for ' : 'Save password for ') + host + (username ? '  ' + username : '');
   hideFillPasswordBanner();
+  hideGeneratedPasswordBanner();
   showBottomBar(bar, 'password-save');
 }
 // Keeps the port and http:// so a login saved for one site can't pass for another.
@@ -9592,6 +9640,31 @@ function hideFillPasswordBanner() {
   const bar = document.getElementById('pwd-fill-bar');
   if (bar) bar.style.display = 'none';
   clearChromeOverlay('password-fill');
+}
+// Strong password for a sign-up form. Made in Rust; the page gets it only after "Use password".
+let pwdGenTabId = null;
+function showGeneratedPasswordBanner(tabId, origin, password) {
+  if (tabId !== state.active_tab_id) return;
+  const bar = document.getElementById('pwd-gen-bar');
+  if (!bar) return;
+  hideFillPasswordBanner();
+  document.getElementById('pwd-gen-text').textContent = 'Use a strong password for ' + passwordSiteLabel(origin) + '?';
+  document.getElementById('pwd-gen-value').textContent = password;
+  pwdGenTabId = tabId;
+  showBottomBar(bar, 'password-generate');
+}
+function hideGeneratedPasswordBanner() {
+  pwdGenTabId = null;
+  const bar = document.getElementById('pwd-gen-bar');
+  if (bar) bar.style.display = 'none';
+  const value = document.getElementById('pwd-gen-value');
+  if (value) value.textContent = '';
+  clearChromeOverlay('password-generate');
+}
+function useGeneratedPassword() {
+  if (pwdGenTabId) send('PwdUseGenerated', {tab_id: pwdGenTabId});
+  hideGeneratedPasswordBanner();
+  toast('Password filled in. Ventus will offer to save it when you submit the form.', 'success');
 }
 function fillSavedPassword() {
   const id = document.getElementById('pwd-fill-account').value;
@@ -10377,7 +10450,13 @@ function renderSiteInfoPopover() {
   </div>
   <div class="site-pop-divider"></div>
   <div class="site-pop-section">${permRows}</div>
-  ${tracking}`;
+  ${tracking}${canPerm ? `<div class="site-pop-divider"></div><div class="site-pop-section">
+    <div class="site-pop-row">
+      <div class="site-pop-icon info">${siteInfoSvg('info')}</div>
+      <div class="site-pop-main"><div class="site-pop-label">Site data</div><div class="site-pop-sub">Fixes a site stuck on an old version. You stay signed in.</div></div>
+      <button class="site-pop-action" onclick="closeSiteInfo();send('ClearSiteData')">Clear</button>
+    </div>
+  </div>` : ''}`;
   syncSiteInfoPopover();
 }
 function renderSiteTrackingRow(canPerm) {
@@ -13381,15 +13460,24 @@ function setTheme(t) {
   send('SaveSettings', {key: 'theme', value: t});
 }
 function checkForUpdate() {
+  // A download already running (or waiting to install) reopens its popup; Rust also
+  // answers CheckForUpdate with that state instead of asking GitHub again.
+  if (__updateJob) {
+    __updateMinimized = false;
+    showUpdateModal(__updateJob);
+    send('CheckForUpdate');
+    return;
+  }
   const inSettings = isSettingsOpen();
   __manualUpdateCheck = !inSettings;
   if (!inSettings) showUpdateModal({status: 'checking'});
   send('CheckForUpdate');
 }
 function installUpdate() {
+  __updateMinimized = false;
   if (!isSettingsOpen()) {
     __manualUpdateCheck = true;
-    showUpdateModal({status: 'downloading', received: 0, total: 0});
+    showUpdateModal(__updateJob || {status: 'downloading', received: 0, total: 0});
   }
   send('InstallUpdate');
 }
@@ -14387,13 +14475,13 @@ function refreshMoreAttention() {
   const dls = state.downloads || [];
   const dlActive = dls.some(d => d.status === 'downloading' || d.status === 'pending' || d.status === 'paused' || d.status === 'review');
   const btn = document.getElementById('btn-more');
-  if (btn) btn.classList.toggle('has-attention', dlActive || updateAvailable);
+  if (btn) btn.classList.toggle('has-attention', dlActive || updateAvailable || !!__updateJob);
   const dlBtn = document.getElementById('btn-toolbar-downloads');
   if (dlBtn) dlBtn.classList.toggle('has-attention', dlActive);
   const dlItem = document.getElementById('more-item-downloads');
   if (dlItem) dlItem.classList.toggle('has-dot', dlActive);
   const upItem = document.getElementById('more-item-update');
-  if (upItem) upItem.classList.toggle('has-dot', updateAvailable);
+  if (upItem) upItem.classList.toggle('has-dot', updateAvailable || !!__updateJob);
 }
 function isUpdateModalOpen() {
   const modal = document.getElementById('update-modal');
@@ -14403,10 +14491,15 @@ function isSettingsOpen() {
   const o = document.getElementById('settings-overlay');
   return !!o && o.classList.contains('open');
 }
+// Latest download state from Rust ('downloading' or 'ready'), so the popup can be
+// reopened from Check for updates and keep showing live progress.
+let __updateJob = null;
+let __updateMinimized = false;
 function updateModalCopy(status, data) {
   if (status === 'up_to_date') return {title: 'Ventus is up to date', sub: 'You already have the newest version.'};
   if (status === 'available') return {title: 'Update available', sub: data.version ? `Ventus v${data.version} is ready to install.` : 'A new Ventus update is ready.'};
   if (status === 'downloading') return {title: 'Downloading update', sub: 'Getting the installer ready.'};
+  if (status === 'ready') return {title: 'Update ready', sub: 'Restart Ventus to install it.'};
   if (status === 'installing') return {title: 'Installing update', sub: 'Ventus will reopen right after this.'};
   if (status === 'error') return {title: 'Could not check updates', sub: data.error || 'Something went wrong.'};
   return {title: 'Checking for updates', sub: 'Looking for the newest build.'};
@@ -14416,7 +14509,7 @@ function setUpdateModalIcon(status) {
   const svg = document.getElementById('update-modal-icon-svg');
   if (!svg) return;
   let html = '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>';
-  if (status === 'up_to_date') html = '<polyline points="20 6 9 17 4 12"/>';
+  if (status === 'up_to_date' || status === 'ready') html = '<polyline points="20 6 9 17 4 12"/>';
   if (status === 'available') html = '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>';
   if (status === 'error') html = '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/>';
   svg.innerHTML = html;
@@ -14428,9 +14521,12 @@ function setUpdateModalActions(status) {
   if (!actions) return;
   let html = '';
   if (status === 'available') html = '<button class="ob-btn-secondary" onclick="closeUpdateModal(true)">Later</button><button class="ob-btn-primary" onclick="installUpdate()">Update now</button>';
+  if (status === 'ready') html = '<button class="ob-btn-secondary" onclick="minimizeUpdateModal()">Later</button><button class="ob-btn-primary" onclick="restartToUpdate()">Restart now</button>';
   if (status === 'error') html = '<button class="ob-btn-primary" onclick="closeUpdateModal(false)">Done</button>';
   actions.innerHTML = html;
   actions.style.display = html ? 'flex' : 'none';
+  const min = document.getElementById('update-modal-min');
+  if (min) min.style.visibility = status === 'installing' ? 'hidden' : 'visible';
 }
 function setUpdateModalProgress(status, data) {
   const box = document.getElementById('update-modal-progress');
@@ -14445,11 +14541,45 @@ function setUpdateModalProgress(status, data) {
     pctText.textContent = '';
     return;
   }
-  const pct = data.total > 0 ? Math.round((data.received / data.total) * 100) : null;
+  const pct = data.total > 0 ? Math.floor((data.received / data.total) * 100) : null;
   box.classList.add('visible');
   bar.style.width = pct !== null ? `${pct}%` : '18%';
   text.textContent = pct !== null ? 'Downloading' : 'Starting download';
   pctText.textContent = pct !== null ? `${pct}%` : '';
+}
+// Minimize hides the popup; a running download keeps going in the background and
+// Check for updates opens it again.
+function minimizeUpdateModal() {
+  if (__updateJob) __updateMinimized = true;
+  closeUpdateModal(false);
+}
+function openUpdateProgress() {
+  if (!__updateJob) return checkForUpdate();
+  __updateMinimized = false;
+  showUpdateModal(__updateJob);
+}
+function restartToUpdate() {
+  dismissUpdateToast();
+  showUpdateModal({status: 'installing'});
+  send('RestartToUpdate');
+}
+function updateToastAction() {
+  const ready = __updateJob && __updateJob.status === 'ready';
+  dismissUpdateToast();
+  if (ready) restartToUpdate();
+  else installUpdate();
+}
+function refreshUpdateMenuItem() {
+  const label = document.querySelector('#more-item-update .more-item-label');
+  if (!label) return;
+  if (__updateJob && __updateJob.status === 'downloading') {
+    const t = __updateJob.total > 0 ? Math.floor((__updateJob.received / __updateJob.total) * 100) : null;
+    label.textContent = t !== null ? `Downloading update ${t}%` : 'Downloading update';
+  } else if (__updateJob && __updateJob.status === 'ready') {
+    label.textContent = 'Restart to update';
+  } else {
+    label.textContent = 'Check for Updates';
+  }
 }
 function showUpdateModal(data) {
   const modal = document.getElementById('update-modal');
@@ -14508,12 +14638,19 @@ function syncUpdateModalClip() {
     setChromeOverlay('update-modal', {x:rect.left - padX, y:rect.top - padTop, width:rect.width + padX * 2, height:rect.height + padTop + padBottom});
   });
 }
-function showUpdateToast(version, notes) {
+function showUpdateToast(version, notes, ready) {
   const toast = document.getElementById('update-toast');
   if (!toast) return;
-  __pendingUpdateVersion = version || null;
+  // A finished download is not "dismissed" by Later: it stays ready to install.
+  __pendingUpdateVersion = ready ? null : (version || null);
+  const titleEl = document.getElementById('ut-title-text');
+  if (titleEl) titleEl.textContent = ready ? 'Update ready' : 'Update available';
+  const actionEl = document.getElementById('ut-btn-update');
+  if (actionEl) actionEl.textContent = ready ? 'Restart now' : 'Update';
   const versionEl = document.getElementById('ut-version-text');
-  if (versionEl) versionEl.textContent = version ? 'v' + version + ' is ready to install' : 'A new version is ready';
+  if (versionEl) versionEl.textContent = ready
+    ? (version ? 'v' + version + ' downloaded. Restart to install.' : 'Restart Ventus to install.')
+    : (version ? 'v' + version + ' is ready to install' : 'A new version is ready');
   toast.classList.remove('hiding');
   toast.classList.add('visible');
   setChromeOverlay('update-toast', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
@@ -15067,6 +15204,7 @@ function closeChromePopovers(target) {
   const pwdBar = document.getElementById('pwd-save-bar');
   if (pwdBar && pwdBar.style.display !== 'none' && !inside('#pwd-save-bar')) dismissSavePassword();
   if (pwdFillTabId && !inside('#pwd-fill-bar')) hideFillPasswordBanner();
+  if (pwdGenTabId && !inside('#pwd-gen-bar')) hideGeneratedPasswordBanner();
 }
 
 document.addEventListener('mousedown', e => {
@@ -17157,7 +17295,7 @@ document.addEventListener('keydown', e => {
     else if (document.getElementById('download-panel').classList.contains('open')) closeDownloadPanel();
     else if (document.getElementById('model-modal').classList.contains('open')) closeModelModal();
     else if (siteInfoOpen) closeSiteInfo();
-    else if (document.getElementById('update-modal').classList.contains('open')) closeUpdateModal(false);
+    else if (document.getElementById('update-modal').classList.contains('open')) minimizeUpdateModal();
     else if (document.getElementById('settings-overlay').classList.contains('open')) closeSettings();
     else if (document.getElementById('tab-search-modal').classList.contains('open')) closeTabSearch();
     else if (document.getElementById('update-toast').classList.contains('visible')) dismissUpdateToast();

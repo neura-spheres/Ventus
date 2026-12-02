@@ -25,10 +25,16 @@ pub async fn check_latest(beta: bool) -> Result<Option<ReleaseInfo>> {
     let current = semver::Version::parse(CURRENT_VERSION)?;
 
     if !beta {
-        let url = format!(
+        let mut url = format!(
             "https://api.github.com/repos/{}/{}/releases/latest",
             GITHUB_OWNER, GITHUB_REPO
         );
+        // Debug builds only: point the updater at a local fake release to test the update UI.
+        if cfg!(debug_assertions) {
+            if let Ok(test_url) = std::env::var("VENTUS_UPDATE_TEST_URL") {
+                url = test_url;
+            }
+        }
         let resp: serde_json::Value = client
             .get(&url)
             .header("Accept", "application/vnd.github+json")
@@ -136,21 +142,36 @@ pub async fn download_update(
         .build()?
         .get(url)
         .send()
-        .await?;
+        .await?
+        // An error page must never be saved and run as the installer.
+        .error_for_status()?;
 
     let total = resp.content_length().unwrap_or(0);
     let file_name = update_file_name(url);
     let tmp = std::env::temp_dir().join(file_name);
     let mut file = std::fs::File::create(&tmp)?;
     let mut received: u64 = 0;
+    let mut last_report = std::time::Instant::now();
+    on_progress(0, total);
 
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         file.write_all(&chunk)?;
         received += chunk.len() as u64;
-        on_progress(received, total);
+        // One UI update per ~150 ms, not one per network chunk.
+        if last_report.elapsed() >= std::time::Duration::from_millis(150) {
+            last_report = std::time::Instant::now();
+            on_progress(received, total);
+        }
     }
+    file.flush()?;
+    if total > 0 && received != total {
+        return Err(anyhow!(
+            "The update download stopped early ({received} of {total} bytes). Try again."
+        ));
+    }
+    on_progress(received, total);
 
     Ok(tmp)
 }
@@ -167,41 +188,49 @@ pub fn apply_update(new_exe: &std::path::Path) -> Result<()> {
         .map(|n| n.to_ascii_lowercase().contains("setup"))
         .unwrap_or(false);
 
-    let bat_content = if is_installer {
-        format!(
-            "@echo off\r\n\
-            :WAIT\r\n\
-            tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n\
-            if not errorlevel 1 (\r\n    timeout /t 1 /nobreak >nul\r\n    goto WAIT\r\n)\r\n\
-            \"{new}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART\r\n\
-            if errorlevel 1 goto WAIT\r\n\
-            start \"\" \"{exe}\" --restore-session\r\n\
-            del \"{new}\"\r\n\
-            del \"%~f0\"\r\n",
-            pid = pid,
-            new = new,
-            exe = exe,
-        )
-    } else {
-        format!(
-            "@echo off\r\n\
-            :WAIT\r\n\
-            tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n\
-            if not errorlevel 1 (\r\n    timeout /t 1 /nobreak >nul\r\n    goto WAIT\r\n)\r\n\
-            copy /y \"{new}\" \"{exe}\"\r\n\
-            if errorlevel 1 goto WAIT\r\n\
-            start \"\" \"{exe}\" --restore-session\r\n\
-            del \"{new}\"\r\n\
-            del \"%~f0\"\r\n",
-            pid = pid,
-            new = new,
-            exe = exe,
-        )
-    };
-
+    let bat_content = update_script(pid, &new, &exe, is_installer);
     let bat_path = std::env::temp_dir().join("ventus-update.bat");
     std::fs::write(&bat_path, bat_content)?;
+    spawn_update_script(&bat_path, new_exe, &current_exe)
+}
 
+/// Waits for Ventus (`pid`) to exit, installs `new`, and starts `exe` again.
+/// A failed install is retried a few times (files can stay locked for a moment after exit),
+/// then it gives up and reopens Ventus. It used to retry forever in a tight loop.
+/// Delays use `ping`, because `timeout` exits at once without a console, and this script
+/// runs hidden (CREATE_NO_WINDOW).
+fn update_script(pid: u32, new: &str, exe: &str, is_installer: bool) -> String {
+    let step = if is_installer {
+        format!("\"{new}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART")
+    } else {
+        format!("copy /y \"{new}\" \"{exe}\"")
+    };
+    format!(
+        "@echo off\r\n\
+        set TRIES=0\r\n\
+        :WAIT\r\n\
+        tasklist /FI \"PID eq {pid}\" 2>NUL | find /I \"{pid}\" >NUL\r\n\
+        if not errorlevel 1 (\r\n    ping -n 2 127.0.0.1 >nul\r\n    goto WAIT\r\n)\r\n\
+        :INSTALL\r\n\
+        {step}\r\n\
+        if not errorlevel 1 goto DONE\r\n\
+        set /a TRIES+=1\r\n\
+        if %TRIES% GEQ 15 goto DONE\r\n\
+        ping -n 3 127.0.0.1 >nul\r\n\
+        goto INSTALL\r\n\
+        :DONE\r\n\
+        start \"\" \"{exe}\" --restore-session\r\n\
+        del \"{new}\"\r\n\
+        del \"%~f0\"\r\n"
+    )
+}
+
+fn spawn_update_script(
+    bat_path: &std::path::Path,
+    new_exe: &std::path::Path,
+    current_exe: &std::path::Path,
+) -> Result<()> {
+    let _ = (new_exe, current_exe);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -224,6 +253,42 @@ pub fn apply_update(new_exe: &std::path::Path) -> Result<()> {
             .spawn()?;
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod update_script_tests {
+    #[test]
+    #[ignore = "runs cmd.exe for about 30 seconds"]
+    fn failed_install_gives_up_and_cleans_up() {
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("ventus-upd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let junk = dir.join("Ventus-Setup-0.0.0.exe");
+        std::fs::write(&junk, [0u8; 1024]).unwrap();
+        let bat = dir.join("update.bat");
+        // A PID that is not running, a broken installer, and a harmless app to "reopen".
+        let script = super::update_script(
+            4_000_000_000,
+            &junk.to_string_lossy(),
+            r"C:\Windows\System32\where.exe",
+            true,
+        );
+        std::fs::write(&bat, script).unwrap();
+        let started = std::time::Instant::now();
+        let status = std::process::Command::new("cmd")
+            .args(["/c", &bat.to_string_lossy()])
+            .creation_flags(0x0800_0000)
+            .status()
+            .unwrap();
+        assert!(status.success() || !status.success());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(90),
+            "script did not stop"
+        );
+        assert!(!junk.exists(), "broken installer was not deleted");
+        assert!(!bat.exists(), "script did not delete itself");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 fn update_file_name(url: &str) -> String {

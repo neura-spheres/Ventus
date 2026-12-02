@@ -313,6 +313,14 @@ pub enum ChromeCommand {
         tab_id: String,
         id: String,
     },
+    /// The user accepted the suggested strong password.
+    PwdUseGenerated {
+        tab_id: String,
+    },
+    /// Import saved logins from another browser's or password manager's CSV export.
+    PwdImportCsv,
+    /// Delete what the active tab's site stored (not cookies) and hard reload it.
+    ClearSiteData,
     PwdDelete {
         id: String,
     },
@@ -345,6 +353,8 @@ pub enum ChromeCommand {
     CheckForUpdate,
     LoadNeuraFeed,
     InstallUpdate,
+    /// Install the update that already finished downloading (restarts Ventus).
+    RestartToUpdate,
     ZoomSet {
         level: f64,
     },
@@ -582,6 +592,9 @@ impl ChromeCommand {
             ChromeCommand::PwdList => Some("password_list"),
             ChromeCommand::PwdReveal { .. } => Some("password_reveal"),
             ChromeCommand::PwdFill { .. } => Some("password_fill"),
+            ChromeCommand::PwdUseGenerated { .. } => Some("password_use_generated"),
+            ChromeCommand::PwdImportCsv => Some("password_import_csv"),
+            ChromeCommand::ClearSiteData => Some("clear_site_data"),
             ChromeCommand::PwdDelete { .. } => Some("password_delete"),
             ChromeCommand::OpenFile { .. } => Some("open_file"),
             ChromeCommand::RevealFile { .. } => Some("reveal_file"),
@@ -589,6 +602,7 @@ impl ChromeCommand {
             ChromeCommand::CheckForUpdate => Some("check_update"),
             ChromeCommand::LoadNeuraFeed => Some("load_neura_feed"),
             ChromeCommand::InstallUpdate => Some("install_update"),
+            ChromeCommand::RestartToUpdate => Some("restart_to_update"),
             ChromeCommand::ZoomSet { .. } => Some("zoom_set"),
             ChromeCommand::ZoomReset => Some("zoom_reset"),
             ChromeCommand::ZoomDelta { .. } => Some("zoom_delta"),
@@ -796,6 +810,11 @@ pub enum AppEvent {
         origin: String,
         username: String,
         password: String,
+    },
+    /// The page shows a sign-up or change-password form.
+    PwdSignupForm {
+        tab_id: String,
+        origin: String,
     },
     /// Windows Hello finished; `error` is None when the user was verified.
     PwdRevealVerified {
@@ -1107,6 +1126,7 @@ impl AppEvent {
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",
+            AppEvent::PwdSignupForm { .. } => "pwd_signup_form",
             AppEvent::AiChunk { .. } => "ai_chunk",
             AppEvent::AiError { .. } => "ai_error",
             AppEvent::ContentBlurReady(_) => "content_blur_ready",

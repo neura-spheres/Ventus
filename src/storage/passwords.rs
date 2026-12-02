@@ -25,6 +25,121 @@ pub fn page_origin(url: &str) -> Option<String> {
     matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
+/// A strong random password: 16 characters (about 94 bits), at least one lowercase,
+/// uppercase, digit and symbol. Look-alike characters (0 O o 1 l I) are left out, and the
+/// symbols are ones sign-up forms almost always accept.
+pub fn generate() -> String {
+    use rand::{rngs::OsRng, seq::SliceRandom};
+    const SETS: [&[u8]; 4] = [
+        b"abcdefghijkmnpqrstuvwxyz",
+        b"ABCDEFGHJKLMNPQRSTUVWXYZ",
+        b"23456789",
+        b"-_.:!",
+    ];
+    let all = SETS.concat();
+    let mut rng = OsRng;
+    let mut out: Vec<u8> = SETS
+        .iter()
+        .filter_map(|set| set.choose(&mut rng))
+        .copied()
+        .collect();
+    while out.len() < 16 {
+        out.extend(all.choose(&mut rng));
+    }
+    out.shuffle(&mut rng);
+    String::from_utf8(out).expect("password characters are ASCII")
+}
+
+#[derive(Default, Debug, PartialEq)]
+pub struct ImportSummary {
+    pub added: usize,
+    /// Same site and username already saved. The saved password is kept.
+    pub existing: usize,
+    /// Rows without a web address or password (apps, notes, cards).
+    pub skipped: usize,
+}
+
+/// Imports a password CSV exported by Chrome, Edge, Firefox, Bitwarden, Safari or 1Password.
+/// Columns are found by header name, and logins that are already saved are never overwritten.
+pub fn import_csv(conn: &Connection, key: &[u8; 32], text: &str) -> Result<ImportSummary> {
+    let mut rows = parse_csv(text.trim_start_matches('\u{feff}')).into_iter();
+    let header: Vec<String> = rows
+        .next()
+        .unwrap_or_default()
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .collect();
+    let column = |names: &[&str]| header.iter().position(|h| names.contains(&h.as_str()));
+    let (Some(url_col), Some(pass_col)) = (
+        column(&["url", "login_uri", "website", "uri", "web site"]),
+        column(&["password", "login_password"]),
+    ) else {
+        anyhow::bail!(
+            "This CSV has no URL and password columns. Export it again as a password CSV."
+        );
+    };
+    let user_col = column(&["username", "login_username", "user", "email", "login"]);
+
+    let tx = conn.unchecked_transaction()?;
+    let mut summary = ImportSummary::default();
+    for row in rows {
+        let cell = |col: usize| row.get(col).map(|v| v.trim()).unwrap_or("");
+        let password = row.get(pass_col).map(String::as_str).unwrap_or("");
+        let username = user_col.map(cell).unwrap_or("");
+        let Some(origin) = import_origin(cell(url_col)).filter(|_| !password.is_empty()) else {
+            if row.iter().any(|v| !v.trim().is_empty()) {
+                summary.skipped += 1;
+            }
+            continue;
+        };
+        if stored_password(&tx, key, &origin, username)?.is_some() {
+            summary.existing += 1;
+        } else {
+            save(&tx, key, &origin, username, password)?;
+            summary.added += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(summary)
+}
+
+/// Exports sometimes store a bare host ("example.com"); treat it as https.
+fn import_origin(url: &str) -> Option<String> {
+    page_origin(url).or_else(|| {
+        (!url.is_empty() && !url.contains("://")).then(|| page_origin(&format!("https://{url}")))?
+    })
+}
+
+/// RFC 4180 CSV: quoted fields may hold commas, line breaks and doubled quotes.
+fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    let (mut row, mut field) = (Vec::new(), String::new());
+    let (mut quoted, mut chars) = (false, text.chars().peekable());
+    while let Some(c) = chars.next() {
+        match (quoted, c) {
+            (true, '"') if chars.peek() == Some(&'"') => {
+                chars.next();
+                field.push('"');
+            }
+            (true, '"') => quoted = false,
+            (true, c) => field.push(c),
+            (false, '"') => quoted = true,
+            (false, ',') => row.push(std::mem::take(&mut field)),
+            (false, '\r') => {}
+            (false, '\n') => {
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+            }
+            (false, c) => field.push(c),
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
 pub fn get(conn: &Connection, key: &[u8; 32], id: &str) -> Result<Option<Credential>> {
     let mut stmt = conn.prepare(
         "SELECT id, origin, username, password, updated_at, last_used FROM credentials WHERE id = ?1",
@@ -138,7 +253,94 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::page_origin;
+    use super::*;
+
+    fn test_db() -> (Connection, [u8; 32]) {
+        let conn = crate::storage::database::in_memory().unwrap();
+        crate::storage::migrations::run(&conn).unwrap();
+        (conn, crypto::random_key())
+    }
+
+    #[test]
+    fn generated_passwords_are_strong_and_unique() {
+        let a = generate();
+        assert_eq!(a.len(), 16);
+        assert!(a.chars().any(|c| c.is_ascii_lowercase()));
+        assert!(a.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(a.chars().any(|c| c.is_ascii_digit()));
+        assert!(a.chars().any(|c| "-_.:!".contains(c)));
+        assert!(!a.chars().any(|c| "0Oo1lI".contains(c)));
+        assert_ne!(a, generate());
+    }
+
+    #[test]
+    fn csv_parser_handles_quotes_commas_and_line_breaks() {
+        let rows = parse_csv("a,\"b,c\",\"say \"\"hi\"\"\"\r\n\"line\nbreak\",,x\n");
+        assert_eq!(rows[0], ["a", "b,c", "say \"hi\""]);
+        assert_eq!(rows[1], ["line\nbreak", "", "x"]);
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn imports_chrome_bitwarden_and_firefox_exports() {
+        let (conn, key) = test_db();
+        let chrome = "\u{feff}name,url,username,password,note\n\
+            example.com,https://example.com/login,alice,p1,\n\
+            app,android://xyz@com.app,bob,p2,\n";
+        let got = import_csv(&conn, &key, chrome).unwrap();
+        assert_eq!(
+            got,
+            ImportSummary {
+                added: 1,
+                existing: 0,
+                skipped: 1
+            }
+        );
+
+        let bitwarden = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
+            ,,login,Shop,,,0,shop.test,carol,\"p,3\",\n\
+            ,,note,Secret note,hi,,0,,,,\n";
+        let got = import_csv(&conn, &key, bitwarden).unwrap();
+        assert_eq!(
+            got,
+            ImportSummary {
+                added: 1,
+                existing: 0,
+                skipped: 1
+            }
+        );
+        assert_eq!(
+            stored_password(&conn, &key, "https://shop.test", "carol")
+                .unwrap()
+                .as_deref(),
+            Some("p,3")
+        );
+
+        // A newer export must not overwrite a password that is already saved.
+        let firefox = "\"url\",\"username\",\"password\",\"httpRealm\"\n\
+            \"https://example.com\",\"alice\",\"old\",\"\"\n";
+        let got = import_csv(&conn, &key, firefox).unwrap();
+        assert_eq!(
+            got,
+            ImportSummary {
+                added: 0,
+                existing: 1,
+                skipped: 0
+            }
+        );
+        assert_eq!(
+            stored_password(&conn, &key, "https://example.com", "alice")
+                .unwrap()
+                .as_deref(),
+            Some("p1")
+        );
+    }
+
+    #[test]
+    fn rejects_csv_without_password_columns() {
+        let (conn, key) = test_db();
+        assert!(import_csv(&conn, &key, "title,notes\na,b\n").is_err());
+    }
 
     #[test]
     fn origin_comes_from_the_real_page_url() {

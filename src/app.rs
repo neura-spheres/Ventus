@@ -78,6 +78,11 @@ pub struct AppState {
     pub pending_update_url: Option<String>,
     pub pending_update_version: Option<String>,
     pub pending_update_notes: Option<String>,
+    /// Bytes (received, total) while the update installer is downloading. The download runs
+    /// in the background whether or not its popup is open.
+    pub update_progress: Option<(u64, u64)>,
+    /// Downloaded installer waiting for the user to restart.
+    pub update_ready: Option<String>,
     pub content_fullscreen: bool,
     pub pending_nav_urls: HashMap<String, String>,
     pub https_upgrades: HashMap<String, String>,
@@ -123,6 +128,8 @@ pub struct AppState {
     pub pending_pwd_save: Option<(String, String, String)>,
     /// Saved passwords can be shown without a new Windows Hello check until this time.
     pub pwd_unlocked_until: Option<std::time::Instant>,
+    /// Strong password offered for a sign-up form: (tab id, origin, password).
+    pub pwd_generated: Option<(String, String, String)>,
     /// Per-origin set of permission keys the site has actually requested this session.
     /// Drives the site-info popover so it lists only what a page asked for.
     pub requested_permissions: HashMap<String, BTreeSet<String>>,
@@ -211,6 +218,8 @@ impl AppState {
             content_cover_open: false,
             minimized: false,
             pending_update_url: None,
+            update_progress: None,
+            update_ready: None,
             pending_update_version: None,
             pending_update_notes: None,
             content_fullscreen: false,
@@ -250,6 +259,7 @@ impl AppState {
             }),
             pending_pwd_save: None,
             pwd_unlocked_until: None,
+            pwd_generated: None,
             requested_permissions: HashMap::new(),
             review_overwrites: HashSet::new(),
             download_samples: HashMap::new(),
@@ -614,10 +624,12 @@ pub enum TabAction {
         tab_id: String,
         url: String,
     },
-    /// Ctrl+Shift+R: reload while skipping the HTTP cache.
-    HardReloadContent {
+    /// Reload the user asked for (button, F5, Ctrl+R, Ctrl+Shift+R). Runs as a real
+    /// Chrome reload; `bypass_cache` is the hard reload.
+    UserReload {
         tab_id: String,
         url: String,
+        bypass_cache: bool,
     },
     RetryAbortedNav {
         tab_id: String,
@@ -757,13 +769,17 @@ pub fn handle_chrome_command(
                 Some(TabAction::ContentGoForward)
             }
         }
-        ChromeCommand::Reload => reload_current_tab(state, chrome),
-        ChromeCommand::HardReload => match reload_current_tab(state, chrome) {
-            Some(TabAction::ReloadContent { tab_id, url }) => {
-                Some(TabAction::HardReloadContent { tab_id, url })
+        cmd @ (ChromeCommand::Reload | ChromeCommand::HardReload) => {
+            let bypass_cache = matches!(cmd, ChromeCommand::HardReload);
+            match reload_current_tab(state, chrome) {
+                Some(TabAction::ReloadContent { tab_id, url }) => Some(TabAction::UserReload {
+                    tab_id,
+                    url,
+                    bypass_cache,
+                }),
+                action => action,
             }
-            action => action,
-        },
+        }
         ChromeCommand::Stop => Some(TabAction::ContentScript("window.stop()".into())),
         ChromeCommand::TranslatePage { lang } => {
             Some(TabAction::ContentScript(translate_js(&lang)))
@@ -1670,7 +1686,14 @@ pub fn handle_chrome_command(
             None
         }
         // Handled by the runtime: reveal needs Windows Hello, fill needs the tab's WebView.
-        ChromeCommand::PwdReveal { .. } | ChromeCommand::PwdFill { .. } => None,
+        ChromeCommand::PwdReveal { .. }
+        | ChromeCommand::PwdFill { .. }
+        | ChromeCommand::PwdUseGenerated { .. }
+        | ChromeCommand::ClearSiteData => None,
+        ChromeCommand::PwdImportCsv => {
+            import_passwords_csv(state, chrome);
+            None
+        }
         ChromeCommand::PwdDelete { id } => {
             let _ = passwords::delete(&state.conn, &id);
             push_passwords_list(state, chrome);
@@ -2010,16 +2033,21 @@ pub fn handle_chrome_command(
             action: DownloadCtl::Cancel,
         }),
         ChromeCommand::InstallUpdate => {
-            if let Some(url) = state.pending_update_url.clone() {
-                let _ = chrome.evaluate_script(
-                    "window.__neura && window.__neura.setUpdateState({status:'downloading',received:0,total:0})",
-                );
-                // Return a sentinel so main.rs can spawn the download with its proxy reference
-                Some(TabAction::DownloadUpdate(url))
-            } else {
-                None
+            if state.update_ready.is_some() {
+                return apply_downloaded_update(state, chrome);
             }
+            if state.update_progress.is_some() {
+                // Already downloading: show where it is instead of starting a second
+                // download into the same file.
+                push_update_progress(state, chrome);
+                return None;
+            }
+            let url = state.pending_update_url.clone()?;
+            state.update_progress = Some((0, 0));
+            push_update_progress(state, chrome);
+            Some(TabAction::DownloadUpdate(url))
         }
+        ChromeCommand::RestartToUpdate => apply_downloaded_update(state, chrome),
         ChromeCommand::ZoomSet { level } => {
             let clamped = (level.clamp(0.25, 3.0) * 10.0).round() / 10.0;
             let Some(tab_id) = state.tab_manager.active_tab_id.clone() else {
@@ -3607,6 +3635,36 @@ fn permission_decision(
     })
 }
 
+/// Sends the update download's current state (downloading or ready) to the chrome UI.
+/// Returns false when no download is running or waiting.
+pub fn push_update_progress(state: &AppState, chrome: &WebView) -> bool {
+    let version = serde_json::to_string(state.pending_update_version.as_deref().unwrap_or(""))
+        .unwrap_or_default();
+    let js = if state.update_ready.is_some() {
+        format!("{{status:'ready',version:{version}}}")
+    } else if let Some((received, total)) = state.update_progress {
+        format!("{{status:'downloading',version:{version},received:{received},total:{total}}}")
+    } else {
+        return false;
+    };
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura && window.__neura.setUpdateState({js})"
+    ));
+    true
+}
+
+fn apply_downloaded_update(state: &mut AppState, chrome: &WebView) -> Option<TabAction> {
+    let path = state.update_ready.take()?;
+    let _ = chrome
+        .evaluate_script("window.__neura && window.__neura.setUpdateState({status:'installing'})");
+    // Record the version we're installing as "dismissed" so the notification
+    // won't re-appear on next launch even if the new binary has a stale version string.
+    if let Some(v) = &state.pending_update_version {
+        let _ = settings_store::set(&state.conn, "dismissed_update_version", v);
+    }
+    Some(TabAction::ApplyUpdate(path))
+}
+
 /// After a Windows Hello check, passwords stay viewable this long (like Chrome).
 const PWD_UNLOCK_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -3622,6 +3680,73 @@ pub fn reveal_password(state: &AppState, chrome: &WebView, id: &str) {
         serde_json::to_string(id).unwrap_or_default(),
         serde_json::to_string(&cred.password).unwrap_or_default()
     ));
+}
+
+fn import_passwords_csv(state: &AppState, chrome: &WebView) {
+    const MAX_CSV_BYTES: u64 = 20 * 1024 * 1024;
+    let notify = |kind: &str, message: &str| {
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura && window.__neura.{kind}({})",
+            serde_json::to_string(message).unwrap_or_default()
+        ));
+    };
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Import passwords from CSV")
+        .add_filter("Password CSV", &["csv"])
+        .pick_file()
+    else {
+        return;
+    };
+    let text = match std::fs::metadata(&path) {
+        Ok(meta) if meta.len() > MAX_CSV_BYTES => {
+            Err("That file is too big to be a password CSV.".into())
+        }
+        _ => std::fs::read(&path)
+            .map_err(|e| format!("Couldn't read that file: {e}"))
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+    };
+    let result = text.and_then(|text| {
+        passwords::import_csv(&state.conn, &state.pwd_key, &text).map_err(|e| e.to_string())
+    });
+    let summary = match result {
+        Ok(summary) => summary,
+        Err(message) => return notify("showError", &message),
+    };
+    push_passwords_list(state, chrome);
+    let mut message = format!(
+        "Imported {} password{}.",
+        summary.added,
+        if summary.added == 1 { "" } else { "s" }
+    );
+    if summary.existing > 0 {
+        message += &format!(
+            " {} were already saved and kept as they are.",
+            summary.existing
+        );
+    }
+    if summary.skipped > 0 {
+        message += &format!(
+            " {} weren't website logins and were skipped.",
+            summary.skipped
+        );
+    }
+    notify("showSuccess", &message);
+    if summary.added + summary.existing > 0 {
+        let delete = rfd::MessageDialog::new()
+            .set_title("Delete the CSV file?")
+            .set_description(format!(
+                "{}\n\nThis file has your passwords in plain text. Anyone who opens it can read them. Delete it now?",
+                path.display()
+            ))
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show();
+        if delete == rfd::MessageDialogResult::Yes {
+            match std::fs::remove_file(&path) {
+                Ok(()) => notify("showSuccess", "CSV file deleted."),
+                Err(e) => notify("showError", &format!("Couldn't delete the CSV file: {e}")),
+            }
+        }
+    }
 }
 
 fn push_passwords_list(state: &AppState, chrome: &WebView) {
@@ -4960,24 +5085,23 @@ pub fn handle_app_event_inner(
             None
         }
         AppEvent::UpdateDownloadProgress { received, total } => {
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.setUpdateState({{status:'downloading',received:{},total:{}}})",
-                received, total
-            ));
+            if state.update_progress.is_none() {
+                return None;
+            }
+            state.update_progress = Some((received, total));
+            push_update_progress(state, chrome);
             None
         }
         AppEvent::UpdateDownloaded { path } => {
-            let _ = chrome.evaluate_script(
-                "window.__neura && window.__neura.setUpdateState({status:'installing'})",
-            );
-            // Record the version we're installing as "dismissed" so the notification
-            // won't re-appear on next launch even if the new binary has a stale version string.
-            if let Some(v) = &state.pending_update_version {
-                let _ = settings_store::set(&state.conn, "dismissed_update_version", v);
-            }
-            Some(TabAction::ApplyUpdate(path))
+            // Wait for the user: the popup restarts right away when it is open, otherwise
+            // a toast asks, so a background download never closes the browser by surprise.
+            state.update_progress = None;
+            state.update_ready = Some(path);
+            push_update_progress(state, chrome);
+            None
         }
         AppEvent::UpdateDownloadFailed { message } => {
+            state.update_progress = None;
             let m = serde_json::to_string(&message).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura && window.__neura.setUpdateState({{status:'error',error:{}}})",

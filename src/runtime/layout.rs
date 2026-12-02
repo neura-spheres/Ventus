@@ -1186,7 +1186,7 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
             0xbc if !shift => SC_SETTINGS,
             0x52 if shift => SC_HARD_RELOAD,
             0x52 => SC_RELOAD,
-            0x74 => SC_HARD_RELOAD,
+            0x74 | 0xa8 => SC_HARD_RELOAD,
             0xbb if !shift => SC_ZOOM_IN,
             0x6b if !shift => SC_ZOOM_IN,
             0xbd if !shift => SC_ZOOM_OUT,
@@ -1198,8 +1198,9 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
         };
     }
     match vk {
-        0x74 if shift => SC_HARD_RELOAD,
-        0x74 => SC_RELOAD,
+        // F5 and the keyboard's Browser Refresh key, as in Chromium's accelerator_table.cc.
+        0x74 | 0xa8 if shift => SC_HARD_RELOAD,
+        0x74 | 0xa8 => SC_RELOAD,
         0x7a => SC_FULLSCREEN,
         0x7b => SC_DEVTOOLS,
         _ => SC_NONE,
@@ -1320,6 +1321,9 @@ mod layout_shortcut_tests {
         assert_eq!(msg_shortcut(0x74, MOD_SHIFT, false), SC_HARD_RELOAD);
         assert_eq!(msg_shortcut(0x74, MOD_CTRL, false), SC_HARD_RELOAD);
         assert_eq!(msg_shortcut(0x52, MOD_CTRL | MOD_SHIFT, true), SC_NONE);
+        assert_eq!(msg_shortcut(0xa8, 0, false), SC_RELOAD);
+        assert_eq!(msg_shortcut(0xa8, MOD_SHIFT, false), SC_HARD_RELOAD);
+        assert_eq!(msg_shortcut(0xa8, MOD_CTRL, false), SC_HARD_RELOAD);
         assert!(same_document_url("https://a.com/x#top", "https://a.com/x"));
         assert!(same_document_url("https://a.com", "https://a.com/"));
         assert!(!same_document_url("https://a.com/x", "http://a.com/x"));

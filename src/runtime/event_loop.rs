@@ -50,6 +50,11 @@
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::CheckForUpdate)) => {
                 tracing::info!(target: "ventus::feature", action = "check_update", "feature action");
+                // A download in the background (or one waiting to install) is the answer:
+                // reopen its progress instead of checking GitHub again.
+                if app::push_update_progress(&state, &chrome) {
+                    return;
+                }
                 let proxy_upd = proxy_main.clone();
                 let beta = state.settings.beta_channel;
                 rt.spawn(async move {
@@ -325,6 +330,61 @@
                         let _ = crate::storage::passwords::touch(&state.conn, &c.origin, &c.username);
                     }
                 }
+            }
+
+            Event::UserEvent(AppEvent::PwdSignupForm { ref tab_id, ref origin }) => {
+                if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                    let password = crate::storage::passwords::generate();
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura && window.__neura.showGeneratedPassword({},{},{})",
+                        serde_json::to_string(tab_id).unwrap_or_default(),
+                        serde_json::to_string(origin).unwrap_or_default(),
+                        serde_json::to_string(&password).unwrap_or_default()
+                    ));
+                    state.pwd_generated = Some((tab_id.clone(), origin.clone(), password));
+                }
+            }
+
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::PwdUseGenerated { ref tab_id })) => {
+                let offer = state
+                    .pwd_generated
+                    .take()
+                    .filter(|(offer_tab, _, _)| offer_tab == tab_id);
+                if let (Some((_, origin, password)), Some(wv)) = (offer, content_views.get(tab_id)) {
+                    let here = wv
+                        .url()
+                        .ok()
+                        .and_then(|url| crate::storage::passwords::page_origin(&url));
+                    // Same check as filling a saved login: only the site it was offered to.
+                    if here.as_deref() == Some(origin.as_str()) {
+                        let _ = wv.evaluate_script(&format!(
+                            "window.__ventusPwd && window.__ventusPwd.fillNew({})",
+                            serde_json::to_string(&password).unwrap_or_default()
+                        ));
+                    }
+                }
+            }
+
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::ClearSiteData)) => {
+                // The origin comes from the tab's real URL, never from the page or chrome UI.
+                let view = state
+                    .tab_manager
+                    .active_tab_id
+                    .as_ref()
+                    .and_then(|id| content_views.get(id));
+                let origin = view
+                    .and_then(|wv| wv.url().ok())
+                    .and_then(|url| crate::storage::passwords::page_origin(&url));
+                let message = match (view, origin) {
+                    (Some(wv), Some(origin)) if clear_site_data(wv, &origin) => {
+                        format!("showSuccess({})", serde_json::to_string(&format!(
+                            "Cleared saved data for {}. You're still signed in.",
+                            origin.trim_start_matches("https://")
+                        )).unwrap_or_default())
+                    }
+                    _ => "showError('This page has no site data to clear.')".to_string(),
+                };
+                let _ = chrome.evaluate_script(&format!("window.__neura && window.__neura.{message}"));
             }
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::PwdReveal { ref id })) => {
@@ -1435,12 +1495,12 @@
                         }
                         return;
                     }
-                    // A hard reload is a normal reload that skips the HTTP cache when it can.
-                    let (action, hard_reload) = match action {
-                        TabAction::HardReloadContent { tab_id, url } => {
-                            (TabAction::ReloadContent { tab_id, url }, true)
+                    // A user reload runs the ReloadContent path, but as a real Chrome reload.
+                    let (action, user_reload) = match action {
+                        TabAction::UserReload { tab_id, url, bypass_cache } => {
+                            (TabAction::ReloadContent { tab_id, url }, Some(bypass_cache))
                         }
-                        action => (action, false),
+                        action => (action, None),
                     };
                     if persist_session {
                         if defer_session {
@@ -1513,7 +1573,7 @@
                     match action {
                         TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth => unreachable!(),
                         TabAction::FetchSearchSuggestions { .. } => unreachable!(),
-                        TabAction::HardReloadContent { .. } => unreachable!(),
+                        TabAction::UserReload { .. } => unreachable!(),
                         TabAction::CacheFavicon {
                             domain,
                             favicon_url,
@@ -2064,10 +2124,14 @@
                                 } else {
                                     &normal_ubol
                                 };
-                                // Never skip the ad blocker's startup hold for a hard reload.
+                                // Never skip the ad blocker's startup hold for a reload.
                                 let blocker_ready = !state.settings.privacy.ad_blocker_enabled
                                     || ubol_ready(gate, &ubol_sites(&state));
-                                if hard_reload && blocker_ready && hard_reload_webview(wv, &url) {
+                                let reloaded = blocker_ready
+                                    && user_reload.is_some_and(|bypass_cache| {
+                                        reload_webview(wv, &url, bypass_cache)
+                                    });
+                                if reloaded {
                                     watch_load(
                                         &rt,
                                         &proxy_main,

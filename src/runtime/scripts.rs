@@ -705,6 +705,24 @@ fn content_initialization_script(
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   };
+  // Sign-up and change-password fields: marked new-password, or password + confirm
+  // (2 fields) / current + new + confirm (3 fields) in the same form.
+  const newFields = () => {
+    const pws = pwFields();
+    const marked = pws.filter((p) => /new-password/i.test(p.getAttribute('autocomplete') || ''));
+    if (marked.length) {
+      // Confirm fields often have no hint: take the rest of the form from the first marked field.
+      const form = marked[0].form || document;
+      const same = pws.filter((p) => (p.form || document) === form);
+      return same.slice(same.indexOf(marked[0]))
+        .filter((p) => !/current-password/i.test(p.getAttribute('autocomplete') || ''));
+    }
+    const scope = pws[0] && (pws[0].form || document);
+    const same = pws.filter((p) => (p.form || document) === scope);
+    if (same.length === 2) return same;
+    if (same.length === 3) return same.slice(1);
+    return [];
+  };
   window.__ventusPwd = {
     fill: (username, password) => {
       const pws = pwFields();
@@ -713,19 +731,29 @@ fn content_initialization_script(
       const u = userFor(pw);
       if (u && username) setVal(u, username);
       if (password) setVal(pw, password);
+    },
+    fillNew: (password) => {
+      for (const p of newFields()) setVal(p, password);
     }
   };
-  let asked = '';
+  let askedFill = '';
+  let askedNew = '';
   const ask = () => {
     if (!pwFields().length) return;
-    if (asked === location.origin) return;
-    asked = location.origin;
+    if (newFields().length) {
+      if (askedNew === location.origin) return;
+      askedNew = location.origin;
+      post({ cmd: 'pwd_signup_form' });
+      return;
+    }
+    if (askedFill === location.origin) return;
+    askedFill = location.origin;
     post({ cmd: 'pwd_fill_request' });
   };
   const capture = () => {
     const pws = pwFields();
     if (!pws.length) return;
-    const pw = pws.filter((p) => p.value)[0] || pws[0];
+    const pw = newFields().filter((p) => p.value)[0] || pws.filter((p) => p.value)[0] || pws[0];
     if (!pw.value) return;
     const u = userFor(pw);
     post({ cmd: 'pwd_capture', username: u ? u.value : '', password: pw.value });

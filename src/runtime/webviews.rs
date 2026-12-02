@@ -356,6 +356,15 @@ fn build_content_webview_once(
                     }
                     return;
                 }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_signup_form") {
+                    if let Some(origin) = page_origin() {
+                        let _ = proxy_ipc.send_event(AppEvent::PwdSignupForm {
+                            tab_id: tab_id_ipc.clone(),
+                            origin,
+                        });
+                    }
+                    return;
+                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_capture") {
                     let origin = page_origin().unwrap_or_default();
                     let username = value
