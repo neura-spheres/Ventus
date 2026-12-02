@@ -706,25 +706,15 @@ button,input,select,textarea{font-family:var(--font)}
   box-shadow:none;
   background:var(--address-fill);
 }
-@property --load-angle{
-  syntax:"<angle>";
-  inherits:false;
-  initial-value:0deg;
+/* Loading ring: a comet drawn on a canvas by addressLoadFrame(). It travels the pill's
+   outline at constant speed with a true gradient tail. Fades in and out with opacity. */
+#address-bar > .ab-load{
+  position:absolute;inset:0;width:100%;height:100%;
+  pointer-events:none;opacity:0;z-index:0;
+  transition:opacity 0.45s cubic-bezier(0.4,0,0.2,1);
 }
-#address-bar::before{
-  content:"";
-  position:absolute;
-  inset:0;
-  border-radius:inherit;
-  pointer-events:none;
-  opacity:0;
-  border:1px solid transparent;
-  background:
-    linear-gradient(var(--address-fill),var(--address-fill)) padding-box,
-    conic-gradient(from var(--load-angle),transparent 0deg,transparent 206deg,var(--load-ring-faint) 236deg,var(--load-ring-soft) 258deg,var(--load-ring) 282deg,var(--load-ring-soft) 306deg,var(--load-ring-faint) 330deg,transparent 360deg) border-box;
-  transition:opacity 0.32s ease;
-  z-index:0;
-}
+#address-bar.loading > .ab-load{opacity:1}
+#address-bar.load-ending > .ab-load{opacity:0}
 #address-bar.drag-over{border-color:var(--accent)!important;box-shadow:0 0 0 2px var(--accent-dim)!important}
 [data-nav-url][draggable="true"]{-webkit-user-drag:element}
 .dragging-url{opacity:0.45}
@@ -735,14 +725,7 @@ button,input,select,textarea{font-family:var(--font)}
 .bm-bar-item.dz-line-end{box-shadow:inset -2px 0 0 0 var(--accent)}
 #sb-page.dz-save,#bookmarks-bar.dz-save,#bookmarks-list.dz-save{outline:2px dashed var(--accent);outline-offset:-2px;border-radius:8px}
 #address-bar.loading{border-color:transparent}
-#address-bar.loading::before{
-  opacity:1;
-  animation:address-load-orbit 2.9s linear infinite;
-}
-#address-bar.suggestions-open::before{opacity:0}
-@keyframes address-load-orbit{
-  to{--load-angle:360deg}
-}
+#address-bar.suggestions-open > .ab-load{opacity:0}
 /* small icon buttons inside the address bar pill */
 #address-bar .ab-icon-btn{
   width:22px;height:22px;border-radius:6px;
@@ -4007,7 +3990,6 @@ html.reduce-motion *::after{
   animation-iteration-count:1!important;
   scroll-behavior:auto!important;
 }
-html.reduce-motion #address-bar.loading::before{animation:none!important}
 html.reduce-motion .ai-tool-icon{animation:spin 1.2s linear infinite!important}
 html.reduce-motion .dl-spin{animation:spin 0.7s linear infinite!important}
 html.reduce-motion .update-spin{animation:spin 1s linear infinite!important}
@@ -4285,6 +4267,7 @@ svg{display:block;flex-shrink:0}
     </span>
   </button>
   <div id="address-bar" onclick="focusUrl()">
+    <canvas class="ab-load" id="ab-load" aria-hidden="true"></canvas>
     <span id="toolbar-incognito-badge" onclick="event.stopPropagation()" title="Incognito workspace - history not saved">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5h18"/><path d="M6 12.5l1.2-4.6A2 2 0 0 1 9.1 6.5h5.8a2 2 0 0 1 1.9 1.4l1.2 4.6"/><circle cx="8" cy="16" r="2.4"/><circle cx="16" cy="16" r="2.4"/><path d="M10.4 16h3.2"/></svg>
       <span id="toolbar-incognito-label">Incognito</span>
@@ -9588,8 +9571,147 @@ function setContentLoading(visible) {
   if (el) el.classList.toggle('visible', !!visible);
 }
 
+// ---- Address bar loading ring --------------------------------------------------------
+// A comet circles the pill outline: it glides slowly through the middle of the bar and
+// speeds up around the rounded ends, with the speed easing smoothly in between. Drawn on a
+// canvas so the tail is a true gradient (a CSS or SVG dash shows visible steps).
+// Runs only while loading.
+const AB_LAP_MS = 2300;      // one trip around the bar
+const AB_END_BOOST = 3;      // speed at the ends = (1 + boost) x speed in the middle
+const AB_TAIL_LAPS = 0.22;   // tail = where the head was this share of a lap ago, so it
+                             // stretches when fast and tucks in when slow (motion blur)
+const AB_HEAD_ALPHA = 0.72;  // kept calm: the ring should read as status, not demand attention
+const AB_SEGMENTS = 64;      // tail pieces; enough that the fade has no visible bands
+const AB_TRACK_ALPHA = 0.06; // the faint full outline behind the comet
+let abTiming = null;
+let abRaf = 0;
+let abStart = 0;
+let abEndTimer = null;
+let abRgb = null;
+
+function abPill(w, h) {
+  const inset = 0.75;
+  const W = w - inset * 2, H = h - inset * 2, r = H / 2;
+  const straight = Math.max(0, W - 2 * r), arc = Math.PI * r;
+  return {x0: inset, y0: inset, W, H, r, straight, arc, total: 2 * straight + 2 * arc};
+}
+// Point at distance s along the outline, clockwise from the left end of the top edge.
+function abPoint(p, s) {
+  s = ((s % p.total) + p.total) % p.total;
+  const left = p.x0 + p.r, right = left + p.straight, cy = p.y0 + p.r;
+  if (s < p.straight) return [left + s, p.y0];
+  s -= p.straight;
+  if (s < p.arc) { const a = -Math.PI / 2 + s / p.r; return [right + p.r * Math.cos(a), cy + p.r * Math.sin(a)]; }
+  s -= p.arc;
+  if (s < p.straight) return [right - s, p.y0 + p.H];
+  s -= p.straight;
+  const a = Math.PI / 2 + s / p.r;
+  return [left + p.r * Math.cos(a), cy + p.r * Math.sin(a)];
+}
+// Time-to-distance table for the eased speed. Speed rises smoothly with the distance from
+// the bar's centre, so the comet is slowest mid-bar and fastest around the ends. Built
+// once per bar size; abDistAt() then maps a time (in laps) to a distance on the outline.
+function abTimingFor(p) {
+  const key = `${p.W}x${p.H}`;
+  if (abTiming && abTiming.key === key) return abTiming;
+  const n = 720, ds = p.total / n, cx = p.x0 + p.W / 2, half = p.W / 2;
+  const c = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    const [x] = abPoint(p, (i + 0.5) * ds);
+    const d = Math.min(1, Math.max(0, (Math.abs(x - cx) / half - 0.25) / 0.75));
+    const ease = d * d * (3 - 2 * d);
+    c[i + 1] = c[i] + ds / (1 + AB_END_BOOST * ease);
+  }
+  return (abTiming = {key, n, ds, c, total: c[n]});
+}
+function abDistAt(p, laps) {
+  const t = abTimingFor(p);
+  const whole = Math.floor(laps);
+  const target = (laps - whole) * t.total;
+  let lo = 0, hi = t.n;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (t.c[mid] <= target) lo = mid; else hi = mid; }
+  const span = t.c[lo + 1] - t.c[lo] || 1;
+  return whole * p.total + (lo + (target - t.c[lo]) / span) * t.ds;
+}
+// The bar's current fill (it changes on focus), used to pre-blend the comet's colours.
+function abBarRgb(bar) {
+  const m = getComputedStyle(bar).backgroundColor.match(/rgba?\(([^)]+)\)/);
+  const parts = m ? m[1].split(',').map(x => parseFloat(x)) : [18, 18, 18];
+  return parts.slice(0, 3);
+}
+function abRingRgb() {
+  const v = getComputedStyle(document.documentElement).getPropertyValue('--load-ring');
+  const m = v.match(/rgba?\(([^)]+)\)/);
+  return m ? m[1].split(',').slice(0, 3).map(x => x.trim()).join(',') : '255,255,255';
+}
+function addressLoadFrame(now) {
+  const bar = document.getElementById('address-bar');
+  const cv = document.getElementById('ab-load');
+  const active = bar && (bar.classList.contains('loading') || bar.classList.contains('load-ending'));
+  if (!cv || !active) { abRaf = 0; return; }
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) { abRaf = requestAnimationFrame(addressLoadFrame); return; }
+  const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+  if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const p = abPill(w, h);
+  const rgb = abRgb || (abRgb = abRingRgb());
+  const still = document.documentElement.classList.contains('reduce-motion');
+
+  // Faint track, so the bar reads as "busy" all the way round.
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = `rgba(${rgb},${still ? 0.32 : AB_TRACK_ALPHA})`;
+  ctx.beginPath();
+  ctx.roundRect(p.x0, p.y0, p.W, p.H, p.r);
+  ctx.stroke();
+  if (still) { abRaf = 0; return; }
+
+  // Comet: the tail brightens along an ease curve into the head. Each piece is drawn as a
+  // solid colour already blended with the bar's background, so pieces can overlap: with
+  // transparent pieces the joins show as seams or a bright ripple.
+  const headLaps = (now - abStart) / AB_LAP_MS;
+  const ring = rgb.split(',').map(Number);
+  const bg = abBarRgb(bar);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < AB_SEGMENTS; i++) {
+    const t0 = i / AB_SEGMENTS, t1 = (i + 1) / AB_SEGMENTS;
+    const u0 = headLaps - AB_TAIL_LAPS * (1 - t0), u1 = headLaps - AB_TAIL_LAPS * (1 - t1);
+    // Starts at the track's brightness, so the tail's end melts into the track.
+    const a = AB_TRACK_ALPHA + Math.pow(t1, 2) * (AB_HEAD_ALPHA - AB_TRACK_ALPHA);
+    const mix = ring.map((c, j) => Math.round(bg[j] + (c - bg[j]) * a));
+    ctx.strokeStyle = `rgb(${mix.join(',')})`;
+    ctx.beginPath();
+    for (let k = 0; k <= 4; k++) {
+      const [x, y] = abPoint(p, abDistAt(p, u0 + (u1 - u0) * k / 4));
+      if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  abRaf = requestAnimationFrame(addressLoadFrame);
+}
+// The comet keeps moving while it fades out instead of freezing, and a load that starts
+// again mid-fade continues from where it is instead of jumping.
 function setAddressLoading(loading) {
-  document.getElementById('address-bar').classList.toggle('loading', !!loading);
+  const bar = document.getElementById('address-bar');
+  if (!bar) return;
+  if (loading) {
+    clearTimeout(abEndTimer);
+    bar.classList.remove('load-ending');
+    if (!bar.classList.contains('loading')) {
+      bar.classList.add('loading');
+      abRgb = abRingRgb();
+      if (!abRaf) { abStart = performance.now(); abRaf = requestAnimationFrame(addressLoadFrame); }
+    }
+  } else if (bar.classList.contains('loading')) {
+    bar.classList.remove('loading');
+    bar.classList.add('load-ending');
+    clearTimeout(abEndTimer);
+    abEndTimer = setTimeout(() => bar.classList.remove('load-ending'), 480);
+  }
 }
 
 // ============================================================
