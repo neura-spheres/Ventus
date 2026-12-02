@@ -756,6 +756,11 @@ pub enum AppEvent {
         generation: u64,
         incognito: bool,
     },
+    /// Turning the ad blocker off finished (or gave up waiting).
+    UbolDisabled {
+        generation: u64,
+        incognito: bool,
+    },
     HttpsUpgradeFailed {
         tab_id: String,
         https_url: String,
@@ -1114,6 +1119,7 @@ impl AppEvent {
             AppEvent::UbolSyncComplete { .. } => "ubol_sync_complete",
             AppEvent::UbolExtensionEnabled { .. } => "ubol_extension_enabled",
             AppEvent::UbolSyncTimeout { .. } => "ubol_sync_timeout",
+            AppEvent::UbolDisabled { .. } => "ubol_disabled",
             AppEvent::HttpsUpgradeFailed { .. } => "https_upgrade_failed",
             AppEvent::ContentMetadata { .. } => "content_metadata",
             AppEvent::FaviconCached { .. } => "favicon_cached",

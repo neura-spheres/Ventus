@@ -666,6 +666,23 @@ fn finish_ubol_sync(gate: &mut UbolGate, generation: u64, timeout: bool) -> bool
     true
 }
 
+/// The disable for `generation` finished (or timed out). Stale reports are ignored.
+fn finish_ubol_disable(gate: &mut UbolGate, generation: u64) -> bool {
+    if !gate.running || gate.generation != generation {
+        return false;
+    }
+    gate.running = false;
+    gate.probe = None;
+    gate.enabled = Some(false);
+    true
+}
+
+/// A sync just finished, but the exception list changed while it ran (for example Pause,
+/// then Resume right away). Held pages must not load with the old list: sync again first.
+fn ubol_needs_resync(gate: &UbolGate, wanted: &[String], blocker_on: bool) -> bool {
+    blocker_on && !gate.running && gate.enabled == Some(true) && gate.sites != wanted
+}
+
 // None: leave the blocker alone. Some(hold): start it, holding the page only if `hold`.
 fn ubol_start_mode(gate: &UbolGate, sites: &[String], loading: bool) -> Option<bool> {
     if gate.running || ubol_ready(gate, sites) || (gate.failed && gate.enabled.is_none()) {
@@ -745,6 +762,43 @@ mod ubol_startup_tests {
         assert!(finish_ubol_sync(&mut gate, 1, true));
         assert_eq!(gate.enabled, None);
         assert!(!gate.running);
+    }
+
+    #[test]
+    fn exceptions_changed_during_a_sync_trigger_another_sync() {
+        // Pause started a sync for ["claude.ai"]; Resume emptied the list before it finished.
+        let gate = UbolGate {
+            enabled: Some(true),
+            sites: vec!["claude.ai".into()],
+            ..Default::default()
+        };
+        assert!(ubol_needs_resync(&gate, &[], true));
+        assert!(!ubol_needs_resync(&gate, &["claude.ai".to_string()], true));
+        // Blocker switched off, or another sync already running: nothing to redo.
+        assert!(!ubol_needs_resync(&gate, &[], false));
+        let running = UbolGate { running: true, ..gate };
+        assert!(!ubol_needs_resync(&running, &[], true));
+    }
+
+    #[test]
+    fn enabling_waits_for_a_running_disable() {
+        let mut gate = UbolGate {
+            generation: 3,
+            running: true,
+            enabled: Some(true),
+            ..Default::default()
+        };
+        // While the disable runs, nothing starts an enable alongside it.
+        assert_eq!(ubol_start_mode(&gate, &[], true), None);
+        // A stale report cannot end it; the matching one does.
+        assert!(!finish_ubol_disable(&mut gate, 2));
+        assert!(gate.running);
+        assert!(finish_ubol_disable(&mut gate, 3));
+        assert_eq!(gate.enabled, Some(false));
+        // Now switching it back on starts a fresh enable.
+        assert_eq!(ubol_start_mode(&gate, &[], true), Some(true));
+        // The disable's timeout arriving later changes nothing.
+        assert!(!finish_ubol_disable(&mut gate, 3));
     }
 
     #[test]
@@ -891,8 +945,23 @@ fn sync_active_ubol(
     };
     if !state.settings.privacy.ad_blocker_enabled {
         if !gate.running && gate.enabled != Some(false) {
-            gate.enabled = Some(false);
-            browser::extensions::sync_ubol(wv, dir, false, false, |_| {});
+            // Track the disable like a sync. Turning the blocker back on then waits for it;
+            // before, the enable raced it and a late disable could switch uBOL off again
+            // while Settings said it was on.
+            gate.generation = gate.generation.wrapping_add(1).max(1);
+            let generation = gate.generation;
+            gate.running = true;
+            gate.owner = id.clone();
+            tracing::info!(target: "ventus::ubol", generation, incognito, "ubol: disabling");
+            let proxy_done = proxy.clone();
+            browser::extensions::sync_ubol(wv, dir, false, false, move |_| {
+                let _ = proxy_done.send_event(AppEvent::UbolDisabled { generation, incognito });
+            });
+            let proxy_timeout = proxy.clone();
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(UBOL_SYNC_TIMEOUT_MS)).await;
+                let _ = proxy_timeout.send_event(AppEvent::UbolDisabled { generation, incognito });
+            });
         }
         return;
     }

@@ -1183,8 +1183,33 @@
                         } else if ready && retried {
                             let _ = chrome.evaluate_script("window.__neura&&window.__neura.showSuccess('Ad blocker is ready. Reload the page to apply it.')");
                         }
+                        // The exception list changed while this sync ran (e.g. Pause, then
+                        // Resume right away). Sync the new list before loading the held pages,
+                        // or they load with the old one and the change looks ignored.
+                        let wanted = ubol_sites(&state);
+                        if ubol_needs_resync(gate, &wanted, state.settings.privacy.ad_blocker_enabled) {
+                            let owner = std::iter::once(gate.owner.clone())
+                                .chain(gate.reloads.keys().cloned())
+                                .find(|id| content_views.contains_key(id));
+                            if let Some(owner) = owner {
+                                if ensure_ubol_ready(gate, incognito, wanted, &content_views, &owner, ubol_dir.as_deref(), &proxy_main, &rt) {
+                                    tracing::info!(target: "ventus::ubol", "ubol: exceptions changed during sync; syncing again before loading");
+                                    return;
+                                }
+                            }
+                        }
                         // Fail open on a bounded timeout, with an explicit warning instead of a blank page.
                         load_ubol_pending_pages(gate, &content_views, &state, &rt, &proxy_main, &mut load_watches, &mut load_watch_next);
+                    }
+                    return;
+                }
+                if let AppEvent::UbolDisabled { generation, incognito } = &app_event {
+                    let gate = if *incognito { &mut incognito_ubol } else { &mut normal_ubol };
+                    if finish_ubol_disable(gate, *generation) {
+                        tracing::info!(target: "ventus::ubol", generation = *generation, "ubol: disabled");
+                        // If it was switched back on meanwhile, start it now that the
+                        // disable can no longer land after the enable.
+                        sync_active_ubol(&content_views, &state, ubol_dir.as_deref(), &mut normal_ubol, &mut incognito_ubol, &proxy_main, &rt);
                     }
                     return;
                 }
