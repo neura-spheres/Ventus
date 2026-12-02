@@ -49,6 +49,173 @@ fn trim_working_set() {
 #[cfg(not(windows))]
 fn trim_working_set() {}
 
+/// Asks Windows Hello (PIN, fingerprint or face) to confirm the user. Blocks, so call it off
+/// the UI thread. Err holds the message to show when the user is not verified.
+#[cfg(windows)]
+fn verify_user(hwnd: isize, message: &str) -> Result<(), String> {
+    use windows::{
+        core::{factory, HSTRING},
+        Foundation::IAsyncOperation,
+        Security::Credentials::UI::{
+            UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
+        },
+        Win32::{Foundation::HWND, System::WinRT::IUserConsentVerifierInterop},
+    };
+    static BUSY: AtomicBool = AtomicBool::new(false);
+
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("Windows Hello is already asking. Finish that first.".into());
+    }
+    let result = (|| -> windows::core::Result<Result<(), String>> {
+        let availability = UserConsentVerifier::CheckAvailabilityAsync()?.get()?;
+        if availability != UserConsentVerifierAvailability::Available {
+            // No PIN or biometrics on this PC: ask for the Windows account password, like Chrome.
+            return Ok(verify_windows_password(hwnd, message));
+        }
+        let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>()?;
+        let op: IAsyncOperation<UserConsentVerificationResult> = unsafe {
+            interop.RequestVerificationForWindowAsync(HWND(hwnd), &HSTRING::from(message))?
+        };
+        Ok(match op.get()? {
+            UserConsentVerificationResult::Verified => Ok(()),
+            UserConsentVerificationResult::Canceled => Err("Password stays hidden.".into()),
+            _ => Err("Windows Hello couldn't verify you, so the password stays hidden.".into()),
+        })
+    })();
+    BUSY.store(false, Ordering::SeqCst);
+    result.unwrap_or_else(|error| {
+        tracing::warn!(target: "ventus::passwords", %error, "Windows Hello check failed");
+        Err("Windows Hello isn't working right now, so the password stays hidden.".into())
+    })
+}
+
+/// Shows Windows' own sign-in dialog for the current user and checks the password with
+/// Windows (LogonUser). The typed password never leaves this function and is wiped after use.
+#[cfg(windows)]
+fn verify_windows_password(hwnd: isize, message: &str) -> Result<(), String> {
+    use windows::{
+        core::{PCWSTR, PWSTR},
+        Win32::{
+            Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_LOGON_FAILURE, HANDLE, HWND},
+            Security::{
+                Credentials::{
+                    CredUIParseUserNameW, CredUIPromptForWindowsCredentialsW,
+                    CredUnPackAuthenticationBufferW, CREDUIWIN_ENUMERATE_CURRENT_USER,
+                    CREDUI_INFOW, CREDUI_MAX_USERNAME_LENGTH, CRED_PACK_PROTECTED_CREDENTIALS,
+                },
+                LogonUserW, LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT,
+            },
+            System::Com::CoTaskMemFree,
+        },
+    };
+
+    fn wipe(buf: &mut [u16]) {
+        for c in buf.iter_mut() {
+            unsafe { std::ptr::write_volatile(c, 0) };
+        }
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let caption = wide("Ventus");
+    let text = wide(message);
+    let info = CREDUI_INFOW {
+        cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
+        hwndParent: HWND(hwnd),
+        pszMessageText: PCWSTR(text.as_ptr()),
+        pszCaptionText: PCWSTR(caption.as_ptr()),
+        ..Default::default()
+    };
+
+    let mut last_error = 0u32;
+    for _ in 0..3 {
+        let mut package = 0u32;
+        let mut out: *mut core::ffi::c_void = std::ptr::null_mut();
+        let mut out_size = 0u32;
+        let rc = unsafe {
+            CredUIPromptForWindowsCredentialsW(
+                Some(&info),
+                last_error,
+                &mut package,
+                None,
+                0,
+                &mut out,
+                &mut out_size,
+                None,
+                CREDUIWIN_ENUMERATE_CURRENT_USER,
+            )
+        };
+        if rc == ERROR_CANCELLED.0 {
+            return Err("Password stays hidden.".into());
+        }
+        if rc != 0 || out.is_null() {
+            return Err("Windows couldn't ask for your password, so it stays hidden.".into());
+        }
+
+        let mut username = vec![0u16; CREDUI_MAX_USERNAME_LENGTH as usize + 1];
+        let mut domain = vec![0u16; CREDUI_MAX_USERNAME_LENGTH as usize + 1];
+        let mut password = vec![0u16; 257];
+        let (mut user_len, mut domain_len, mut password_len) =
+            (username.len() as u32, domain.len() as u32, password.len() as u32);
+        let unpacked = unsafe {
+            CredUnPackAuthenticationBufferW(
+                CRED_PACK_PROTECTED_CREDENTIALS,
+                out,
+                out_size,
+                PWSTR(username.as_mut_ptr()),
+                &mut user_len,
+                PWSTR(domain.as_mut_ptr()),
+                Some(&mut domain_len),
+                PWSTR(password.as_mut_ptr()),
+                &mut password_len,
+            )
+        };
+        unsafe {
+            wipe(std::slice::from_raw_parts_mut(out as *mut u16, out_size as usize / 2));
+            CoTaskMemFree(Some(out));
+        }
+
+        let verified = unpacked.is_ok() && {
+            // "DOMAIN\user", "user@domain" or "MicrosoftAccount\name" → user + domain.
+            let mut user = vec![0u16; CREDUI_MAX_USERNAME_LENGTH as usize + 1];
+            let mut dom = vec![0u16; CREDUI_MAX_USERNAME_LENGTH as usize + 1];
+            let (user_ptr, dom_ptr) = if unsafe {
+                CredUIParseUserNameW(PCWSTR(username.as_ptr()), &mut user, &mut dom)
+            } == 0
+            {
+                (PCWSTR(user.as_ptr()), PCWSTR(dom.as_ptr()))
+            } else {
+                (PCWSTR(username.as_ptr()), PCWSTR(domain.as_ptr()))
+            };
+            let mut token = HANDLE::default();
+            let ok = unsafe {
+                LogonUserW(
+                    user_ptr,
+                    dom_ptr,
+                    PCWSTR(password.as_ptr()),
+                    LOGON32_LOGON_INTERACTIVE,
+                    LOGON32_PROVIDER_DEFAULT,
+                    &mut token,
+                )
+            }
+            .is_ok();
+            if ok {
+                let _ = unsafe { CloseHandle(token) };
+            }
+            ok
+        };
+        wipe(&mut password);
+        if verified {
+            return Ok(());
+        }
+        last_error = ERROR_LOGON_FAILURE.0;
+    }
+    Err("Wrong password, so the saved password stays hidden.".into())
+}
+
+#[cfg(not(windows))]
+fn verify_user(_hwnd: isize, _message: &str) -> Result<(), String> {
+    Err("Viewing saved passwords needs Windows Hello.".into())
+}
+
 fn sleep_threshold_ms(mode: config::MemorySaverMode, free_mb: u64) -> u64 {
     match mode {
         config::MemorySaverMode::Moderate => match free_mb {

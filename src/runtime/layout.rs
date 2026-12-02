@@ -1184,7 +1184,9 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
             0x44 => SC_BOOKMARK,
             0x41 if shift => SC_AI,
             0xbc if !shift => SC_SETTINGS,
+            0x52 if shift => SC_HARD_RELOAD,
             0x52 => SC_RELOAD,
+            0x74 => SC_HARD_RELOAD,
             0xbb if !shift => SC_ZOOM_IN,
             0x6b if !shift => SC_ZOOM_IN,
             0xbd if !shift => SC_ZOOM_OUT,
@@ -1196,6 +1198,7 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
         };
     }
     match vk {
+        0x74 if shift => SC_HARD_RELOAD,
         0x74 => SC_RELOAD,
         0x7a => SC_FULLSCREEN,
         0x7b => SC_DEVTOOLS,
@@ -1310,6 +1313,20 @@ mod layout_shortcut_tests {
     }
 
     #[test]
+    fn hard_reload_shortcuts_match_chrome() {
+        assert_eq!(msg_shortcut(0x52, MOD_CTRL, false), SC_RELOAD);
+        assert_eq!(msg_shortcut(0x74, 0, false), SC_RELOAD);
+        assert_eq!(msg_shortcut(0x52, MOD_CTRL | MOD_SHIFT, false), SC_HARD_RELOAD);
+        assert_eq!(msg_shortcut(0x74, MOD_SHIFT, false), SC_HARD_RELOAD);
+        assert_eq!(msg_shortcut(0x74, MOD_CTRL, false), SC_HARD_RELOAD);
+        assert_eq!(msg_shortcut(0x52, MOD_CTRL | MOD_SHIFT, true), SC_NONE);
+        assert!(same_document_url("https://a.com/x#top", "https://a.com/x"));
+        assert!(same_document_url("https://a.com", "https://a.com/"));
+        assert!(!same_document_url("https://a.com/x", "http://a.com/x"));
+        assert!(!same_document_url("", "https://a.com/x"));
+    }
+
+    #[test]
     fn settings_and_zoom_keep_non_editing_shortcuts() {
         assert_eq!(msg_shortcut(0xbc, MOD_CTRL, false), SC_SETTINGS);
         assert_eq!(msg_shortcut(0xbb, MOD_CTRL, false), SC_ZOOM_IN);
@@ -1340,6 +1357,7 @@ fn run_shortcut(code: usize, proxy: &tao::event_loop::EventLoopProxy<AppEvent>, 
         SC_AI => Some(ChromeCommand::ToggleAiSidebar),
         SC_SETTINGS => Some(ChromeCommand::OpenSettings),
         SC_RELOAD => Some(ChromeCommand::Reload),
+        SC_HARD_RELOAD => Some(ChromeCommand::HardReload),
         SC_ZOOM_IN => Some(ChromeCommand::ZoomDelta { delta: 0.1 }),
         SC_ZOOM_OUT => Some(ChromeCommand::ZoomDelta { delta: -0.1 }),
         SC_ZOOM_RESET => Some(ChromeCommand::ZoomReset),

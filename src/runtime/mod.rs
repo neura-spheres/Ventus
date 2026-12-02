@@ -62,6 +62,7 @@ const SC_FIND: usize = 31;
 const SC_NEXT_TAB: usize = 32;
 const SC_PREV_TAB: usize = 33;
 const SC_INSPECT: usize = 34;
+const SC_HARD_RELOAD: usize = 35;
 const LOAD_STALL_AFTER: u64 = 6;
 const BLACK_PROBE_AFTER: u64 = 3;
 const SPA_STALL_AFTER: u64 = 10;

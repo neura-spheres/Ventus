@@ -396,6 +396,50 @@ fn set_browser_identity(
     }
 }
 
+/// Reloads the page in place without the HTTP cache, like Chrome's Ctrl+Shift+R.
+/// Returns false when the view is not showing `url` (error page, HTTPS upgrade, ...),
+/// so the caller falls back to a normal reload.
+#[cfg(windows)]
+fn hard_reload_webview(wv: &WebView, url: &str) -> bool {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use wv2core::PCWSTR;
+
+    if !same_document_url(&wv.url().unwrap_or_default(), url) {
+        return false;
+    }
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return false;
+    };
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let method = wide("Page.reload");
+    let params = wide(r#"{"ignoreCache":true}"#);
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
+        if let Err(error) = result {
+            tracing::warn!(target: "ventus::nav", %error, "hard reload failed");
+        }
+        Ok(())
+    }));
+    unsafe {
+        core.CallDevToolsProtocolMethod(PCWSTR(method.as_ptr()), PCWSTR(params.as_ptr()), &done)
+            .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn hard_reload_webview(_wv: &WebView, _url: &str) -> bool {
+    false
+}
+
+fn same_document_url(a: &str, b: &str) -> bool {
+    let parse = |s: &str| {
+        url::Url::parse(s).ok().map(|mut u| {
+            u.set_fragment(None);
+            u
+        })
+    };
+    matches!((parse(a), parse(b)), (Some(a), Some(b)) if a == b)
+}
+
 #[cfg(windows)]
 unsafe fn set_header_if_present(
     headers: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2HttpRequestHeaders,

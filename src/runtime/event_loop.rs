@@ -282,20 +282,65 @@
                 ref tab_id,
                 ref origin,
             }) => {
+                // Offer the saved accounts in the browser UI. Nothing reaches the page until
+                // the user picks one, so hidden forms cannot collect passwords on load.
                 let creds = crate::storage::passwords::for_origin(
                     &state.conn,
                     &state.pwd_key,
                     origin,
                 )
                 .unwrap_or_default();
-                if let (Some(c), Some(wv)) = (creds.first(), content_views.get(tab_id)) {
-                    let js = format!(
-                        "window.__ventusPwd && window.__ventusPwd.fill({},{})",
-                        serde_json::to_string(&c.username).unwrap_or_default(),
-                        serde_json::to_string(&c.password).unwrap_or_default()
-                    );
-                    let _ = wv.evaluate_script(&js);
-                    let _ = crate::storage::passwords::touch(&state.conn, origin, &c.username);
+                if !creds.is_empty()
+                    && state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str())
+                {
+                    let accounts: Vec<_> = creds
+                        .iter()
+                        .map(|c| serde_json::json!({"id": c.id, "username": c.username}))
+                        .collect();
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura && window.__neura.showFillPassword({},{},{})",
+                        serde_json::to_string(tab_id).unwrap_or_default(),
+                        serde_json::to_string(origin).unwrap_or_default(),
+                        serde_json::Value::from(accounts)
+                    ));
+                }
+            }
+
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::PwdFill { ref tab_id, ref id })) => {
+                let cred = crate::storage::passwords::get(&state.conn, &state.pwd_key, id)
+                    .ok()
+                    .flatten();
+                // Re-check the tab's real origin: it may have navigated since the offer.
+                if let (Some(c), Some(wv)) = (cred, content_views.get(tab_id)) {
+                    let here = wv
+                        .url()
+                        .ok()
+                        .and_then(|url| crate::storage::passwords::page_origin(&url));
+                    if here.as_deref() == Some(c.origin.as_str()) {
+                        let _ = wv.evaluate_script(&format!(
+                            "window.__ventusPwd && window.__ventusPwd.fill({},{})",
+                            serde_json::to_string(&c.username).unwrap_or_default(),
+                            serde_json::to_string(&c.password).unwrap_or_default()
+                        ));
+                        let _ = crate::storage::passwords::touch(&state.conn, &c.origin, &c.username);
+                    }
+                }
+            }
+
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::PwdReveal { ref id })) => {
+                if state.pwd_unlocked() {
+                    app::reveal_password(&state, &chrome, id);
+                } else {
+                    let id = id.clone();
+                    let proxy = proxy_main.clone();
+                    #[cfg(windows)]
+                    let hwnd = window.hwnd() as isize;
+                    #[cfg(not(windows))]
+                    let hwnd = 0isize;
+                    std::thread::spawn(move || {
+                        let error = verify_user(hwnd, "Ventus wants to show a saved password.").err();
+                        let _ = proxy.send_event(AppEvent::PwdRevealVerified { id, error });
+                    });
                 }
             }
 
@@ -1390,6 +1435,13 @@
                         }
                         return;
                     }
+                    // A hard reload is a normal reload that skips the HTTP cache when it can.
+                    let (action, hard_reload) = match action {
+                        TabAction::HardReloadContent { tab_id, url } => {
+                            (TabAction::ReloadContent { tab_id, url }, true)
+                        }
+                        action => (action, false),
+                    };
                     if persist_session {
                         if defer_session {
                             queue_session_save(&rt, &proxy_main, &mut save_id);
@@ -1461,6 +1513,7 @@
                     match action {
                         TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth => unreachable!(),
                         TabAction::FetchSearchSuggestions { .. } => unreachable!(),
+                        TabAction::HardReloadContent { .. } => unreachable!(),
                         TabAction::CacheFavicon {
                             domain,
                             favicon_url,
@@ -2006,23 +2059,42 @@
                                     .pending_nav_urls
                                     .insert(tab_id.clone(), url.clone());
                                 wake_content_webview(wv);
-                                load_url_or_gate_ubol(
-                                    &content_views,
-                                    &tab_id,
-                                    &url,
-                                    &state,
-                                    &mut normal_ubol,
-                                    &mut incognito_ubol,
-                                    ubol_dir.as_deref(),
-                                    &window,
-                                    &proxy_main,
-                                    &rt,
-                                    &mut incognito_web_context,
-                                    &shared_dl_dir,
-                                    &browser_args,
-                                    &mut load_watches,
-                                    &mut load_watch_next,
-                                );
+                                let gate = if state.tab_manager.tab_is_incognito(&tab_id) {
+                                    &incognito_ubol
+                                } else {
+                                    &normal_ubol
+                                };
+                                // Never skip the ad blocker's startup hold for a hard reload.
+                                let blocker_ready = !state.settings.privacy.ad_blocker_enabled
+                                    || ubol_ready(gate, &ubol_sites(&state));
+                                if hard_reload && blocker_ready && hard_reload_webview(wv, &url) {
+                                    watch_load(
+                                        &rt,
+                                        &proxy_main,
+                                        &mut load_watches,
+                                        &mut load_watch_next,
+                                        tab_id.clone(),
+                                        url.clone(),
+                                    );
+                                } else {
+                                    load_url_or_gate_ubol(
+                                        &content_views,
+                                        &tab_id,
+                                        &url,
+                                        &state,
+                                        &mut normal_ubol,
+                                        &mut incognito_ubol,
+                                        ubol_dir.as_deref(),
+                                        &window,
+                                        &proxy_main,
+                                        &rt,
+                                        &mut incognito_web_context,
+                                        &shared_dl_dir,
+                                        &browser_args,
+                                        &mut load_watches,
+                                        &mut load_watch_next,
+                                    );
+                                }
                                 apply_layout(
                                     &chrome,
                                     chrome_hwnd,

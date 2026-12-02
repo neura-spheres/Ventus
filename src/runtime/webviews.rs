@@ -344,13 +344,11 @@ fn build_content_webview_once(
                     let _ = proxy_ipc.send_event(AppEvent::CopyImageData { ok, data, src });
                     return;
                 }
+                // Password messages use the URL WebView2 reports, never an origin the page claims.
+                let page_origin =
+                    || crate::storage::passwords::page_origin(&req.uri().to_string());
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_fill_request") {
-                    let origin = value
-                        .get("origin")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    if !origin.is_empty() {
+                    if let Some(origin) = page_origin() {
                         let _ = proxy_ipc.send_event(AppEvent::PwdFillRequest {
                             tab_id: tab_id_ipc.clone(),
                             origin,
@@ -359,11 +357,7 @@ fn build_content_webview_once(
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_capture") {
-                    let origin = value
-                        .get("origin")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
+                    let origin = page_origin().unwrap_or_default();
                     let username = value
                         .get("username")
                         .and_then(|v| v.as_str())

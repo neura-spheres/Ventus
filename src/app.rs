@@ -121,6 +121,8 @@ pub struct AppState {
     pub history_last_saved: HashMap<String, (String, i64)>,
     pub pwd_key: [u8; 32],
     pub pending_pwd_save: Option<(String, String, String)>,
+    /// Saved passwords can be shown without a new Windows Hello check until this time.
+    pub pwd_unlocked_until: Option<std::time::Instant>,
     /// Per-origin set of permission keys the site has actually requested this session.
     /// Drives the site-info popover so it lists only what a page asked for.
     pub requested_permissions: HashMap<String, BTreeSet<String>>,
@@ -247,6 +249,7 @@ impl AppState {
                 crate::storage::crypto::random_key()
             }),
             pending_pwd_save: None,
+            pwd_unlocked_until: None,
             requested_permissions: HashMap::new(),
             review_overwrites: HashSet::new(),
             download_samples: HashMap::new(),
@@ -261,6 +264,11 @@ impl AppState {
             translatable_hosts: HashSet::new(),
             session_ad_block_exceptions: Vec::new(),
         }
+    }
+
+    pub fn pwd_unlocked(&self) -> bool {
+        self.pwd_unlocked_until
+            .is_some_and(|until| std::time::Instant::now() < until)
     }
 
     pub fn fingerprint_seed(&self, incognito: bool) -> &str {
@@ -606,6 +614,11 @@ pub enum TabAction {
         tab_id: String,
         url: String,
     },
+    /// Ctrl+Shift+R: reload while skipping the HTTP cache.
+    HardReloadContent {
+        tab_id: String,
+        url: String,
+    },
     RetryAbortedNav {
         tab_id: String,
         url: String,
@@ -745,6 +758,12 @@ pub fn handle_chrome_command(
             }
         }
         ChromeCommand::Reload => reload_current_tab(state, chrome),
+        ChromeCommand::HardReload => match reload_current_tab(state, chrome) {
+            Some(TabAction::ReloadContent { tab_id, url }) => {
+                Some(TabAction::HardReloadContent { tab_id, url })
+            }
+            action => action,
+        },
         ChromeCommand::Stop => Some(TabAction::ContentScript("window.stop()".into())),
         ChromeCommand::TranslatePage { lang } => {
             Some(TabAction::ContentScript(translate_js(&lang)))
@@ -1650,20 +1669,8 @@ pub fn handle_chrome_command(
             push_passwords_list(state, chrome);
             None
         }
-        ChromeCommand::PwdReveal { id } => {
-            let pw = passwords::list(&state.conn, &state.pwd_key)
-                .unwrap_or_default()
-                .into_iter()
-                .find(|c| c.id == id)
-                .map(|c| c.password)
-                .unwrap_or_default();
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.revealPassword({}, {})",
-                serde_json::to_string(&id).unwrap_or_default(),
-                serde_json::to_string(&pw).unwrap_or_default()
-            ));
-            None
-        }
+        // Handled by the runtime: reveal needs Windows Hello, fill needs the tab's WebView.
+        ChromeCommand::PwdReveal { .. } | ChromeCommand::PwdFill { .. } => None,
         ChromeCommand::PwdDelete { id } => {
             let _ = passwords::delete(&state.conn, &id);
             push_passwords_list(state, chrome);
@@ -3600,6 +3607,23 @@ fn permission_decision(
     })
 }
 
+/// After a Windows Hello check, passwords stay viewable this long (like Chrome).
+const PWD_UNLOCK_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub fn reveal_password(state: &AppState, chrome: &WebView, id: &str) {
+    let Some(cred) = passwords::get(&state.conn, &state.pwd_key, id)
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura && window.__neura.revealPassword({}, {})",
+        serde_json::to_string(id).unwrap_or_default(),
+        serde_json::to_string(&cred.password).unwrap_or_default()
+    ));
+}
+
 fn push_passwords_list(state: &AppState, chrome: &WebView) {
     let creds = passwords::list(&state.conn, &state.pwd_key).unwrap_or_default();
     let items: Vec<serde_json::Value> = creds
@@ -3654,6 +3678,21 @@ pub fn handle_app_event_inner(
         }
         AppEvent::SaveSession { .. } => None,
         AppEvent::AppPanelSleep { .. } => None,
+        AppEvent::PwdRevealVerified { id, error } => {
+            match error {
+                None => {
+                    state.pwd_unlocked_until = Some(std::time::Instant::now() + PWD_UNLOCK_FOR);
+                    reveal_password(state, chrome, &id);
+                }
+                Some(message) => {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura && window.__neura.showError({})",
+                        serde_json::to_string(&message).unwrap_or_default()
+                    ));
+                }
+            }
+            None
+        }
         AppEvent::PermissionRequested { origin, key } => {
             if origin.is_empty() || !valid_site_permission_key(&key) {
                 return None;

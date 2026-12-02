@@ -33,6 +33,10 @@ pub const SHORTCUTS: &[Shortcut] = &[
         description: "Reload",
     },
     Shortcut {
+        key: "Ctrl+Shift+R / Shift+F5",
+        description: "Hard reload (skip cache)",
+    },
+    Shortcut {
         key: "Alt+Left",
         description: "Back",
     },

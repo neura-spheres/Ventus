@@ -2641,6 +2641,9 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 }
 .pwd-save-bar svg{color:var(--accent);flex-shrink:0}
 #pwd-save-text{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pwd-fill-text{flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pwd-fill-select{flex:1;min-width:0;max-width:280px;padding:4px 8px;border-radius:var(--radius-sm);
+  border:1px solid var(--border);background:var(--bg-hover);color:var(--text);font-size:12px}
 .pwd-save-actions{display:flex;gap:6px;flex-shrink:0}
 .pwd-save-btn{padding:5px 12px;border-radius:var(--radius-sm);border:1px solid var(--border);
   background:var(--bg-hover);color:var(--text);font-size:12px;cursor:pointer}
@@ -4258,7 +4261,7 @@ svg{display:block;flex-shrink:0}
   <button class="tb-btn" id="btn-forward" onclick="nav('Forward')" disabled title="Forward (Alt+Right)">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-7-7 7 7-7 7"/></svg>
   </button>
-  <button class="tb-btn" id="btn-reload" onclick="nav('Reload')" title="Reload (F5)">
+  <button class="tb-btn" id="btn-reload" onclick="nav(event.shiftKey ? 'HardReload' : 'Reload')" title="Reload (F5), Shift+click to skip the cache (Ctrl+Shift+R)">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
   </button>
   </div>
@@ -5433,6 +5436,13 @@ svg{display:block;flex-shrink:0}
         </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
+            <div class="toggle-title">Saved passwords</div>
+            <div class="toggle-desc">View or delete logins Ventus saved. Showing a password asks for Windows Hello or your Windows password.</div>
+          </div>
+          <button class="pwd-save-btn" onclick="openPasswordManager()">Manage</button>
+        </div>
+        <div class="settings-toggle">
+          <div class="settings-toggle-info">
             <div class="toggle-title">Ad &amp; Tracker Blocker</div>
             <div class="toggle-desc">Block ads, trackers, and malicious scripts.</div>
           </div>
@@ -5593,6 +5603,10 @@ svg{display:block;flex-shrink:0}
           <div style="padding:8px;border-radius:var(--radius-sm);background:var(--bg)">
             <div style="font-size:11px;color:var(--text-muted)">Reload</div>
             <div style="font-size:12px;font-weight:600;color:var(--text)">F5 / Ctrl+R</div>
+          </div>
+          <div style="padding:8px;border-radius:var(--radius-sm);background:var(--bg)">
+            <div style="font-size:11px;color:var(--text-muted)">Hard reload</div>
+            <div style="font-size:12px;font-weight:600;color:var(--text)">Ctrl+Shift+R</div>
           </div>
           <div style="padding:8px;border-radius:var(--radius-sm);background:var(--bg)">
             <div style="font-size:11px;color:var(--text-muted)">Fullscreen</div>
@@ -6003,6 +6017,15 @@ svg{display:block;flex-shrink:0}
     <button class="pwd-save-btn" onclick="dismissSavePassword()">Not now</button>
   </div>
 </div>
+<div id="pwd-fill-bar" class="pwd-save-bar" style="display:none">
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>
+  <span id="pwd-fill-text"></span>
+  <select id="pwd-fill-account" class="pwd-fill-select" aria-label="Saved account"></select>
+  <div class="pwd-save-actions">
+    <button class="pwd-save-btn primary" onclick="fillSavedPassword()">Fill</button>
+    <button class="pwd-save-btn" onclick="hideFillPasswordBanner()">Not now</button>
+  </div>
+</div>
 <div id="pwd-manager-overlay" class="pwd-manager-overlay" style="display:none" onclick="if(event.target===this)closePasswordManager()">
   <div class="pwd-manager">
     <div class="pwd-manager-head"><span>Saved passwords</span><button class="pwd-manager-close" onclick="closePasswordManager()">&times;</button></div>
@@ -6252,6 +6275,7 @@ window.__neura = {
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
     if (findOpen && (tabChanged || urlChanged)) closeFindBar(true, prevTab || findLastTabId);
     if (tabChanged || urlChanged) translateLang = null;
+    if (tabChanged || urlChanged) hideFillPasswordBanner();
     render();
   },
   setActiveZoom(level) {
@@ -6343,6 +6367,7 @@ window.__neura = {
   restartNeeded() { markRestartPending(); },
   showSavePassword(origin, username, isUpdate) { showSavePasswordBanner(origin, username, isUpdate); },
   hideSavePassword() { hideSavePasswordBanner(); },
+  showFillPassword(tabId, origin, accounts) { showFillPasswordBanner(tabId, origin, accounts); },
   setPasswords(list) { renderPasswords(list || []); },
   revealPassword(id, password) { revealPasswordRow(id, password); },
   setAccount(a) {
@@ -6392,8 +6417,8 @@ window.__neura = {
       reloadBtn.title = 'Stop loading';
     } else {
       reloadBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
-      reloadBtn.onclick = () => nav('Reload');
-      reloadBtn.title = 'Reload (F5)';
+      reloadBtn.onclick = (e) => nav(e && e.shiftKey ? 'HardReload' : 'Reload');
+      reloadBtn.title = 'Reload (F5), Shift+click to skip the cache (Ctrl+Shift+R)';
     }
   },
   startLoadProgress() { setAddressLoading(true); },
@@ -9526,18 +9551,52 @@ function setAddressLoading(loading) {
 function showSavePasswordBanner(origin, username, isUpdate) {
   const bar = document.getElementById('pwd-save-bar');
   if (!bar) return;
-  let host = origin;
-  try { host = new URL(origin).hostname.replace(/^www\./, ''); } catch (_) {}
+  const host = passwordSiteLabel(origin);
   document.getElementById('pwd-save-text').textContent =
     (isUpdate ? 'Update password for ' : 'Save password for ') + host + (username ? '  ' + username : '');
+  hideFillPasswordBanner();
+  showBottomBar(bar, 'password-save');
+}
+// Keeps the port and http:// so a login saved for one site can't pass for another.
+function passwordSiteLabel(origin) {
+  try {
+    const u = new URL(origin);
+    return (u.protocol === 'http:' ? 'http://' : '') + u.host.replace(/^www\./, '');
+  } catch (_) { return origin; }
+}
+// Bottom bars sit over web content, so the chrome clip must include them to take clicks.
+function showBottomBar(bar, owner) {
   bar.style.display = 'flex';
-  setChromeOverlay('password-save', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  setChromeOverlay(owner, {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
   requestAnimationFrame(() => {
     if (bar.style.display === 'none') return;
     const r = bar.getBoundingClientRect();
     const top = Math.max(0, r.top - 8);
-    setChromeOverlay('password-save', {x:0, y:top, width:window.innerWidth, height:window.innerHeight - top});
+    setChromeOverlay(owner, {x:0, y:top, width:window.innerWidth, height:window.innerHeight - top});
   });
+}
+// Saved logins are offered here, outside the page; the page gets a password only after a pick.
+let pwdFillTabId = null;
+function showFillPasswordBanner(tabId, origin, accounts) {
+  if (!accounts || !accounts.length || tabId !== state.active_tab_id) return;
+  const bar = document.getElementById('pwd-fill-bar');
+  if (!bar) return;
+  document.getElementById('pwd-fill-text').textContent = 'Sign in to ' + passwordSiteLabel(origin) + ' as';
+  document.getElementById('pwd-fill-account').innerHTML = accounts.map(a =>
+    '<option value="' + escAttr(a.id) + '">' + escHtml(a.username || '(no username)') + '</option>').join('');
+  pwdFillTabId = tabId;
+  showBottomBar(bar, 'password-fill');
+}
+function hideFillPasswordBanner() {
+  pwdFillTabId = null;
+  const bar = document.getElementById('pwd-fill-bar');
+  if (bar) bar.style.display = 'none';
+  clearChromeOverlay('password-fill');
+}
+function fillSavedPassword() {
+  const id = document.getElementById('pwd-fill-account').value;
+  if (pwdFillTabId && id) send('PwdFill', {tab_id: pwdFillTabId, id});
+  hideFillPasswordBanner();
 }
 function hideSavePasswordBanner() {
   const bar = document.getElementById('pwd-save-bar');
@@ -9649,8 +9708,7 @@ function renderPasswords(list) {
   if (!wrap) return;
   if (!list.length) { wrap.innerHTML = '<div class="pwd-empty">No saved passwords yet.</div>'; return; }
   wrap.innerHTML = list.map(function(c) {
-    let host = c.origin;
-    try { host = new URL(c.origin).hostname.replace(/^www\./, ''); } catch (_) {}
+    const host = passwordSiteLabel(c.origin);
     return '<div class="pwd-row" data-id="' + escAttr(c.id) + '">' +
       '<div class="pwd-row-info"><div class="pwd-row-site">' + escHtml(host) + '</div>' +
       '<div class="pwd-row-user">' + escHtml(c.username || '') + '</div></div>' +
@@ -15008,6 +15066,7 @@ function closeChromePopovers(target) {
 
   const pwdBar = document.getElementById('pwd-save-bar');
   if (pwdBar && pwdBar.style.display !== 'none' && !inside('#pwd-save-bar')) dismissSavePassword();
+  if (pwdFillTabId && !inside('#pwd-fill-bar')) hideFillPasswordBanner();
 }
 
 document.addEventListener('mousedown', e => {
@@ -17073,8 +17132,8 @@ document.addEventListener('keydown', e => {
   else if (ctrl && key === 'd') { e.preventDefault(); toggleBookmark(); }
   else if (ctrl && e.shiftKey && e.key === 'A') { e.preventDefault(); toggleAi(); }
   else if (ctrl && !e.shiftKey && e.key === ',') { e.preventDefault(); openSettings('general'); }
-  else if (ctrl && key === 'r') { e.preventDefault(); nav('Reload'); }
-  else if (e.key === 'F5') { e.preventDefault(); nav('Reload'); }
+  else if (ctrl && key === 'r') { e.preventDefault(); nav(e.shiftKey ? 'HardReload' : 'Reload'); }
+  else if (e.key === 'F5') { e.preventDefault(); nav(ctrl || e.shiftKey ? 'HardReload' : 'Reload'); }
   else if (ctrl && !e.shiftKey && (e.key === '+' || e.key === '=')) { e.preventDefault(); zoomIn(); }
   else if (ctrl && !e.shiftKey && e.key === '-') { e.preventDefault(); zoomOut(); }
   else if (ctrl && e.key === '0') { e.preventDefault(); zoomReset(); }

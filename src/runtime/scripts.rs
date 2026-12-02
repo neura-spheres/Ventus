@@ -720,7 +720,7 @@ fn content_initialization_script(
     if (!pwFields().length) return;
     if (asked === location.origin) return;
     asked = location.origin;
-    post({ cmd: 'pwd_fill_request', origin: location.origin });
+    post({ cmd: 'pwd_fill_request' });
   };
   const capture = () => {
     const pws = pwFields();
@@ -728,7 +728,7 @@ fn content_initialization_script(
     const pw = pws.filter((p) => p.value)[0] || pws[0];
     if (!pw.value) return;
     const u = userFor(pw);
-    post({ cmd: 'pwd_capture', origin: location.origin, username: u ? u.value : '', password: pw.value });
+    post({ cmd: 'pwd_capture', username: u ? u.value : '', password: pw.value });
   };
   document.addEventListener('submit', capture, true);
   document.addEventListener('click', (e) => {

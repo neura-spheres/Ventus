@@ -18,6 +18,21 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+/// Origin a credential belongs to, taken from the page URL WebView2 reports.
+/// Never use an origin the page sends itself: any site could claim another site's origin.
+pub fn page_origin(url: &str) -> Option<String> {
+    let url = url::Url::parse(url).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
+pub fn get(conn: &Connection, key: &[u8; 32], id: &str) -> Result<Option<Credential>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, origin, username, password, updated_at, last_used FROM credentials WHERE id = ?1",
+    )?;
+    let rows = stmt.query_map(params![id], row_to_enc)?;
+    Ok(decrypt_rows(key, rows)?.into_iter().next())
+}
+
 pub fn save(
     conn: &Connection,
     key: &[u8; 32],
@@ -119,4 +134,34 @@ where
         out.push(cred);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_origin;
+
+    #[test]
+    fn origin_comes_from_the_real_page_url() {
+        assert_eq!(
+            page_origin("https://accounts.example.com/login?next=/#x").as_deref(),
+            Some("https://accounts.example.com")
+        );
+        assert_eq!(
+            page_origin("http://localhost:3000/a").as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(
+            page_origin("https://example.com:443/").as_deref(),
+            Some("https://example.com")
+        );
+        for url in [
+            "about:blank",
+            "data:text/html,x",
+            "file:///C:/a.html",
+            "neura://newtab",
+            "",
+        ] {
+            assert_eq!(page_origin(url), None, "{url}");
+        }
+    }
 }

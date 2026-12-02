@@ -36,6 +36,7 @@ pub enum ChromeCommand {
     Back,
     Forward,
     Reload,
+    HardReload,
     Stop,
     OmniboxPaste,
     WriteClipboard {
@@ -307,6 +308,11 @@ pub enum ChromeCommand {
     PwdReveal {
         id: String,
     },
+    /// The user picked a saved account in the fill bar.
+    PwdFill {
+        tab_id: String,
+        id: String,
+    },
     PwdDelete {
         id: String,
     },
@@ -481,6 +487,7 @@ impl ChromeCommand {
             ChromeCommand::Back => Some("back"),
             ChromeCommand::Forward => Some("forward"),
             ChromeCommand::Reload => Some("reload"),
+            ChromeCommand::HardReload => Some("hard_reload"),
             ChromeCommand::Stop => Some("stop"),
             ChromeCommand::OmniboxPaste => Some("omnibox_paste"),
             ChromeCommand::WriteClipboard { .. } => Some("write_clipboard"),
@@ -574,6 +581,7 @@ impl ChromeCommand {
             ChromeCommand::PwdSaveDismiss => Some("password_save_dismiss"),
             ChromeCommand::PwdList => Some("password_list"),
             ChromeCommand::PwdReveal { .. } => Some("password_reveal"),
+            ChromeCommand::PwdFill { .. } => Some("password_fill"),
             ChromeCommand::PwdDelete { .. } => Some("password_delete"),
             ChromeCommand::OpenFile { .. } => Some("open_file"),
             ChromeCommand::RevealFile { .. } => Some("reveal_file"),
@@ -788,6 +796,11 @@ pub enum AppEvent {
         origin: String,
         username: String,
         password: String,
+    },
+    /// Windows Hello finished; `error` is None when the user was verified.
+    PwdRevealVerified {
+        id: String,
+        error: Option<String>,
     },
     AiChunk {
         text: String,
@@ -1093,6 +1106,7 @@ impl AppEvent {
             AppEvent::PermissionPrompt { .. } => "permission_prompt",
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
+            AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",
             AppEvent::AiChunk { .. } => "ai_chunk",
             AppEvent::AiError { .. } => "ai_error",
             AppEvent::ContentBlurReady(_) => "content_blur_ready",
