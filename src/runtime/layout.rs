@@ -2078,12 +2078,16 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             y: rect.y,
             width: rect.width as i32,
             height: rect.height as i32,
+            radius: 0,
+            flat_top: false,
         }));
         floating_rects.extend(layout.devtools_divider.map(|rect| PhysicalClipRect {
             x: rect.x,
             y: rect.y,
             width: rect.width as i32,
             height: rect.height as i32,
+            radius: 0,
+            flat_top: false,
         }));
         set_chrome_clip_region(
             hwnd,
@@ -2259,6 +2263,8 @@ struct PhysicalClipRect {
     y: i32,
     width: i32,
     height: i32,
+    radius: i32,
+    flat_top: bool,
 }
 
 impl app::ChromeClipRect {
@@ -2268,6 +2274,8 @@ impl app::ChromeClipRect {
             y: (self.y * scale_factor).floor().max(0.0) as i32,
             width: (self.width * scale_factor).ceil().max(1.0) as i32,
             height: (self.height * scale_factor).ceil().max(1.0) as i32,
+            radius: (self.radius * scale_factor).round().max(0.0) as i32,
+            flat_top: self.flat_top,
         }
     }
 }
@@ -2290,7 +2298,9 @@ fn set_chrome_clip_region(
 ) {
     use windows::Win32::{
         Foundation::HWND,
-        Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR},
+        Graphics::Gdi::{
+            CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR,
+        },
     };
 
     #[derive(Clone, Copy)]
@@ -2365,7 +2375,19 @@ fn set_chrome_clip_region(
             let right = (rect.x + rect.width).clamp(left, spec.window_w as i32);
             let bottom = (rect.y + rect.height).clamp(top, spec.window_h as i32);
             if right > left && bottom > top {
-                let floating = CreateRectRgn(left, top, right, bottom);
+                let r = rect.radius.min((right - left) / 2).min((bottom - top) / 2);
+                let floating = if r > 0 {
+                    let d = r * 2 + 1;
+                    let rgn = CreateRoundRectRgn(left, top, right + 1, bottom + 1, d, d);
+                    if rect.flat_top {
+                        let top_sq = CreateRectRgn(left, top, right, (top + r).min(bottom));
+                        let _ = CombineRgn(rgn, rgn, top_sq, RGN_OR);
+                        let _ = DeleteObject(top_sq);
+                    }
+                    rgn
+                } else {
+                    CreateRectRgn(left, top, right, bottom)
+                };
                 let _ = CombineRgn(toolbar, toolbar, floating, RGN_OR);
                 let _ = DeleteObject(floating);
             }

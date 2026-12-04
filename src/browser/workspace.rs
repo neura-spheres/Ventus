@@ -36,7 +36,7 @@ impl Workspace {
         Self {
             id: Uuid::new_v4().to_string(),
             name: "Main".to_string(),
-            icon: "🌐".to_string(),
+            icon: "globe".to_string(),
             accent_color: "#8b5cf6".to_string(),
             created_at: chrono::Utc::now().timestamp_millis(),
             position: 0,
@@ -46,16 +46,16 @@ impl Workspace {
 
     fn default_icon_for_name(name: &str) -> String {
         match name.to_lowercase().as_str() {
-            s if s.contains("work") => "💼",
-            s if s.contains("personal") => "🏠",
-            s if s.contains("research") => "🔬",
-            s if s.contains("social") => "💬",
-            s if s.contains("shop") => "🛍️",
-            s if s.contains("news") => "📰",
-            s if s.contains("dev") || s.contains("code") => "💻",
-            s if s.contains("music") => "🎵",
-            s if s.contains("video") => "🎬",
-            _ => "📁",
+            s if s.contains("work") => "briefcase",
+            s if s.contains("personal") => "home",
+            s if s.contains("research") => "flask",
+            s if s.contains("social") => "message",
+            s if s.contains("shop") => "bag",
+            s if s.contains("news") => "newspaper",
+            s if s.contains("dev") || s.contains("code") => "laptop",
+            s if s.contains("music") => "music",
+            s if s.contains("video") => "film",
+            _ => "folder",
         }
         .to_string()
     }

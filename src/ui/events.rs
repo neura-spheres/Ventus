@@ -349,6 +349,10 @@ pub enum ChromeCommand {
         y: f64,
         width: f64,
         height: f64,
+        #[serde(default)]
+        radius: f64,
+        #[serde(default)]
+        flat_top: bool,
     },
     CheckForUpdate,
     LoadNeuraFeed,

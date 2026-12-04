@@ -1,0 +1,4 @@
+Google Sans (GoogleSans-Latin.woff2)
+Copyright Google LLC
+Licensed under the SIL Open Font License, Version 1.1 (OFL-1.1).
+Source: https://fonts.google.com/specimen/Google+Sans

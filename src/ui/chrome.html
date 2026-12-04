@@ -5,6 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Ventus</title>
 <style>
+@font-face{
+  font-family:'Google Sans';
+  font-style:normal;
+  font-weight:400 700;
+  font-display:swap;
+  src:url(__GOOGLE_SANS_WOFF2__) format('woff2');
+}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 :root{
   --sidebar-w:240px;
@@ -339,8 +346,7 @@ button,input,select,textarea{font-family:var(--font)}
   background:var(--workspace-tile);box-shadow:inset 0 0 0 1px var(--workspace-tile-border),0 1px 3px var(--ai-shadow);position:relative;
 }
 .horizontal-workspace-avatar.has-icon{
-  font-family:"Segoe UI Emoji","Segoe UI Symbol",sans-serif;font-size:15px;font-weight:400;text-transform:none;
-  text-shadow:0 1px 2px var(--workspace-icon-shadow),0 0 1px var(--workspace-icon-shadow);
+  font-size:13px;font-weight:400;text-transform:none;
 }
 .horizontal-workspace-name{
   min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
@@ -681,7 +687,7 @@ button,input,select,textarea{font-family:var(--font)}
   border-radius:999px;
   padding:0 10px;
   height:32px;
-  transition:border-color 0.2s ease,box-shadow 0.2s ease,background 0.2s ease;
+  transition:border-color 0.2s ease,box-shadow 0.2s ease,background 0.2s ease,border-radius 0.18s cubic-bezier(0.16,1,0.3,1);
   cursor:text;
   overflow:hidden;
   pointer-events:auto;
@@ -846,6 +852,10 @@ button,input,select,textarea{font-family:var(--font)}
   z-index:260;
 }
 .suggestions-panel.open{display:block}
+@keyframes url-dd-in{
+  from{opacity:0;transform:translateY(-6px) scaleY(0.96)}
+  to{opacity:1;transform:translateY(0) scaleY(1)}
+}
 #url-suggestions{
   position:fixed;
   max-height:360px;
@@ -853,6 +863,10 @@ button,input,select,textarea{font-family:var(--font)}
   padding:7px 6px 8px;
   border-top:0;
   border-radius:0 0 16px 16px;
+  transform-origin:top center;
+}
+#url-suggestions.open{
+  animation:url-dd-in 0.18s cubic-bezier(0.16,1,0.3,1);
 }
 .suggestion-section{
   padding:6px 8px 4px;
@@ -1258,7 +1272,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   font-size:14px;line-height:1;
   transition:transform 0.2s cubic-bezier(0.34,1.15,0.64,1);
 }
-.ws-dot-icon{opacity:1;transform:scale(1);transition:opacity 0.16s ease,transform 0.2s cubic-bezier(0.34,1.15,0.64,1);filter:drop-shadow(0 1px 4px var(--ai-shadow))}
+.ws-dot-icon{display:inline-flex;align-items:center;justify-content:center;color:var(--text);opacity:1;transform:scale(1);transition:opacity 0.16s ease,transform 0.2s cubic-bezier(0.34,1.15,0.64,1);filter:drop-shadow(0 1px 4px var(--ai-shadow))}
 .ws-dot-mark{position:absolute;width:5px;height:5px;border-radius:999px;background:var(--text);opacity:0;transform:scale(.7);transition:opacity 0.16s ease,transform 0.2s cubic-bezier(0.34,1.15,0.64,1)}
 .ws-dot.active .ws-dot-icon{opacity:1;transform:scale(1.05)}
 .ws-dot.muted .ws-dot-icon{opacity:0;transform:scale(.68)}
@@ -1267,12 +1281,12 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .ws-dot.muted:hover .ws-dot-mark{opacity:0;transform:scale(.45)}
 .ws-dot:hover{transform:scale(1.08)}
 
-/* ── Emoji picker (workspace modal) ──────────────────────────â”€ */
+/* ── Icon picker (workspace modal) ──────────────────────────â”€ */
 .ws-emoji-row{display:flex;align-items:flex-start;gap:10px;width:100%}
 .ws-emoji-preview{
   width:40px;height:40px;border-radius:10px;flex-shrink:0;
   display:flex;align-items:center;justify-content:center;
-  font-size:21px;line-height:1;
+  color:var(--text);line-height:1;
   background:var(--modal-bg-2);border:1px solid var(--modal-border);
 }
 .ws-emoji-grid{
@@ -1281,12 +1295,12 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 }
 .ws-emoji-opt{
   aspect-ratio:1;border:1px solid transparent;border-radius:6px;
-  background:transparent;font-size:15px;cursor:pointer;
+  background:transparent;color:var(--text-muted);cursor:pointer;
   display:flex;align-items:center;justify-content:center;
-  transition:background 0.1s ease;padding:0;line-height:1;
+  transition:background 0.1s ease,color 0.1s ease,border-color 0.1s ease;padding:0;line-height:1;
 }
-.ws-emoji-opt:hover{background:var(--bg-hover)}
-.ws-emoji-opt.selected{background:var(--accent-dim);border-color:var(--accent)}
+.ws-emoji-opt:hover{background:var(--bg-hover);color:var(--text)}
+.ws-emoji-opt.selected{background:var(--accent-dim);border-color:var(--accent);color:var(--accent)}
 .ws-color-row{display:flex;align-items:center;gap:10px;width:100%}
 .ws-color-preview{
   width:40px;height:34px;border-radius:10px;flex-shrink:0;
@@ -1458,16 +1472,30 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .workspace-btn-primary:hover{background:#fff;color:#111;box-shadow:0 2px 8px rgba(0,0,0,0.22)}
 .workspace-field input[type="checkbox"]{
   appearance:none;-webkit-appearance:none;
-  width:16px;height:16px;min-width:16px;border:1px solid var(--modal-border);
-  border-radius:4px;background:var(--modal-bg-2);cursor:pointer;
-  position:relative;transition:all var(--transition);margin:0;
+  width:16px;height:16px;min-width:16px;padding:0;
+  border:1px solid var(--border);
+  border-radius:5px;background:var(--modal-bg-2);cursor:pointer;
+  position:relative;transition:all var(--transition);margin:0;flex-shrink:0;
 }
+.workspace-field input[type="checkbox"]:hover{border-color:var(--text-muted)}
 .workspace-field input[type="checkbox"]:checked{background:var(--accent);border-color:var(--accent)}
 .workspace-field input[type="checkbox"]:checked::after{
   content:'';display:block;position:absolute;
-  left:5px;top:2px;width:4px;height:8px;
-  border:2px solid #fff;border-top:none;border-left:none;
+  left:4.5px;top:1.5px;width:5px;height:8px;
+  border:1.8px solid #fff;border-top:none;border-left:none;
   transform:rotate(45deg);
+}
+.workspace-check-row{
+  display:flex;flex-direction:row;align-items:center;gap:9px;
+  padding:2px 0;
+}
+.workspace-check-row label{
+  font-size:13px;font-weight:500;color:var(--text);
+  text-transform:none;letter-spacing:0;line-height:1.3;
+  cursor:pointer;margin:0;
+}
+.workspace-check-row .ws-check-hint{
+  color:var(--text-muted);font-weight:400;font-size:12px;margin-left:3px;
 }
 
 #workspace-delete-modal{
@@ -1535,10 +1563,13 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .tab-favicon{width:14px;height:14px;border-radius:3px;flex-shrink:0;object-fit:contain}
 .tab-favicon.loading{opacity:0.4}
 .tab-spinner{
-  width:14px;height:14px;flex-shrink:0;border-radius:50%;
-  border:1.75px solid color-mix(in srgb,var(--text-muted) 28%,transparent);
-  border-top-color:var(--accent);
-  animation:tab-spin 0.75s linear infinite;
+  width:14px;height:14px;flex-shrink:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--text);
+}
+.tab-spinner svg{
+  width:14px;height:14px;
+  animation:tab-spin 1.05s cubic-bezier(.5,.15,.5,.85) infinite;
 }
 @keyframes tab-spin{to{transform:rotate(360deg)}}
 .tab-info{flex:1;min-width:0}
@@ -3584,12 +3615,12 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .bm-bar-item{
   display:flex;align-items:center;gap:5px;
   padding:3px 8px;border-radius:var(--radius-sm);
-  font-size:12px;color:var(--text-muted);cursor:pointer;
+  font-size:12px;color:var(--text);cursor:pointer;
   white-space:nowrap;overflow:hidden;max-width:160px;
   transition:transform .2s cubic-bezier(.2,.85,.25,1),opacity .14s ease,background var(--transition),color var(--transition),box-shadow var(--transition);
   flex-shrink:0;
 }
-.bm-bar-item:hover{background:var(--bg-hover);color:var(--text)}
+.bm-bar-item:hover{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--text)}
 .bm-bar-item.icon-only{padding:4px 6px;max-width:none}
 .bm-bar-icon,.bm-bar-fallback{width:14px;height:14px;border-radius:3px;flex-shrink:0}
 .bm-bar-icon{object-fit:contain}
@@ -3598,8 +3629,8 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .bm-bar-text{overflow:hidden;text-overflow:ellipsis}
 .bm-bar-empty{font-size:12px;color:var(--text-muted);padding:0 8px}
 /* Bookmarks bar overflow button + panel */
-.bm-bar-overflow-btn{display:none;align-items:center;gap:4px;padding:0 10px;height:100%;border:none;border-left:1px solid var(--border-subtle);background:transparent;color:var(--text-muted);font-size:12px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background var(--transition),color var(--transition)}
-.bm-bar-overflow-btn:hover{background:var(--bg-hover);color:var(--text)}
+.bm-bar-overflow-btn{display:none;align-items:center;gap:4px;padding:0 10px;height:100%;border:none;border-left:1px solid var(--border-subtle);background:transparent;color:var(--text);font-size:12px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background var(--transition),color var(--transition)}
+.bm-bar-overflow-btn:hover{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--text)}
 .bm-bar-overflow-btn.active{background:var(--bg-active);color:var(--text)}
 #bm-bar-overflow-panel{position:fixed;z-index:9010;min-width:200px;max-width:280px;max-height:320px;overflow-y:auto;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,0.35);padding:4px;display:none;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
 #bm-bar-overflow-panel.open{display:block}
@@ -3993,6 +4024,7 @@ html.reduce-motion *::after{
 html.reduce-motion .ai-tool-icon{animation:spin 1.2s linear infinite!important}
 html.reduce-motion .dl-spin{animation:spin 0.7s linear infinite!important}
 html.reduce-motion .update-spin{animation:spin 1s linear infinite!important}
+html.reduce-motion .tab-spinner svg{animation:tab-spin 1.6s linear infinite!important}
 html.reduce-motion .dl-pi-bar.indeterminate .dl-pi-bar-fill{animation:dl-indeterminate 1.1s ease-in-out infinite!important}
 html.reduce-motion .ai-dot{animation:bounce 1.4s ease-in-out infinite!important}
 html.reduce-motion .tsp-ai-dots span{animation:tspdot 1.2s infinite!important}
@@ -4397,7 +4429,7 @@ svg{display:block;flex-shrink:0}
     <span class="more-item-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><polyline points="9 3 9 9 3 9"/></svg></span>
     <span class="more-item-label">New Window</span>
   </button>
-  <button class="more-item" onclick="closeMoreMenu();send('NewWorkspace',{name:'Incognito',is_incognito:true,icon:'🔐',accent_color:'#6b7280'})" role="menuitem">
+  <button class="more-item" onclick="closeMoreMenu();send('NewWorkspace',{name:'Incognito',is_incognito:true,icon:'lock',accent_color:'#6b7280'})" role="menuitem">
     <span class="more-item-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5h18"/><path d="M6 12.5l1.2-4.6A2 2 0 0 1 9.1 6.5h5.8a2 2 0 0 1 1.9 1.4l1.2 4.6"/><circle cx="8" cy="16" r="2.4"/><circle cx="16" cy="16" r="2.4"/><path d="M10.4 16h3.2"/></svg></span>
     <span class="more-item-label">New Incognito Tab</span>
   </button>
@@ -4625,10 +4657,8 @@ svg{display:block;flex-shrink:0}
       <div class="workspace-field" id="ws-icon-field">
         <label>Icon</label>
         <div class="ws-emoji-row">
-          <div class="ws-emoji-preview" id="ws-emoji-preview">📁</div>
-          <div class="ws-emoji-grid">
-            <button type="button" class="ws-emoji-opt" data-emoji="🌐" onclick="selectWsEmoji(this,'🌐')">🌐</button><button type="button" class="ws-emoji-opt" data-emoji="💼" onclick="selectWsEmoji(this,'💼')">💼</button><button type="button" class="ws-emoji-opt" data-emoji="🏠" onclick="selectWsEmoji(this,'🏠')">🏠</button><button type="button" class="ws-emoji-opt" data-emoji="🔬" onclick="selectWsEmoji(this,'🔬')">🔬</button><button type="button" class="ws-emoji-opt" data-emoji="💬" onclick="selectWsEmoji(this,'💬')">💬</button><button type="button" class="ws-emoji-opt" data-emoji="🛍️" onclick="selectWsEmoji(this,'🛍️')">🛍️</button><button type="button" class="ws-emoji-opt" data-emoji="📰" onclick="selectWsEmoji(this,'📰')">📰</button><button type="button" class="ws-emoji-opt" data-emoji="💻" onclick="selectWsEmoji(this,'💻')">💻</button><button type="button" class="ws-emoji-opt" data-emoji="🎵" onclick="selectWsEmoji(this,'🎵')">🎵</button><button type="button" class="ws-emoji-opt" data-emoji="🎬" onclick="selectWsEmoji(this,'🎬')">🎬</button><button type="button" class="ws-emoji-opt selected" data-emoji="📁" onclick="selectWsEmoji(this,'📁')">📁</button><button type="button" class="ws-emoji-opt" data-emoji="🎨" onclick="selectWsEmoji(this,'🎨')">🎨</button><button type="button" class="ws-emoji-opt" data-emoji="🚀" onclick="selectWsEmoji(this,'🚀')">🚀</button><button type="button" class="ws-emoji-opt" data-emoji="❤️" onclick="selectWsEmoji(this,'❤️')">❤️</button><button type="button" class="ws-emoji-opt" data-emoji="⭐" onclick="selectWsEmoji(this,'⭐')">⭐</button><button type="button" class="ws-emoji-opt" data-emoji="🔥" onclick="selectWsEmoji(this,'🔥')">🔥</button><button type="button" class="ws-emoji-opt" data-emoji="💡" onclick="selectWsEmoji(this,'💡')">💡</button><button type="button" class="ws-emoji-opt" data-emoji="🏆" onclick="selectWsEmoji(this,'🏆')">🏆</button><button type="button" class="ws-emoji-opt" data-emoji="🎯" onclick="selectWsEmoji(this,'🎯')">🎯</button><button type="button" class="ws-emoji-opt" data-emoji="📚" onclick="selectWsEmoji(this,'📚')">📚</button><button type="button" class="ws-emoji-opt" data-emoji="🌟" onclick="selectWsEmoji(this,'🌟')">🌟</button><button type="button" class="ws-emoji-opt" data-emoji="🍕" onclick="selectWsEmoji(this,'🍕')">🍕</button><button type="button" class="ws-emoji-opt" data-emoji="🎮" onclick="selectWsEmoji(this,'🎮')">🎮</button><button type="button" class="ws-emoji-opt" data-emoji="🌈" onclick="selectWsEmoji(this,'🌈')">🌈</button><button type="button" class="ws-emoji-opt" data-emoji="🦋" onclick="selectWsEmoji(this,'🦋')">🦋</button><button type="button" class="ws-emoji-opt" data-emoji="🌸" onclick="selectWsEmoji(this,'🌸')">🌸</button><button type="button" class="ws-emoji-opt" data-emoji="🎸" onclick="selectWsEmoji(this,'🎸')">🎸</button><button type="button" class="ws-emoji-opt" data-emoji="🌙" onclick="selectWsEmoji(this,'🌙')">🌙</button><button type="button" class="ws-emoji-opt" data-emoji="☀️" onclick="selectWsEmoji(this,'☀️')">☀️</button><button type="button" class="ws-emoji-opt" data-emoji="🌊" onclick="selectWsEmoji(this,'🌊')">🌊</button><button type="button" class="ws-emoji-opt" data-emoji="🧩" onclick="selectWsEmoji(this,'🧩')">🧩</button><button type="button" class="ws-emoji-opt" data-emoji="🔐" onclick="selectWsEmoji(this,'🔐')">🔐</button><button type="button" class="ws-emoji-opt" data-emoji="📊" onclick="selectWsEmoji(this,'📊')">📊</button><button type="button" class="ws-emoji-opt" data-emoji="🎭" onclick="selectWsEmoji(this,'🎭')">🎭</button><button type="button" class="ws-emoji-opt" data-emoji="🏖️" onclick="selectWsEmoji(this,'🏖️')">🏖️</button><button type="button" class="ws-emoji-opt" data-emoji="🚗" onclick="selectWsEmoji(this,'🚗')">🚗</button><button type="button" class="ws-emoji-opt" data-emoji="✈️" onclick="selectWsEmoji(this,'✈️')">✈️</button><button type="button" class="ws-emoji-opt" data-emoji="🎓" onclick="selectWsEmoji(this,'🎓')">🎓</button><button type="button" class="ws-emoji-opt" data-emoji="💎" onclick="selectWsEmoji(this,'💎')">💎</button><button type="button" class="ws-emoji-opt" data-emoji="🎪" onclick="selectWsEmoji(this,'🎪')">🎪</button>
-          </div>
+          <div class="ws-emoji-preview" id="ws-emoji-preview"></div>
+          <div class="ws-emoji-grid" id="ws-emoji-grid"></div>
         </div>
       </div>
       <div class="workspace-field">
@@ -4667,9 +4697,9 @@ svg{display:block;flex-shrink:0}
         <input id="workspace-name-input" type="text" maxlength="48" autocomplete="off" placeholder="Design, research, client work">
       </div>
       <div class="workspace-error" id="workspace-name-error"></div>
-      <div class="workspace-field" id="workspace-incognito-row" style="flex-direction:row;align-items:center;gap:8px">
-        <input type="checkbox" id="workspace-incognito-check" style="width:14px;height:14px;cursor:pointer;flex-shrink:0">
-        <label for="workspace-incognito-check" style="cursor:pointer;margin:0;font-size:12px">Incognito (no history)</label>
+      <div class="workspace-field workspace-check-row" id="workspace-incognito-row">
+        <input type="checkbox" id="workspace-incognito-check">
+        <label for="workspace-incognito-check">Incognito <span class="ws-check-hint">(no history)</span></label>
       </div>
       <div class="workspace-actions">
         <button class="workspace-btn" type="button" onclick="closeWorkspaceModal()">Cancel</button>
@@ -5008,6 +5038,7 @@ svg{display:block;flex-shrink:0}
           <label>Browser font</label>
           <select class="settings-select" id="set-font-family" onchange="setFontFamily(this.value)">
             <option value="system">System</option>
+            <option value="google_sans">Google Sans</option>
             <option value="segoe">Segoe UI</option>
             <option value="aptos">Aptos</option>
             <option value="rounded">Rounded</option>
@@ -6137,7 +6168,70 @@ let findIndex = 0;
 let findTimer = 0;
 let findLastTabId = null;
 let findLastUrl = '';
-let selectedWsEmoji = '📁';
+const WS_ICONS = [
+  { id: 'globe', label: 'Web', color: '#3b82f6', path: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>' },
+  { id: 'briefcase', label: 'Work', color: '#6366f1', path: '<rect width="20" height="14" x="2" y="7" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>' },
+  { id: 'home', label: 'Personal', color: '#f97316', path: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>' },
+  { id: 'flask', label: 'Research', color: '#06b6d4', path: '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/>' },
+  { id: 'message', label: 'Social', color: '#22c55e', path: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>' },
+  { id: 'bag', label: 'Shopping', color: '#ec4899', path: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>' },
+  { id: 'newspaper', label: 'News', color: '#64748b', path: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/>' },
+  { id: 'laptop', label: 'Laptop', color: '#3b82f6', path: '<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>' },
+  { id: 'folder', label: 'Folder', color: '#8b5cf6', path: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>' },
+  { id: 'code', label: 'Code', color: '#3b82f6', path: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>' },
+  { id: 'terminal', label: 'Terminal', color: '#10b981', path: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>' },
+  { id: 'layers', label: 'Layers', color: '#6366f1', path: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>' },
+  { id: 'sparkles', label: 'AI / Spark', color: '#a855f7', path: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.937A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.582a.5.5 0 0 1 0 .962L15.5 14.063A2 2 0 0 0 14.063 15.5l-1.582 6.135a.5.5 0 0 1-.963 0z"/>' },
+  { id: 'palette', label: 'Design', color: '#ec4899', path: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>' },
+  { id: 'compass', label: 'Explore', color: '#0ea5e9', path: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>' },
+  { id: 'rocket', label: 'Launch', color: '#f97316', path: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>' },
+  { id: 'book', label: 'Reading', color: '#3b82f6', path: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>' },
+  { id: 'graduation', label: 'Study', color: '#6366f1', path: '<path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>' },
+  { id: 'music', label: 'Music', color: '#8b5cf6', path: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>' },
+  { id: 'film', label: 'Media', color: '#ef4444', path: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>' },
+  { id: 'gamepad', label: 'Gaming', color: '#8b5cf6', path: '<line x1="6" x2="10" y1="12" y2="12"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="15" x2="15.01" y1="13" y2="13"/><line x1="18" x2="18.01" y1="11" y2="11"/><rect width="20" height="12" x="2" y="6" rx="2"/>' },
+  { id: 'heart', label: 'Favorites', color: '#ef4444', path: '<path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>' },
+  { id: 'star', label: 'Starred', color: '#eab308', path: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>' },
+  { id: 'flame', label: 'Focus', color: '#f97316', path: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>' },
+  { id: 'bulb', label: 'Ideas', color: '#eab308', path: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>' },
+  { id: 'target', label: 'Goals', color: '#ef4444', path: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>' },
+  { id: 'chart', label: 'Finance', color: '#3b82f6', path: '<path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>' },
+  { id: 'shield', label: 'Privacy', color: '#14b8a6', path: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>' },
+  { id: 'lock', label: 'Private', color: '#6b7280', path: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>' },
+  { id: 'moon', label: 'Night', color: '#6366f1', path: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>' },
+  { id: 'sun', label: 'Day', color: '#eab308', path: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>' },
+  { id: 'gem', label: 'Premium', color: '#06b6d4', path: '<path d="M6 3h12l4 6-10 13L2 9Z"/><path d="M11 3 8 9l4 13 4-13-3-6"/><path d="M2 9h20"/>' }
+];
+const WS_ICON_MAP = new Map(WS_ICONS.map(ic => [ic.id, ic]));
+const LEGACY_WS_EMOJI_MAP = {
+  '🌐':'globe','💼':'briefcase','🏠':'home','🔬':'flask','💬':'message','🛍️':'bag','📰':'newspaper','💻':'laptop',
+  '🎵':'music','🎬':'film','📁':'folder','🎨':'palette','🚀':'rocket','❤️':'heart','⭐':'star','🔥':'flame',
+  '💡':'bulb','🏆':'star','🎯':'target','📚':'book','🌟':'sparkles','🍕':'flame','🎮':'gamepad','🌈':'palette',
+  '🦋':'sparkles','🌸':'heart','🎸':'music','🌙':'moon','☀️':'sun','🌊':'compass','🧩':'layers','🔐':'lock',
+  '📊':'chart','🎭':'film','🏖️':'sun','🚗':'compass','✈️':'rocket','🎓':'graduation','💎':'gem','🎪':'sparkles'
+};
+function normalizeWsIconId(icon) {
+  const raw = String(icon || '').trim();
+  if (!raw) return '';
+  if (WS_ICON_MAP.has(raw)) return raw;
+  return LEGACY_WS_EMOJI_MAP[raw] || '';
+}
+function wsIconSvg(icon, size = 15) {
+  const id = normalizeWsIconId(icon);
+  const def = WS_ICON_MAP.get(id);
+  if (!def) return '';
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${def.path}</svg>`;
+}
+function renderWsIconGrid() {
+  const grid = document.getElementById('ws-emoji-grid');
+  if (!grid || grid.dataset.ready === '1') return;
+  grid.dataset.ready = '1';
+  grid.innerHTML = WS_ICONS.map(ic =>
+    `<button type="button" class="ws-emoji-opt" data-emoji="${escAttr(ic.id)}" title="${escAttr(ic.label)}" onclick="selectWsEmoji(this,'${escAttr(ic.id)}')">${wsIconSvg(ic.id, 16)}</button>`
+  ).join('');
+}
+
+let selectedWsEmoji = 'folder';
 let selectedWsColor = '#8b5cf6';
 let wsColorManual = false;
 let activeSuggestions = [];
@@ -6206,8 +6300,43 @@ function setChromeOverlay(owner, rect) {
     x: visible ? rect.x : 0,
     y: visible ? rect.y : 0,
     width: visible ? rect.width : 0,
-    height: visible ? rect.height : 0
+    height: visible ? rect.height : 0,
+    radius: visible ? (rect.radius || 0) : 0,
+    flat_top: !!(visible && rect.flat_top)
   });
+}
+
+function setChromeOverlayForEl(owner, el, opts = {}) {
+  if (!el) {
+    clearChromeOverlay(owner);
+    return;
+  }
+  const cs = getComputedStyle(el);
+  if (cs.display === 'none') {
+    clearChromeOverlay(owner);
+    return;
+  }
+  let x, y, width, height;
+  if (cs.position === 'fixed' && el.offsetParent === null && el.offsetWidth > 0 && el.offsetHeight > 0) {
+    width = el.offsetWidth;
+    height = el.offsetHeight;
+    x = el.id === 'zoom-toast' ? (el.offsetLeft - width / 2) : el.offsetLeft;
+    y = el.offsetTop;
+  } else {
+    const r = el.getBoundingClientRect();
+    x = r.left;
+    y = r.top;
+    width = r.width;
+    height = r.height;
+  }
+  if (!(width > 0 && height > 0)) {
+    clearChromeOverlay(owner);
+    return;
+  }
+  const radius = opts.radius !== undefined
+    ? opts.radius
+    : (parseFloat(cs.borderBottomLeftRadius) || parseFloat(cs.borderTopLeftRadius) || 0);
+  setChromeOverlay(owner, { x, y, width, height, radius, flat_top: !!opts.flatTop });
 }
 
 function clearChromeOverlay(owner) {
@@ -6714,6 +6843,7 @@ function render() {
   if (_activeFolderId) requestAnimationFrame(() => {
     _activeFolderAnchor = folderAnchor(_activeFolderId, _activeFolderAnchor);
     placeFolderModal(_activeFolderAnchor);
+    syncFolderModalClip();
   });
   if (document.getElementById('settings-overlay').classList.contains('open')) {
     populateSettingsPanel();
@@ -6804,7 +6934,7 @@ function openTranslateModal() {
     modal.style.top = (r.bottom + 6) + 'px';
     modal.style.right = 'auto';
   }
-  setChromeOverlay('translate', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  setChromeOverlayForEl('translate', modal);
   const search = document.getElementById('tr-search');
   if (search) { search.value = ''; setTimeout(() => search.focus(), 0); }
 }
@@ -6863,7 +6993,7 @@ function openAdBlockModal() {
     modal.style.top = (r.bottom + 6) + 'px';
     modal.style.right = 'auto';
   }
-  setChromeOverlay('adblock', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  setChromeOverlayForEl('adblock', modal);
 }
 
 function closeAdBlockModal() {
@@ -6971,8 +7101,8 @@ function renderWorkspaces() {
     dotsEl.innerHTML = wsList.map(ws => {
       const active = ws.id === activeId ? 'active' : '';
       const muted = multi && ws.id !== activeId ? 'muted' : '';
-      const icon = escHtml(ws.icon || ws.name.substring(0,2).toUpperCase());
-      return `<div class="ws-dot ${active} ${muted}" onclick="switchWorkspace('${ws.id}')" onmouseenter="showWsPop('${ws.id}',this)" onmouseleave="hideWsPop()" title="${escAttr(ws.name)}"><span class="ws-dot-mark"></span><span class="ws-dot-icon">${icon}</span></div>`;
+      const iconHtml = wsIconSvg(ws.icon, 14) || escHtml(ws.icon || ws.name.substring(0,2).toUpperCase());
+      return `<div class="ws-dot ${active} ${muted}" onclick="switchWorkspace('${ws.id}')" onmouseenter="showWsPop('${ws.id}',this)" onmouseleave="hideWsPop()" title="${escAttr(ws.name)}"><span class="ws-dot-mark"></span><span class="ws-dot-icon">${iconHtml}</span></div>`;
     }).join('');
     requestAnimationFrame(syncWsDots);
   }
@@ -7010,8 +7140,10 @@ function renderHorizontalWorkspace(ws) {
   const accent = cleanHex(ws.accent_color) || (ws.icon ? emojiColor(ws.icon) : '') || '#8b5cf6';
   btn.style.setProperty('--ws-color', accent);
   avatar.style.background = '';
-  avatar.classList.toggle('has-icon', !!ws.icon);
-  avatar.textContent = ws.icon || (ws.name || '').substring(0, 2);
+  const iconHtml = ws.icon ? wsIconSvg(ws.icon, 13) : '';
+  avatar.classList.toggle('has-icon', !!iconHtml || !!ws.icon);
+  if (iconHtml) avatar.innerHTML = iconHtml;
+  else avatar.textContent = ws.icon || (ws.name || '').substring(0, 2);
   name.textContent = ws.name || 'Workspace';
   btn.title = 'Workspace: ' + (ws.name || 'Workspace');
 }
@@ -7023,12 +7155,16 @@ function renderWsCompactBtn() {
   const ws = (state.workspaces || []).find(w => w.id === state.active_workspace_id);
   if (!ws) { avatar.textContent = ''; return; }
   const icon = ws.icon || '';
-  if (icon) {
-    avatar.textContent = icon;
+  const iconHtml = icon ? wsIconSvg(icon, 14) : '';
+  if (iconHtml || icon) {
+    if (iconHtml) avatar.innerHTML = iconHtml;
+    else avatar.textContent = icon;
     avatar.style.background = 'var(--bg-hover)';
+    avatar.style.color = 'var(--text)';
   } else {
     avatar.textContent = (ws.name || '').substring(0, 2);
     avatar.style.background = cleanHex(ws.accent_color) || '#8b5cf6';
+    avatar.style.color = '#fff';
   }
   if (btn) btn.title = ws.name ? ('Workspace: ' + ws.name) : 'Workspaces';
 }
@@ -7042,8 +7178,8 @@ function openWsSwitcher() {
   if (btn) btn.classList.toggle('menu-open', anchored);
   renderWsSwitcher();
   modal.classList.add('open');
+  positionWsSwitcher();
   requestAnimationFrame(positionWsSwitcher);
-  setChromeOverlay('workspace-switcher', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
 }
 
 function closeWsSwitcher() {
@@ -7060,7 +7196,11 @@ function handleWsSwitcherClick(e) {
 
 function positionWsSwitcher() {
   const modal = document.getElementById('ws-switcher-modal');
-  if (!modal || !modal.classList.contains('open') || !modal.classList.contains('anchored')) return;
+  if (!modal || !modal.classList.contains('open')) return;
+  if (!modal.classList.contains('anchored')) {
+    setChromeOverlay('workspace-switcher', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+    return;
+  }
   const btn = document.getElementById('horizontal-workspace-btn');
   const dialog = modal.querySelector('.ws-switcher-dialog');
   if (!btn || !dialog) return;
@@ -7072,6 +7212,7 @@ function positionWsSwitcher() {
   if (top + height > window.innerHeight - 8) top = Math.max(8, anchor.top - height - 6);
   dialog.style.left = left + 'px';
   dialog.style.top = top + 'px';
+  setChromeOverlayForEl('workspace-switcher', dialog);
 }
 
 function renderWsSwitcher() {
@@ -7083,13 +7224,15 @@ function renderWsSwitcher() {
   list.innerHTML = wsList.map(ws => {
     const active = ws.id === activeId ? 'active' : '';
     const icon = ws.icon || '';
-    const avatarInner = icon ? escHtml(icon) : escHtml((ws.name || '').substring(0, 2));
+    const iconHtml = icon ? wsIconSvg(icon, 15) : '';
+    const avatarInner = iconHtml || (icon ? escHtml(icon) : escHtml((ws.name || '').substring(0, 2)));
     const avatarBg = icon ? 'var(--bg-hover)' : (cleanHex(ws.accent_color) || '#8b5cf6');
+    const avatarColor = icon ? 'var(--text)' : '#fff';
     const tabs = (state.tabs || []).filter(t => t.workspace_id === ws.id);
     const tabCount = Number.isFinite(counts[ws.id]) ? counts[ws.id] : tabs.length;
     const sub = (ws.is_incognito ? 'Incognito · ' : '') + tabCount + ' tab' + (tabCount !== 1 ? 's' : '');
     return `<button class="ws-switcher-row ${active}" onclick="switchWorkspaceFromSwitcher('${ws.id}')" oncontextmenu="wsContextMenu(event,'${ws.id}')">
-      <span class="ws-switcher-avatar" style="background:${avatarBg}">${avatarInner}</span>
+      <span class="ws-switcher-avatar" style="background:${avatarBg};color:${avatarColor}">${avatarInner}</span>
       <span class="ws-switcher-meta">
         <span class="ws-switcher-name">${escHtml(ws.name)}</span>
         <span class="ws-switcher-sub">${escHtml(sub)}</span>
@@ -7163,7 +7306,14 @@ function showWsPop(wsId, el) {
   const tabCount = Number.isFinite(counts[wsId]) ? counts[wsId] : tabs.length;
   const color = ws.accent_color || '#7c6af7';
   const avatarEl = document.getElementById('sb-ws-pop-avatar');
-  avatarEl.textContent = ws.icon || ws.name.substring(0, 2).toUpperCase();
+  const iconHtml = ws.icon ? wsIconSvg(ws.icon, 14) : '';
+  if (iconHtml) {
+    avatarEl.innerHTML = iconHtml;
+    avatarEl.style.color = 'var(--text)';
+  } else {
+    avatarEl.textContent = ws.icon || ws.name.substring(0, 2).toUpperCase();
+    avatarEl.style.color = ws.icon ? 'var(--text)' : 'rgba(255,255,255,0.96)';
+  }
   avatarEl.style.background = ws.icon ? 'var(--bg-hover)' : color;
   avatarEl.style.border = ws.icon ? '1px solid var(--border)' : 'none';
   document.getElementById('sb-ws-pop-name').textContent = ws.name;
@@ -7183,8 +7333,7 @@ function showWsPop(wsId, el) {
     pop.style.left = left + 'px';
     pop.style.top = (er.top - pr.height - 8) + 'px';
     pop.classList.add('visible');
-    const rect = pop.getBoundingClientRect();
-    setChromeOverlay('workspace-popover', {x:rect.left - 36, y:rect.top - 36, width:rect.width + 72, height:rect.height + 72});
+    setChromeOverlayForEl('workspace-popover', pop);
   });
 }
 
@@ -7243,7 +7392,7 @@ function tabRowHtml(tab, activeId, entering) {
   const icon = iconCands.shift() || '';
   const fallback = tabFallbackIcon('', !!icon);
   const faviconEl = loading
-    ? '<span class="tab-spinner" aria-hidden="true"></span>'
+    ? '<span class="tab-spinner" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.18" stroke-width="2.4"/><path d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/><path d="M12 21a9 9 0 0 1-9-9" stroke="currentColor" stroke-opacity="0.42" stroke-width="2.5" stroke-linecap="round"/></svg></span>'
     : (icon
       ? `<img class="tab-favicon" src="${escAttr(icon)}" data-fbs="${escAttr(iconCands.join('|'))}" alt="" onerror="tabFaviconError(this)">${fallback}`
       : fallback);
@@ -8223,6 +8372,7 @@ function renderBookmarkIcon() {
 
 const BROWSER_FONT_STACKS = {
   system: "'Inter','Segoe UI Variable Text',-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif",
+  google_sans: "'Google Sans','Google Sans Text','Product Sans','Inter','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif",
   segoe: "'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif",
   aptos: "'Aptos','Segoe UI',system-ui,sans-serif",
   rounded: "'SF Pro Rounded','Aptos Rounded','Segoe UI Variable Text','Segoe UI',system-ui,sans-serif",
@@ -8838,11 +8988,11 @@ function openIncognitoWorkspace() {
   openWorkspaceModal();
   const check = document.getElementById('workspace-incognito-check');
   if (check) check.checked = true;
-  selectedWsEmoji = '🔐';
+  selectedWsEmoji = 'lock';
   selectedWsColor = '#6b7280';
   wsColorManual = false;
   const preview = document.getElementById('ws-emoji-preview');
-  if (preview) preview.textContent = selectedWsEmoji;
+  if (preview) preview.innerHTML = wsIconSvg(selectedWsEmoji, 20);
   document.querySelectorAll('.ws-emoji-opt').forEach(b => {
     b.classList.toggle('selected', b.dataset.emoji === selectedWsEmoji);
   });
@@ -8855,6 +9005,7 @@ function switchToTabIndex(i) {
   if (tab) send('SwitchTab', {id: tab.id});
 }
 function openWorkspaceModal(wsId = null) {
+  renderWsIconGrid();
   const modal = document.getElementById('workspace-modal');
   const input = document.getElementById('workspace-name-input');
   const error = document.getElementById('workspace-name-error');
@@ -8867,12 +9018,12 @@ function openWorkspaceModal(wsId = null) {
   if (title) title.textContent = ws ? 'Rename workspace' : 'New workspace';
   if (submit) submit.textContent = ws ? 'Save' : 'Create';
   input.value = ws ? ws.name : '';
-  const wsIcon = ws ? (ws.icon || '📁') : '📁';
+  const wsIcon = normalizeWsIconId(ws && ws.icon) || 'folder';
   selectedWsEmoji = wsIcon;
   selectedWsColor = cleanHex(ws && ws.accent_color) || emojiColor(wsIcon);
   wsColorManual = !!ws;
   const emojiPreview = document.getElementById('ws-emoji-preview');
-  if (emojiPreview) emojiPreview.textContent = wsIcon;
+  if (emojiPreview) emojiPreview.innerHTML = wsIconSvg(wsIcon, 20);
   document.querySelectorAll('.ws-emoji-opt').forEach(b => {
     b.classList.toggle('selected', b.dataset.emoji === wsIcon);
   });
@@ -8918,12 +9069,13 @@ function submitWorkspaceModal(e) {
   }
 }
 function selectWsEmoji(el, emoji) {
-  selectedWsEmoji = emoji;
+  const id = normalizeWsIconId(emoji) || 'folder';
+  selectedWsEmoji = id;
   const preview = document.getElementById('ws-emoji-preview');
-  if (preview) preview.textContent = emoji;
+  if (preview) preview.innerHTML = wsIconSvg(id, 20);
   document.querySelectorAll('.ws-emoji-opt').forEach(b => b.classList.remove('selected'));
   if (el) el.classList.add('selected');
-  if (!wsColorManual) selectWsColor(emojiColor(emoji), false);
+  if (!wsColorManual) selectWsColor(emojiColor(id), false);
 }
 
 function selectWsColor(color, manual) {
@@ -8961,10 +9113,9 @@ function hexRgb(color) {
 }
 
 function emojiColor(emoji) {
-  const colors = {
-    '🌐':'#3b82f6','💼':'#6366f1','🏠':'#f97316','🔬':'#06b6d4','💬':'#22c55e','🛍️':'#ec4899','📰':'#64748b','💻':'#3b82f6','🎵':'#8b5cf6','🎬':'#ef4444','📁':'#8b5cf6','🎨':'#ec4899','🚀':'#f97316','❤️':'#ef4444','⭐':'#eab308','🔥':'#f97316','💡':'#eab308','🏆':'#eab308','🎯':'#ef4444','📚':'#3b82f6','🌟':'#eab308','🍕':'#f97316','🎮':'#8b5cf6','🌈':'#ec4899','🦋':'#06b6d4','🌸':'#ec4899','🎸':'#ef4444','🌙':'#6366f1','☀️':'#eab308','🌊':'#06b6d4','🧩':'#22c55e','🔐':'#6b7280','📊':'#3b82f6','🎭':'#8b5cf6','🏖️':'#06b6d4','🚗':'#ef4444','✈️':'#3b82f6','🎓':'#6366f1','💎':'#06b6d4','🎪':'#ec4899'
-  };
-  return colors[emoji] || '#8b5cf6';
+  const id = normalizeWsIconId(emoji);
+  const def = WS_ICON_MAP.get(id);
+  return (def && def.color) || '#8b5cf6';
 }
 
 function editWorkspace(ev, id) {
@@ -9857,7 +10008,6 @@ function showNextPerm() {
   document.getElementById('perm-prompt-what').textContent = PERM_LABELS[next.key] || ('wants ' + next.key + ' access');
   const pop = document.getElementById('perm-prompt');
   if (pop) pop.classList.add('open');
-  setChromeOverlay('permission', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
   positionPermPrompt();
 }
 function positionPermPrompt() {
@@ -9873,11 +10023,10 @@ function positionPermPrompt() {
   pop.style.width = w + 'px';
   pop.style.left = left + 'px';
   pop.style.top = (anchor.bottom + 8) + 'px';
+  setChromeOverlayForEl('permission', pop);
   requestAnimationFrame(() => {
     if (!pop.classList.contains('open')) return;
-    const pr = pop.getBoundingClientRect();
-    const pad = 52;
-    setChromeOverlay('permission', {x:pr.left - pad, y:pr.top - pad, width:pr.width + pad*2, height:pr.height + pad*2});
+    setChromeOverlayForEl('permission', pop);
   });
 }
 function decidePermission(decision) {
@@ -9920,10 +10069,35 @@ function revealPasswordRow(id, password) {
   const inp = row.querySelector('.pwd-row-pass');
   if (inp) { inp.type = 'text'; inp.value = password; }
 }
-function focusUrl() {
+let suppressNextUrlSuggestions = false;
+let urlSuggestionsOpenedOnFocus = false;
+function openUrlSuggestions(q = '') {
+  if (!searchSuggestionsEnabled()) return;
+  urlSuggestionsOpenedOnFocus = true;
+  activeSuggestionTarget = 'url';
+  activeSuggestionIndex = -1;
+  queueSearchSuggestions(q);
+  renderSuggestions('url', q);
+  send('RefreshTrends');
+  send('OmniboxSuggest', {q});
+  send('GetHistory', {q});
+}
+function focusUrl(showSuggestions = true) {
   const input = document.getElementById('url-input');
+  if (!input) return;
+  const wasFocused = document.activeElement === input;
+  if (showSuggestions === false) urlSuggestionsOpenedOnFocus = false;
+  suppressNextUrlSuggestions = showSuggestions === false;
   input.focus();
   input.select();
+  suppressNextUrlSuggestions = false;
+  if (showSuggestions !== false && wasFocused && !urlSuggestionsOpenedOnFocus) {
+    const panel = document.getElementById('url-suggestions');
+    if (!panel || !panel.classList.contains('open')) {
+      const q = input.dataset.showingCurrent === '1' ? '' : typedInputValue(input);
+      openUrlSuggestions(q);
+    }
+  }
 }
 function setUrlEditing(v) {
   const field = document.getElementById('url-field');
@@ -9931,19 +10105,18 @@ function setUrlEditing(v) {
 }
 function handleUrlFocus() {
   const input = document.getElementById('url-input');
+  const silent = suppressNextUrlSuggestions;
+  suppressNextUrlSuggestions = false;
   setUrlEditing(true);
   resetInline(input);
   input.select();
   input.dataset.showingCurrent = '1';
   lastTypedOmnibox = '';
-  if (!searchSuggestionsEnabled()) return;
-  activeSuggestionTarget = 'url';
-  activeSuggestionIndex = -1;
-  queueSearchSuggestions('');
-  renderSuggestions('url', '');
-  send('RefreshTrends');
-  send('OmniboxSuggest', {q: ''});
-  send('GetHistory', {q: ''});
+  if (silent) {
+    urlSuggestionsOpenedOnFocus = false;
+    return;
+  }
+  openUrlSuggestions('');
 }
 function handleUrlInput(e) {
   const input = document.getElementById('url-input');
@@ -9963,6 +10136,7 @@ function handleUrlInput(e) {
 function handleUrlBlur() {
   const input = document.getElementById('url-input');
   if (input) delete input.dataset.showingCurrent;
+  urlSuggestionsOpenedOnFocus = false;
   scheduleSuggestionClose();
   restoreDisplayUrl();
   clearUrlSelection(input);
@@ -10465,10 +10639,10 @@ function sitePermissionSub(origin, key) {
   return strict ? 'Default: Block' : 'Default: Ask';
 }
 function siteInfoSvg(kind) {
-  if (kind === 'secure') return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
-  if (kind === 'warn') return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
-  if (kind === 'shield') return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
-  return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>';
+  if (kind === 'secure') return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  if (kind === 'warn') return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+  if (kind === 'shield') return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+  return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>';
 }
 function updateSiteInfoButton(url) {
   const btn = document.getElementById('site-info-btn');
@@ -10498,7 +10672,6 @@ function openSiteInfo() {
   siteInfoOpen = true;
   renderSiteInfoPopover();
   pop.classList.add('open');
-  setChromeOverlay('site-info', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
   syncSiteInfoPopover();
 }
 function closeSiteInfo() {
@@ -10519,15 +10692,9 @@ function syncSiteInfoPopover() {
   pop.style.width = w + 'px';
   pop.style.left = left + 'px';
   pop.style.top = (r.bottom + 8) + 'px';
+  setChromeOverlayForEl('site-info', pop);
   requestAnimationFrame(() => {
-    const pr = pop.getBoundingClientRect();
-    const shadowPad = 52;
-    setChromeOverlay('site-info', {
-      x:pr.left - shadowPad,
-      y:pr.top - shadowPad,
-      width:pr.width + shadowPad * 2,
-      height:pr.height + shadowPad * 2
-    });
+    if (pop.classList.contains('open')) setChromeOverlayForEl('site-info', pop);
   });
 }
 function renderSiteInfoPopover() {
@@ -11521,6 +11688,7 @@ function hideSuggestions() {
   clearTimeout(suggestionHideTimer);
   suggestionHideTimer = null;
   cancelSearchSuggestions();
+  urlSuggestionsOpenedOnFocus = false;
   activeSuggestionTarget = null;
   activeSuggestionIndex = -1;
   activeSuggestions = [];
@@ -11782,16 +11950,11 @@ function syncSuggestionOverlay(panel) {
     clearChromeOverlay('suggestions');
     return;
   }
-  const rect = panel.getBoundingClientRect();
-  // Pad the clip past the panel's soft shadow (var(--shadow) = 0 4px 24px) so the Win32
-  // region doesn't hard-cut it; 28px covers the blur on every side.
-  const pad = 28;
-  setChromeOverlay('suggestions', {
-    x: rect.left - pad,
-    y: rect.top - pad,
-    width: rect.width + pad * 2,
-    height: rect.height + pad * 2
-  });
+  if (panel.id === 'url-suggestions') {
+    setChromeOverlayForEl('suggestions', panel, { flatTop: true });
+    return;
+  }
+  clearChromeOverlay('suggestions');
 }
 
 function refreshSuggestionOverlayBounds() {
@@ -11803,13 +11966,24 @@ function refreshSuggestionOverlayBounds() {
   const wsSwitcher = document.getElementById('ws-switcher-modal');
   if (wsSwitcher && wsSwitcher.classList.contains('open')) {
     positionWsSwitcher();
-    setChromeOverlay('workspace-switcher', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
-    return;
+    if (!wsSwitcher.classList.contains('anchored')) return;
   }
-  if (findOpen) {
-    syncFindOverlay();
-    return;
-  }
+  if (findOpen) syncFindOverlay();
+  if (siteInfoOpen) syncSiteInfoPopover();
+  const adblock = document.getElementById('adblock-modal');
+  if (adblock && adblock.classList.contains('open')) setChromeOverlayForEl('adblock', adblock);
+  const downloads = document.getElementById('download-panel');
+  if (downloads && downloads.classList.contains('open')) _syncDownloadOverlay();
+  const more = document.getElementById('more-menu');
+  if (more && more.classList.contains('open')) setChromeOverlayForEl('more-menu', more);
+  const translate = document.getElementById('translate-modal');
+  if (translate && translate.classList.contains('open')) setChromeOverlayForEl('translate', translate);
+  const zoomModal = document.getElementById('zoom-modal');
+  if (zoomModal && zoomModal.classList.contains('open')) setChromeOverlayForEl('zoom-modal', zoomModal);
+  const folderModal = document.getElementById('folder-modal');
+  if (_activeFolderId && folderModal && folderModal.classList.contains('open')) syncFolderModalClip();
+  const perm = document.getElementById('perm-prompt');
+  if (perm && perm.classList.contains('open')) positionPermPrompt();
   if (!activeSuggestionTarget) return;
   const panel = document.getElementById(activeSuggestionTarget === 'newtab' ? 'newtab-suggestions' : 'url-suggestions');
   if (activeSuggestionTarget === 'url' && panel && panel.classList.contains('open')) positionUrlSuggestions(panel);
@@ -14775,16 +14949,12 @@ function showUpdateToast(version, notes, ready) {
     : (version ? 'v' + version + ' is ready to install' : 'A new version is ready');
   toast.classList.remove('hiding');
   toast.classList.add('visible');
-  setChromeOverlay('update-toast', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  setChromeOverlayForEl('update-toast', toast);
   if (__updateToastTimer) clearTimeout(__updateToastTimer);
   __updateToastTimer = setTimeout(dismissUpdateToast, 15000);
   requestAnimationFrame(() => {
     if (!toast.classList.contains('visible')) return;
-    const finalW = toast.offsetWidth;
-    const finalH = toast.offsetHeight;
-    const finalLeft = window.innerWidth - finalW - 24;
-    const finalTop = window.innerHeight - finalH - 24;
-    setChromeOverlay('update-toast', {x:finalLeft - 4, y:finalTop - 4, width:finalW + 8, height:finalH + 8});
+    setChromeOverlayForEl('update-toast', toast);
   });
 }
 function dismissUpdateToast() {
@@ -15263,10 +15433,8 @@ function showBrowserContextMenu(data) {
     menu.style.left = x + 'px';
     menu.style.top  = y + 'px';
     menu.style.visibility = 'visible';
-    // Expand chrome clip to full window so ANY click outside the menu is captured
-    // by the chrome overlay's mousedown listener and dismisses the menu.
+    setChromeOverlayForEl('page-context-menu', menu);
   });
-  setChromeOverlay('page-context-menu', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
 }
 
 function closeContextMenu() {
@@ -15318,6 +15486,21 @@ function closeChromePopovers(target) {
 
   if (siteInfoOpen && !inside('#site-info-popover') && !inside('#site-info-btn')) closeSiteInfo();
 
+  const ctxMenuEl = document.getElementById('ctx-menu');
+  if (_ctxOverlayActive && ctxMenuEl && !inside('#ctx-menu')) _hideCtxMenu();
+
+  const wsSwitcher = document.getElementById('ws-switcher-modal');
+  if (wsSwitcher && wsSwitcher.classList.contains('open') && wsSwitcher.classList.contains('anchored') && !inside('.ws-switcher-dialog') && !inside('#horizontal-workspace-btn')) {
+    closeWsSwitcher();
+  }
+
+  const urlSugg = document.getElementById('url-suggestions');
+  if (activeSuggestionTarget === 'url' && urlSugg && urlSugg.classList.contains('open') && !inside('#url-suggestions') && !inside('#address-bar')) {
+    hideSuggestions();
+    const urlInp = document.getElementById('url-input');
+    if (urlInp && document.activeElement === urlInp) urlInp.blur();
+  }
+
   if (_providerDdOpen && !inside('#ai-provider-dd')) {
     _providerDdOpen = false;
     document.getElementById('ai-provider-dd').classList.remove('open');
@@ -15352,16 +15535,7 @@ function _syncDownloadOverlay() {
     clearChromeOverlay('downloads');
     return;
   }
-  const r = panel.getBoundingClientRect();
-  // Halo must contain the panel's soft shadow (var(--modal-shadow) = 0 32px 80px) or the
-  // Win32 clip hard-cuts it. Blur 80 spreads ~80px left/right, ~48px up (blur - y-offset)
-  // and ~112px down (blur + y-offset); pad past that on every side with a small margin.
-  setChromeOverlay('downloads', {
-    x: r.left - 88,
-    y: r.top - 56,
-    width: r.width + 176,
-    height: r.height + 176
-  });
+  setChromeOverlayForEl('downloads', panel);
 }
 
 function toggleDownloadPanel(event) {
@@ -15385,7 +15559,7 @@ function openDownloadPanel(peek) {
   panel.style.right = (window.innerWidth - rect.right) + 'px';
   renderDownloadPanel();
   panel.classList.add('open');
-  setChromeOverlay('downloads', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  _syncDownloadOverlay();
   clearTimeout(_dlPeekTimer);
   if (peek) {
     panel.classList.add('dl-peek');
@@ -15398,8 +15572,6 @@ function openDownloadPanel(peek) {
     panel.classList.remove('dl-peek');
     panel.dataset.peek = '0';
   }
-  // Clip to the panel rect only — page underneath stays scrollable/interactive.
-  // rAF lets layout settle so getBoundingClientRect is accurate.
   requestAnimationFrame(_syncDownloadOverlay);
 }
 
@@ -15482,47 +15654,46 @@ function renderDownloadPanel() {
       <span class="dl-panel-empty-label">No downloads yet</span>
       <span class="dl-panel-empty-sub">Files you download will appear here</span>
     </div>`;
-    return;
-  }
-  list.innerHTML = dls.map(d => {
-    const isDone = d.status === 'complete';
-    const isPaused = d.status === 'paused';
-    const isReview = d.status === 'review';
-    const isLive = dlIsActive(d) || isPaused || isReview;
-    const isPdf = isPdfFile(d.local_path || d.filename);
-    const metaText = dlMeta(d);
-    const ftClass = isReview ? 'ft-review' : dlIsActive(d) ? 'ft-active' : '';
-    const iconContent = dlIsActive(d)
-      ? `<span class="dl-spin"></span>`
-      : isReview ? DL_SVG_WARN : `<span class="dl-pi-ext">${escHtml(dlFileExt(d.filename))}</span>`;
-    const revealBtn = isDone && d.local_path
-      ? `<button class="dl-pi-btn icon" data-reveal-file-path="${escAttr(d.local_path)}" title="Show in folder">
+  } else {
+    list.innerHTML = dls.map(d => {
+      const isDone = d.status === 'complete';
+      const isPaused = d.status === 'paused';
+      const isReview = d.status === 'review';
+      const isLive = dlIsActive(d) || isPaused || isReview;
+      const isPdf = isPdfFile(d.local_path || d.filename);
+      const metaText = dlMeta(d);
+      const ftClass = isReview ? 'ft-review' : dlIsActive(d) ? 'ft-active' : '';
+      const iconContent = dlIsActive(d)
+        ? `<span class="dl-spin"></span>`
+        : isReview ? DL_SVG_WARN : `<span class="dl-pi-ext">${escHtml(dlFileExt(d.filename))}</span>`;
+      const revealBtn = isDone && d.local_path
+        ? `<button class="dl-pi-btn icon" data-reveal-file-path="${escAttr(d.local_path)}" title="Show in folder">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
         </button>`
-      : '';
-    const removeBtn = !isLive
-      ? `<button class="dl-pi-btn icon danger" data-del-dl-id="${escAttr(d.id)}" title="Remove">${DL_SVG_X}</button>`
-      : '';
-    const actionsHtml = dlControlBtns(d) + revealBtn + removeBtn;
-    let subHtml = '';
-    if (isDone && d.local_path) {
-      subHtml = `<button class="dl-pi-link" data-open-file-path="${escAttr(d.local_path)}">${isPdf ? 'Read PDF' : 'Open file'}</button>${metaText ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(metaText)}</span>` : ''}`;
-    } else if (isDone) {
-      subHtml = `<span class="dl-pi-state">Done</span>${metaText ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(metaText)}</span>` : ''}`;
-    } else if (d.status === 'review') {
-      subHtml = dlReviewSub(d);
-    } else if (d.status === 'failed') {
-      subHtml = '<span class="dl-pi-state failed">Download failed</span>';
-    } else if (d.status === 'cancelled') {
-      subHtml = '<span class="dl-pi-state failed">Canceled</span>';
-    } else if (isPaused) {
-      const pausedMeta = metaText.replace(/^Paused\s*\u00B7\s*/, '');
-      subHtml = `<span class="dl-pi-state">Paused</span>${pausedMeta ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(pausedMeta)}</span>` : ''}`;
-    } else {
-      subHtml = `<span class="dl-pi-state active">Downloading</span>${metaText ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(metaText)}</span>` : ''}`;
-    }
-    const filePath = isDone && d.local_path ? ` data-dl-file-path="${escAttr(d.local_path)}"` : '';
-    return `<div class="dl-panel-item${isReview ? ' review' : ''}" data-dl-id="${escAttr(d.id)}"${filePath}>
+        : '';
+      const removeBtn = !isLive
+        ? `<button class="dl-pi-btn icon danger" data-del-dl-id="${escAttr(d.id)}" title="Remove">${DL_SVG_X}</button>`
+        : '';
+      const actionsHtml = dlControlBtns(d) + revealBtn + removeBtn;
+      let subHtml = '';
+      if (isDone && d.local_path) {
+        subHtml = `<button class="dl-pi-link" data-open-file-path="${escAttr(d.local_path)}">${isPdf ? 'Read PDF' : 'Open file'}</button>${metaText ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(metaText)}</span>` : ''}`;
+      } else if (isDone) {
+        subHtml = `<span class="dl-pi-state">Done</span>${metaText ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(metaText)}</span>` : ''}`;
+      } else if (d.status === 'review') {
+        subHtml = dlReviewSub(d);
+      } else if (d.status === 'failed') {
+        subHtml = '<span class="dl-pi-state failed">Download failed</span>';
+      } else if (d.status === 'cancelled') {
+        subHtml = '<span class="dl-pi-state failed">Canceled</span>';
+      } else if (isPaused) {
+        const pausedMeta = metaText.replace(/^Paused\s*\u00B7\s*/, '');
+        subHtml = `<span class="dl-pi-state">Paused</span>${pausedMeta ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(pausedMeta)}</span>` : ''}`;
+      } else {
+        subHtml = `<span class="dl-pi-state active">Downloading</span>${metaText ? `<span class="dl-pi-sep"></span><span class="dl-pi-meta">${escHtml(metaText)}</span>` : ''}`;
+      }
+      const filePath = isDone && d.local_path ? ` data-dl-file-path="${escAttr(d.local_path)}"` : '';
+      return `<div class="dl-panel-item${isReview ? ' review' : ''}" data-dl-id="${escAttr(d.id)}"${filePath}>
       <div class="dl-pi-icon-wrap ${ftClass}">${iconContent}</div>
       <div class="dl-pi-body">
         <div class="dl-pi-name">${escHtml(d.filename)}</div>
@@ -15531,7 +15702,10 @@ function renderDownloadPanel() {
       </div>
       <div class="dl-pi-actions">${actionsHtml}</div>
     </div>`;
-  }).join('');
+    }).join('');
+  }
+  const panel = document.getElementById('download-panel');
+  if (panel && panel.classList.contains('open')) _syncDownloadOverlay();
 }
 
 // Event delegation for download panel buttons (Open, Folder, Delete)
@@ -15582,7 +15756,7 @@ function openMoreMenu() {
   refreshMoreAttention();
   menu.classList.add('open');
   btn.classList.add('active');
-  setChromeOverlay('more-menu', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  setChromeOverlayForEl('more-menu', menu);
 }
 
 function closeMoreMenu() {
@@ -15779,7 +15953,7 @@ function openBmOverflowPanel(btn) {
   _bmOverflowOpen = true;
 
   // Expand clip region to cover the panel
-  setChromeOverlay('bookmark-overflow', {x:r.right - panel.offsetWidth - 4, y:r.bottom + 4, width:Math.max(panel.offsetWidth, 200) + 8, height:340});
+  setChromeOverlayForEl('bookmark-overflow', panel);
 }
 
 function closeBmOverflowPanel() {
@@ -15876,7 +16050,7 @@ function openZoomModal() {
   modal.style.left = left + 'px';
   modal.style.top = (r.bottom + 6) + 'px';
   modal.style.right = 'auto';
-  setChromeOverlay('zoom-modal', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  setChromeOverlayForEl('zoom-modal', modal);
 }
 
 function closeZoomModal() {
@@ -15907,9 +16081,7 @@ function showZoomToast(pct) {
   if (!zoomToastShown) {
     el.classList.add('visible');
     zoomToastShown = true;
-    const r = el.getBoundingClientRect();
-    const pad = 30;
-    setChromeOverlay('zoom-toast', {x: r.left - pad, y: r.top - pad, width: r.width + pad * 2, height: r.height + pad * 2});
+    setChromeOverlayForEl('zoom-toast', el);
   }
   if (zoomToastTimer) clearTimeout(zoomToastTimer);
   zoomToastTimer = setTimeout(hideZoomToast, 1400);
@@ -16034,7 +16206,7 @@ function closeBmEdit() {
   _folderEditId = null;
   document.getElementById('bm-edit-backdrop').classList.remove('open');
   document.getElementById('bm-edit-modal').classList.remove('open');
-  if (_activeFolderId) setChromeOverlay('bookmark-folder', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  if (_activeFolderId) syncFolderModalClip();
   clearChromeOverlay('bookmark-edit');
 }
 
@@ -16066,10 +16238,7 @@ function folderAnchor(folderId, anchor) {
 function syncFolderModalClip() {
   const modal = document.getElementById('folder-modal');
   if (!modal || !modal.classList.contains('open')) return;
-  const r = modal.getBoundingClientRect();
-  // Halo must contain the modal's soft shadow (0 14px 36px) or the Win32 clip hard-cuts
-  // it. Shadow spreads ~36px sideways/up and ~50px down (blur + downward offset).
-  setChromeOverlay('bookmark-folder', {x:r.left - 40, y:r.top - 30, width:r.width + 80, height:r.height + 84});
+  setChromeOverlayForEl('bookmark-folder', modal);
 }
 
 function placeFolderModal(anchor) {
@@ -16105,8 +16274,9 @@ function openFolderModal(folderId, anchor, rename, toggle) {
   _fmOrigName = folder.name;
   renderFolderModalBody(folderId);
   modal.classList.add('open');
-  setChromeOverlay('bookmark-folder', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
-  requestAnimationFrame(() => placeFolderModal(_activeFolderAnchor));
+  placeFolderModal(_activeFolderAnchor);
+  syncFolderModalClip();
+  requestAnimationFrame(() => { placeFolderModal(_activeFolderAnchor); syncFolderModalClip(); });
   if (rename) setTimeout(() => openFolderEdit(folderId), 40);
 }
 
@@ -17005,10 +17175,10 @@ function _hideCtxMenu() {
   // clip — otherwise dismissing the menu over a suggestions dropdown cuts off the dropdown.
   const wsSwitcher = document.getElementById('ws-switcher-modal');
   if (wsSwitcher && wsSwitcher.classList.contains('open')) {
-    setChromeOverlay('workspace-switcher', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+    positionWsSwitcher();
     return;
   }
-  if (_activeFolderId) { setChromeOverlay('bookmark-folder', {x:0, y:0, width:window.innerWidth, height:window.innerHeight}); return; }
+  if (_activeFolderId) { syncFolderModalClip(); return; }
   const panel = activeSuggestionTarget
     ? document.getElementById(activeSuggestionTarget === 'newtab' ? 'newtab-suggestions' : 'url-suggestions')
     : null;
@@ -17046,7 +17216,7 @@ function showContextMenu(x, y, items) {
   // Flip up if menu would overflow the window's bottom edge
   if (rect.bottom > window.innerHeight) menu.style.top = Math.max(0, y - rect.height) + 'px';
   _ctxOverlayActive = true;
-  setChromeOverlay('context-menu', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+  setChromeOverlayForEl('context-menu', menu);
 }
 document.addEventListener('click', () => { _hideCtxMenu(); });
 document.addEventListener('contextmenu', e => {
@@ -17255,8 +17425,8 @@ function openFindBar() {
   findLastTabId = state.active_tab_id;
   findLastUrl = state.active_url || '';
   bar.classList.add('open');
-  setChromeOverlay('find', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
   renderFindBar();
+  syncFindOverlay();
   requestAnimationFrame(syncFindOverlay);
   input.focus();
   input.select();
@@ -17360,13 +17530,7 @@ function syncFindOverlay() {
     clearChromeOverlay('find');
     return;
   }
-  const rect = bar.getBoundingClientRect();
-  setChromeOverlay('find', {
-    x:rect.left - 4,
-    y:rect.top - 4,
-    width:rect.width + 8,
-    height:rect.height + 8
-  });
+  setChromeOverlayForEl('find', bar);
 }
 
 // ============================================================

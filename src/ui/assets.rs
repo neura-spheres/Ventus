@@ -4,6 +4,14 @@ use std::io::Cursor;
 static LOGO_PNG: &[u8] = include_bytes!("../../public/ventus.png");
 static LOGO_TEXT_WHITE: &[u8] = include_bytes!("../../public/textlogoWhite.png");
 static LOGO_TEXT_BLACK: &[u8] = include_bytes!("../../public/textlogoBlack.png");
+static GOOGLE_SANS_WOFF2: &[u8] = include_bytes!("../../assets/fonts/GoogleSans-Latin.woff2");
+
+pub fn google_sans_font_data_url() -> String {
+    format!(
+        "data:font/woff2;base64,{}",
+        STANDARD.encode(GOOGLE_SANS_WOFF2)
+    )
+}
 
 pub fn logo_data_url() -> String {
     let img = image::load_from_memory(LOGO_PNG)

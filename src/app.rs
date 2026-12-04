@@ -50,6 +50,8 @@ pub struct ChromeClipRect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    pub radius: f64,
+    pub flat_top: bool,
 }
 
 pub struct AppState {
@@ -796,7 +798,7 @@ pub fn handle_chrome_command(
             }
             state.push_state_to_chrome(chrome);
             let _ = chrome.focus();
-            let _ = chrome.evaluate_script("focusUrl()");
+            let _ = chrome.evaluate_script("focusUrl(false)");
             Some(TabAction::Create { tab_id, url })
         }
         ChromeCommand::CloseTab { id } => {
@@ -817,7 +819,7 @@ pub fn handle_chrome_command(
                     .unwrap_or(false);
             if landed_on_lone_newtab {
                 let _ = chrome.focus();
-                let _ = chrome.evaluate_script("focusUrl()");
+                let _ = chrome.evaluate_script("focusUrl(false)");
             }
             Some(TabAction::Remove(id))
         }
@@ -1927,6 +1929,8 @@ pub fn handle_chrome_command(
             y,
             width,
             height,
+            radius,
+            flat_top,
         } => {
             if visible && width > 0.0 && height > 0.0 {
                 state.suggestion_overlay_rects.insert(
@@ -1936,6 +1940,8 @@ pub fn handle_chrome_command(
                         y,
                         width,
                         height,
+                        radius,
+                        flat_top,
                     },
                 );
             } else {
@@ -2161,10 +2167,11 @@ pub fn handle_chrome_command(
                 (tab.id.clone(), tab.url.clone())
             } else {
                 let ws_id = {
-                    let ws =
-                        state
-                            .tab_manager
-                            .add_workspace("Incognito", true, Some("🔐".to_string()));
+                    let ws = state.tab_manager.add_workspace(
+                        "Incognito",
+                        true,
+                        Some("lock".to_string()),
+                    );
                     ws.accent_color = "#6b7280".to_string();
                     ws.id.clone()
                 };
@@ -5841,7 +5848,9 @@ fn handle_save_settings(
         "font_family" => {
             if let Some(v) = value.as_str() {
                 state.settings.appearance.font_family = match v {
-                    "segoe" | "aptos" | "rounded" | "serif" | "mono" => v.to_string(),
+                    "google_sans" | "segoe" | "aptos" | "rounded" | "serif" | "mono" => {
+                        v.to_string()
+                    }
                     _ => "system".to_string(),
                 };
             }

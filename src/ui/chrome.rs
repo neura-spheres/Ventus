@@ -40,11 +40,13 @@ pub fn chrome_html() -> String {
     let logo = crate::ui::assets::logo_data_url();
     let logo_text_white = crate::ui::assets::logo_text_white_data_url();
     let logo_text_black = crate::ui::assets::logo_text_black_data_url();
+    let google_sans = crate::ui::assets::google_sans_font_data_url();
     let version = crate::version::APP_VERSION;
     let html = include_str!("chrome.html");
     html.replace("__LOGO_URL__", &logo)
         .replace("__LOGO_TEXT_WHITE__", &logo_text_white)
         .replace("__LOGO_TEXT_BLACK__", &logo_text_black)
+        .replace("__GOOGLE_SANS_WOFF2__", &google_sans)
         .replace("__APP_VERSION__", version)
         .replace(
             "__ENGINE_VERSION__",
