@@ -963,57 +963,7 @@ fn privacy_initialization_script(
     } else {
         String::new()
     };
-    let ua_data_script = ua_data_initialization_script();
-    format!("{ua_data_script}{fingerprint_script}{strict_script}")
-}
-
-fn ua_data_initialization_script() -> String {
-    r#"
-(() => {
-  if (window.__neuraUAData) return;
-  window.__neuraUAData = true;
-  try {
-    const ua = navigator.userAgent;
-    const m = ua.match(/Chrome\/(\d+)/);
-    const major = m ? m[1] : '149';
-    const brands = [
-      {brand: 'Not)A;Brand', version: '24'},
-      {brand: 'Chromium', version: major},
-      {brand: 'Google Chrome', version: major},
-      {brand: 'Ventus', version: major}
-    ];
-    const fullVersionList = [
-      {brand: 'Not)A;Brand', version: '24.0.0.0'},
-      {brand: 'Chromium', version: major + '.0.0.0'},
-      {brand: 'Google Chrome', version: major + '.0.0.0'},
-      {brand: 'Ventus', version: major + '.0.0.0'}
-    ];
-    const ghev = function getHighEntropyValues(hints) {
-      const r = {};
-      const h = hints || [];
-      if (h.includes('brands')) r.brands = brands;
-      if (h.includes('mobile')) r.mobile = false;
-      if (h.includes('platform')) r.platform = 'Windows';
-      if (h.includes('platformVersion')) r.platformVersion = '10.0.0';
-      if (h.includes('architecture')) r.architecture = 'x86';
-      if (h.includes('bitness')) r.bitness = '64';
-      if (h.includes('model')) r.model = '';
-      if (h.includes('uaFullVersion')) r.uaFullVersion = major + '.0.0.0';
-      if (h.includes('fullVersionList')) r.fullVersionList = fullVersionList;
-      if (h.includes('wow64')) r.wow64 = false;
-      return Promise.resolve(r);
-    };
-    try {
-      Object.defineProperty(ghev, 'toString', {value: function() { return 'function getHighEntropyValues() { [native code] }'; }, configurable: true});
-    } catch (_) {}
-    const uaData = {brands, mobile: false, platform: 'Windows', getHighEntropyValues: ghev, toJSON() { return {brands, mobile: false, platform: 'Windows'}; }};
-    try {
-      Object.defineProperty(navigator, 'userAgentData', {get: () => uaData, configurable: true});
-    } catch (_) {}
-  } catch (_) {}
-})();
-"#
-    .to_string()
+    format!("{fingerprint_script}{strict_script}")
 }
 
 #[cfg(test)]

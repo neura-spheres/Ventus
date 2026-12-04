@@ -133,7 +133,6 @@ fn build_content_webview_once(
         .with_bounds(rect)
         .with_background_color(content_bg_for_theme(theme))
         .with_incognito(false)
-        .with_user_agent(&browser_user_agent())
         .with_initialization_script(&content_initialization_script(
             global_zoom,
             state.ad_block_engine.init_script(),
@@ -612,7 +611,6 @@ fn build_content_webview_once(
     {
         attach_process_failed_handler(&wv, proxy.clone(), tab_id.to_string());
         attach_navigation_handler(&wv, proxy.clone(), tab_id.to_string());
-        attach_client_hints_rewrite(&wv);
         if !incognito {
             attach_csp_translate_check(&wv, proxy.clone());
         }
@@ -1218,13 +1216,31 @@ fn webview_args(settings: &config::AppSettings) -> String {
     if !enable_features.is_empty() {
         args.push(format!("--enable-features={}", enable_features.join(",")));
     }
+    // A browser switch, not a per-WebView override, so pages, workers and requests all send the
+    // same string (captcha checks flag a page and worker that disagree). WebView2 still sends
+    // Chrome's identity on Google sites. Skipped when the runtime version is unknown, so the
+    // string never claims a Chromium version the engine is not.
+    if let Some((_, reduced, _)) = wry::webview_version()
+        .ok()
+        .as_deref()
+        .and_then(chromium_versions_from_raw)
+    {
+        args.push(format!("--user-agent=\"{}\"", user_agent_for(&reduced)));
+    }
     args.join(" ")
 }
 
+/// The User-Agent pages send, for requests Ventus makes outside a WebView (downloads, sync).
 fn browser_user_agent() -> String {
     let (_, reduced, _) = chromium_versions();
+    user_agent_for(&reduced)
+}
+
+/// WebView2's own User-Agent with a Ventus tag, the way Opera adds `OPR/`.
+fn user_agent_for(reduced: &str) -> String {
+    let version = crate::version::APP_VERSION.split('-').next().unwrap_or_default();
     format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; Ventus) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{reduced} Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{reduced} Safari/537.36 Edg/{reduced} Ventus/{version}"
     )
 }
 

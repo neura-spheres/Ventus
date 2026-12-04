@@ -281,7 +281,7 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn content_identity_overrides_ua_data() {
+    fn content_keeps_native_ua_data() {
         let sites = config::SitePermissionMap::new();
         let defaults = config::SitePermissions::default();
         let script = content_initialization_script(
@@ -294,23 +294,20 @@ mod webview_arg_tests {
             &sites,
             &defaults,
         );
-        assert!(!script.contains("__ventusIdentity"));
-        assert!(script.contains("userAgentData"));
-        assert!(script.contains("{brand: 'Ventus'"));
-        assert!(script.contains("{brand: 'Chromium'"));
-        assert!(script.contains("{brand: 'Google Chrome'"));
-        assert!(!script.contains("Microsoft Edge"));
+        assert!(!script.contains("userAgentData"));
     }
 
     #[test]
-    fn browser_user_agent_keeps_chromium_and_ventus() {
+    fn browser_user_agent_matches_webview2() {
         let ua = browser_user_agent();
-        assert!(ua.contains("Win64; x64; Ventus"));
-        assert!(ua.contains("Chrome/"));
-        assert!(ua.contains("Safari/"));
-        assert!(!ua.contains("Chrome/0.0.0.0"));
-        assert!(!ua.contains("Edg/"));
-        assert!(!ua.contains("Microsoft Edge"));
+        assert!(ua.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"));
+        assert!(ua.contains("Chrome/") && ua.contains("Safari/") && ua.contains(" Edg/"));
+        assert!(!ua.contains("Chrome/0."));
+        assert!(ua.ends_with(&format!(" Ventus/{}", crate::version::APP_VERSION.split('-').next().unwrap())));
+        let args = webview_args(&config::AppSettings::default());
+        if wry::webview_version().is_ok() {
+            assert!(args.contains(&format!("--user-agent=\"{ua}\"")));
+        }
     }
 
     #[test]
