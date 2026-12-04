@@ -2507,8 +2507,6 @@
                             });
                         }
                         TabAction::ApplyUpdate(path) => {
-                            // The update swaps ventus.exe, which every open window locks.
-                            close_secondary_windows(&data_dir);
                             if let Err(e) = updater::apply_update(std::path::Path::new(&path)) {
                                 let m = serde_json::to_string(&e.to_string()).unwrap_or_default();
                                 let _ = chrome.evaluate_script(&format!(
@@ -2517,6 +2515,9 @@
                                 ));
                                 return;
                             }
+                            // The installer waits for this process, then swaps ventus.exe, which
+                            // every open window locks: close them before this one exits.
+                            close_secondary_windows(&data_dir);
                             if !new_window {
                                 save_window_size(&window, &mut state, custom_maximized);
                                 save_session(&state);
@@ -3208,6 +3209,21 @@
                 event: WindowEvent::Focused(true),
                 ..
             } => {
+                // Another window may have changed settings while this one was in the background.
+                let zoom_before = state.settings.appearance.zoom_level;
+                if state.reload_settings() {
+                    let zoom = state.settings.appearance.zoom_level;
+                    if zoom != zoom_before {
+                        // Same as SetDefaultZoom: tabs with their own zoom keep it.
+                        for (id, wv) in &content_views {
+                            if !state.zoom_levels.contains_key(id) {
+                                let _ = wv.zoom(zoom);
+                            }
+                        }
+                    }
+                    state.push_state_to_chrome(&chrome);
+                    apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
+                }
                 if chrome_owns_content(&state) {
                     return;
                 }

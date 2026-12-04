@@ -58,6 +58,9 @@ pub struct AppState {
     pub tab_manager: TabManager,
     pub downloads: DownloadManager,
     pub settings: AppSettings,
+    /// `settings` as this window last loaded or saved it. Saves write only what changed since,
+    /// so one window can't undo another window's changes (each window is its own process).
+    pub settings_saved: serde_json::Value,
     pub conn: Connection,
     pub ai_messages: Vec<crate::ai::ChatMessage>,
     pub pending_ai_attachments: Vec<crate::ai::AiAttachment>,
@@ -157,6 +160,104 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Writes the settings this window changed on top of the stored copy, which another window
+    /// may have changed meanwhile, then adopts the result.
+    pub fn save_settings(&mut self) {
+        let ours = match serde_json::to_value(&self.settings) {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::error!("settings: serialize failed: {}", err);
+                return;
+            }
+        };
+        let saved = (|| -> anyhow::Result<serde_json::Value> {
+            // IMMEDIATE takes the write lock before the read, so two windows saving at once
+            // take turns instead of both merging into the same old copy.
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let stored = settings_store::get::<serde_json::Value>(&tx, "app_settings")?
+                .unwrap_or_else(|| self.settings_saved.clone());
+            let merged = merge_setting_changes(&self.settings_saved, &ours, stored);
+            settings_store::set(&tx, "app_settings", &merged)?;
+            tx.commit()?;
+            Ok(merged)
+        })();
+        match saved {
+            Ok(merged) => self.adopt_settings(merged),
+            Err(err) => tracing::error!("settings: save failed: {}", err),
+        }
+    }
+
+    /// Picks up changes other windows saved, keeping any this window has not saved yet.
+    /// Returns true when the settings changed.
+    pub fn reload_settings(&mut self) -> bool {
+        let Ok(Some(stored)) = settings_store::get::<serde_json::Value>(&self.conn, "app_settings")
+        else {
+            return false;
+        };
+        if stored == self.settings_saved {
+            return false;
+        }
+        let ours = serde_json::to_value(&self.settings).unwrap_or_default();
+        let merged = merge_setting_changes(&self.settings_saved, &ours, stored.clone());
+        let before = ours;
+        let mode_before = std::mem::discriminant(&self.settings.appearance.sidebar_mode);
+        self.adopt_settings(merged);
+        // The sidebar width follows its mode; keep it in step, as a cloud-sync import does.
+        if std::mem::discriminant(&self.settings.appearance.sidebar_mode) != mode_before {
+            self.sidebar_collapsed = matches!(
+                self.settings.appearance.sidebar_mode,
+                crate::config::SidebarMode::Compact
+            );
+            self.sidebar_auto_hide_open = false;
+            self.sidebar_pinned = false;
+            self.sidebar_clip_w_override = None;
+        }
+        // Unsaved changes stay unsaved: they still differ from the stored copy.
+        self.settings_saved = stored;
+        serde_json::to_value(&self.settings).ok() != Some(before)
+    }
+
+    fn adopt_settings(&mut self, merged: serde_json::Value) {
+        match serde_json::from_value::<AppSettings>(merged.clone()) {
+            Ok(settings) => {
+                self.settings = settings;
+                self.settings_saved = merged;
+            }
+            Err(err) => tracing::error!("settings: stored copy unreadable: {}", err),
+        }
+    }
+}
+
+/// `stored` with every value this window changed (`ours` differs from `base`) laid on top.
+/// Objects merge per key; anything else (numbers, strings, lists) is replaced whole.
+fn merge_setting_changes(
+    base: &serde_json::Value,
+    ours: &serde_json::Value,
+    stored: serde_json::Value,
+) -> serde_json::Value {
+    use serde_json::Value;
+    if ours == base {
+        return stored;
+    }
+    match (base, ours, stored) {
+        (Value::Object(base), Value::Object(ours), Value::Object(mut stored)) => {
+            for (key, value) in ours {
+                let merged = merge_setting_changes(
+                    base.get(key).unwrap_or(&Value::Null),
+                    value,
+                    stored.remove(key).unwrap_or(Value::Null),
+                );
+                stored.insert(key.clone(), merged);
+            }
+            Value::Object(stored)
+        }
+        _ => ours.clone(),
+    }
+}
+
+impl AppState {
     pub fn new(
         conn: Connection,
         settings: AppSettings,
@@ -202,6 +303,7 @@ impl AppState {
         Self {
             tab_manager: TabManager::new(),
             downloads: DownloadManager::with_downloads(downloads),
+            settings_saved: serde_json::to_value(&settings).unwrap_or_default(),
             settings,
             conn,
             ai_messages: Vec::new(),
@@ -1019,7 +1121,7 @@ pub fn handle_chrome_command(
             if !ai_model_matches_provider(&provider, &state.settings.ai.default_model) {
                 state.settings.ai.default_model = ai_model_for(&provider).to_string();
             }
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             None
         }
@@ -1033,7 +1135,7 @@ pub fn handle_chrome_command(
                 state.settings.ai.default_provider = provider.to_string();
             }
             state.settings.ai.default_model = model;
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             None
         }
@@ -1475,7 +1577,7 @@ pub fn handle_chrome_command(
             state.ad_block_engine.toggle_exception(&url);
             state.settings.privacy.ad_blocker_exceptions =
                 state.ad_block_engine.exceptions().to_vec();
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             Some(TabAction::RebuildContent { tab_id, url })
         }
@@ -1588,7 +1690,7 @@ pub fn handle_chrome_command(
                 .filter(|width| width.is_finite() && *width >= 0.0)
                 .filter(|_| !state.settings.appearance.reduce_motion);
             let _ = settings_store::set(&state.conn, "sidebar_mode", &next);
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             Some(TabAction::SyncViews)
         }
@@ -2103,7 +2205,7 @@ pub fn handle_chrome_command(
         ChromeCommand::ZoomGlobal { level } => {
             let clamped = (level.clamp(0.5, 1.5) * 10.0).round() / 10.0;
             state.settings.appearance.zoom_level = clamped;
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             Some(TabAction::SetDefaultZoom(clamped))
         }
@@ -3274,7 +3376,7 @@ fn set_site_permission(
         .privacy
         .site_permissions
         .insert(origin.clone(), perms);
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
     state.push_state_to_chrome(chrome);
     let _ = chrome
         .evaluate_script("window.__neura && window.__neura.showSuccess('Site permission saved')");
@@ -3314,7 +3416,7 @@ fn set_default_permission(
         );
         return None;
     }
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
     state.push_state_to_chrome(chrome);
     let _ = chrome.evaluate_script(
         "window.__neura && window.__neura.showSuccess('Default permission saved')",
@@ -3633,7 +3735,7 @@ fn permission_decision(
                     .unwrap_or_default();
                 if perms.set(&permission, if allow { "allow" } else { "block" }) {
                     state.settings.privacy.site_permissions.insert(norm, perms);
-                    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+                    state.save_settings();
                     state.push_state_to_chrome(chrome);
                 }
             }
@@ -5370,7 +5472,7 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) {
     state.sidebar_auto_hide_open = false;
     state.sidebar_pinned = false;
     state.sidebar_clip_w_override = None;
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
 }
 
 fn should_record_replace_as_visit(old_url: &str, new_url: &str) -> bool {
@@ -5707,7 +5809,7 @@ fn handle_save_settings(
             if let Some(v) = value.as_bool() {
                 state.settings.privacy.ad_blocker_enabled = v;
                 state.ad_block_engine.set_enabled(v);
-                let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+                state.save_settings();
             }
         }
         "https_only" => {
@@ -6059,7 +6161,7 @@ fn handle_save_settings(
         }
     }
     state.settings.settings_rev = chrono::Utc::now().timestamp_millis();
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
     state.push_state_to_chrome(chrome);
     if sync_wallpaper_data {
         state.push_newtab_wallpaper_to_chrome(chrome);
@@ -6311,4 +6413,46 @@ fn pick_download_folder(current: &str) -> Option<String> {
     }
     dlg.pick_folder()
         .map(|path| path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod settings_merge_tests {
+    use super::merge_setting_changes;
+    use serde_json::json;
+
+    #[test]
+    fn a_window_keeps_changes_another_window_saved() {
+        // Both windows loaded `base`. The other window then saved theme=light; this window
+        // changed only zoom, and its stale copy still says theme=dark.
+        let base = json!({"appearance": {"theme": "dark", "zoom": 1.0}, "homepage": "a"});
+        let ours = json!({"appearance": {"theme": "dark", "zoom": 1.2}, "homepage": "a"});
+        let stored = json!({"appearance": {"theme": "light", "zoom": 1.0}, "homepage": "b"});
+        let merged = merge_setting_changes(&base, &ours, stored);
+        assert_eq!(
+            merged,
+            json!({"appearance": {"theme": "light", "zoom": 1.2}, "homepage": "b"})
+        );
+    }
+
+    #[test]
+    fn lists_and_new_keys_take_this_windows_value() {
+        let base = json!({"privacy": {"exceptions": ["a.com"]}});
+        let ours = json!({"privacy": {"exceptions": ["a.com", "b.com"], "added": true}});
+        let stored = json!({"privacy": {"exceptions": ["a.com"], "other": 1}});
+        let merged = merge_setting_changes(&base, &ours, stored);
+        assert_eq!(
+            merged,
+            json!({"privacy": {"exceptions": ["a.com", "b.com"], "added": true, "other": 1}})
+        );
+    }
+
+    #[test]
+    fn nothing_changed_keeps_the_stored_copy() {
+        let base = json!({"theme": "dark"});
+        let stored = json!({"theme": "light"});
+        assert_eq!(
+            merge_setting_changes(&base, &base.clone(), stored.clone()),
+            stored
+        );
+    }
 }
