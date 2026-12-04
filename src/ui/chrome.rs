@@ -268,4 +268,35 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn workspace_colors_and_switcher_actions_are_wired() {
+        let html = chrome_html();
+        for expected in [
+            "--ws-color",
+            "function wsAccent(ws)",
+            ".ws-switcher-actions",
+            r#"title="Edit workspace""#,
+            r#"title="Delete workspace""#,
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing workspace UI element: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_toolbar_url_area_uses_flex_flow() {
+        let html = chrome_html();
+        assert!(!html.contains("width:clamp(220px,calc(100vw - 560px),560px);"));
+    }
+
+    #[test]
+    fn inline_autocomplete_supports_domain_label_matching() {
+        let html = chrome_html();
+        assert!(html.contains("function inlineTargetValue(input)"));
+        assert!(html.contains("function matchesDomainSegment(query, url)"));
+        assert!(html.contains("activeSuggestionIndex = 0;"));
+    }
 }
