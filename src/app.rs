@@ -76,6 +76,8 @@ pub struct AppState {
     pub sidebar_clip_w_override: Option<f64>,
     pub suggestion_overlay_rects: HashMap<String, ChromeClipRect>,
     pub content_cover_open: bool,
+    /// When the loading cover last appeared (or a held page was released under it).
+    pub content_cover_since: Option<std::time::Instant>,
     pub minimized: bool,
     pub pending_update_url: Option<String>,
     pub pending_update_version: Option<String>,
@@ -218,6 +220,7 @@ impl AppState {
             sidebar_clip_w_override: None,
             suggestion_overlay_rects: HashMap::new(),
             content_cover_open: false,
+            content_cover_since: None,
             minimized: false,
             pending_update_url: None,
             update_progress: None,
@@ -440,6 +443,7 @@ impl AppState {
             return;
         }
         self.content_cover_open = visible;
+        self.content_cover_since = visible.then(std::time::Instant::now);
         let js = if visible {
             "window.__neura&&window.__neura.showContentLoading&&window.__neura.showContentLoading()"
         } else {

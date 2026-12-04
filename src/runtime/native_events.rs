@@ -275,8 +275,6 @@ fn attach_client_hints_rewrite(wv: &WebView) {
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
     };
-    use webview2_com::WebResourceRequestedEventHandler;
-    use wv2core::PCWSTR;
 
     let controller = wv.controller();
     let webview: ICoreWebView2 = match unsafe { controller.CoreWebView2() } {
@@ -285,23 +283,38 @@ fn attach_client_hints_rewrite(wv: &WebView) {
     };
 
     let (_, reduced, major) = chromium_versions();
+    set_browser_identity(&webview, &reduced, &major);
+    rewrite_client_hints_for(
+        &webview,
+        reduced,
+        &major,
+        &[
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+        ],
+    );
+}
+
+#[cfg(windows)]
+fn rewrite_client_hints_for(
+    webview: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    reduced: String,
+    major: &str,
+    contexts: &[webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT],
+) {
+    use webview2_com::WebResourceRequestedEventHandler;
+    use wv2core::PCWSTR;
+
     let sec_ch_ua =
         format!("\"Not)A;Brand\";v=\"24\", \"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\"");
     let sec_ch_ua_full = format!(
         "\"Not)A;Brand\";v=\"24.0.0.0\", \"Chromium\";v=\"{reduced}\", \"Google Chrome\";v=\"{reduced}\""
     );
-
-    set_browser_identity(&webview, &reduced, &major);
-
-    let filter: Vec<u16> = "*".encode_utf16().chain(std::iter::once(0)).collect();
+    let filter = [b'*' as u16, 0];
     let filter_ptr = PCWSTR(filter.as_ptr());
-    let contexts = [
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-    ];
     let mut registered = false;
-    for context in contexts {
+    for &context in contexts {
         unsafe {
             if webview
                 .AddWebResourceRequestedFilter(filter_ptr, context)
@@ -346,7 +359,7 @@ fn attach_client_hints_rewrite(wv: &WebView) {
 }
 
 /// Gives CSS, scripts and images the same identity as the page. Sites like Liquipedia answer 403
-/// when they differ. Done in the engine because intercepting every request would slow pages down.
+/// when they differ. The engine override keeps ordinary requests on the fast path.
 #[cfg(windows)]
 fn set_browser_identity(
     webview: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
@@ -729,10 +742,21 @@ fn handoff_new_window(
     wv: &WebView,
     args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
 ) -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+
     unsafe {
         wv.controller()
             .CoreWebView2()
-            .and_then(|core| args.SetNewWindow(&core))
+            .and_then(|core| {
+                args.SetNewWindow(&core)?;
+                // SetNewWindow swaps in the opener's new page, which keeps WebView2's own identity:
+                // the CDP override in set_browser_identity no longer reaches it (re-sending it here or
+                // at NavigationStarting has no effect). Rewrite every request so CSS, images and
+                // fonts match the page. Sites like Liquipedia answer 403 when they differ.
+                let (_, reduced, major) = chromium_versions();
+                rewrite_client_hints_for(&core, reduced, &major, &[COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL]);
+                Ok(())
+            })
             .inspect(|_| {
                 let _ = args.SetHandled(true);
             })

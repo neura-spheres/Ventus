@@ -888,6 +888,7 @@ pub fn run() {
                 );
                 #[cfg(windows)]
                 let first_hwnd = webview_hwnd(&first_wv);
+                state.set_content_cover(&chrome, true);
                 content_views.insert(first_tab_id.clone(), first_wv);
                 if let Some(wv) = content_views.get(&first_tab_id) {
                     restore_startup_cookies(

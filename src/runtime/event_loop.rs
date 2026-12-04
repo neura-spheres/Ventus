@@ -31,6 +31,11 @@
                     keep_frameless(&window);
                     window.set_visible(true);
                 }
+                if state.settings.privacy.ad_blocker_enabled && normal_ubol.generation == 0 {
+                    if let Some(dir) = ubol_dir.as_deref() {
+                        start_ubol_sync(&mut normal_ubol, false, ubol_sites(&state), &chrome, None, dir, &proxy_main, &rt);
+                    }
+                }
                 // The startup update check may have finished before the UI existed (its
                 // setUpdateState call no-op'd against a missing window.__neura). Flush any
                 // pending result now so the bottom-right notification still appears.
@@ -954,6 +959,14 @@
 
             Event::UserEvent(AppEvent::CoverWatchdog { id }) => {
                 if id == cover_watch_id && state.content_cover_open {
+                    let blank_for = state.content_cover_since.map(|since| since.elapsed()).unwrap_or_default();
+                    if active_navigation_held_for_ubol(&state, &normal_ubol, &incognito_ubol)
+                        || (blank_for < Duration::from_secs(LOAD_STALL_AFTER)
+                            && active_view_still_blank(&state, &content_views))
+                    {
+                        arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
+                        return;
+                    }
                     state.set_content_cover(&chrome, false);
                     apply_layout(
                         &chrome,
@@ -974,7 +987,9 @@
                     .get_tab(&tab_id)
                     .map(|tab| tab.status == crate::browser::tab::TabStatus::Loading)
                     .unwrap_or(false);
-                if is_active && (state.content_cover_open || loading) {
+                if is_active && (state.content_cover_open || loading)
+                    && !active_navigation_held_for_ubol(&state, &normal_ubol, &incognito_ubol)
+                {
                     if state.content_cover_open {
                         state.set_content_cover(&chrome, false);
                     }
@@ -1188,7 +1203,7 @@
                         // or they load with the old one and the change looks ignored.
                         let wanted = ubol_sites(&state);
                         if ubol_needs_resync(gate, &wanted, state.settings.privacy.ad_blocker_enabled) {
-                            let owner = std::iter::once(gate.owner.clone())
+                            let owner = gate.owner.iter().cloned()
                                 .chain(gate.reloads.keys().cloned())
                                 .find(|id| content_views.contains_key(id));
                             if let Some(owner) = owner {
@@ -1200,6 +1215,10 @@
                         }
                         // Fail open on a bounded timeout, with an explicit warning instead of a blank page.
                         load_ubol_pending_pages(gate, &content_views, &state, &rt, &proxy_main, &mut load_watches, &mut load_watch_next);
+                        // The held page only starts loading now: give it the full blank-page budget.
+                        if state.content_cover_open {
+                            state.content_cover_since = Some(Instant::now());
+                        }
                     }
                     return;
                 }

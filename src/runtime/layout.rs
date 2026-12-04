@@ -394,11 +394,17 @@ struct UbolGate {
     // Startup failed: pages load unfiltered and retries run without holding them.
     failed: bool,
     enabled: Option<bool>,
-    // Sites uBOL was told to leave alone, and the tab whose view is doing the work.
+    // Sites uBOL was told to leave alone. A sync without a tab uses the chrome WebView.
     sites: Vec<String>,
-    owner: String,
+    owner: Option<String>,
     reloads: HashMap<String, String>,
     probe: Option<WebView>,
+}
+
+impl UbolGate {
+    fn holds_navigation(&self, tab_id: &str, url: &str) -> bool {
+        self.running && self.reloads.get(tab_id).is_some_and(|held| app::same_nav(held, url))
+    }
 }
 
 fn ubol_dir(data_dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -567,23 +573,39 @@ fn ensure_ubol_ready(
         return false;
     };
     // A closed view never answers, so let another tab take over.
-    let orphaned = gate.probe.is_none() && !views.contains_key(&gate.owner);
+    let orphaned = gate.probe.is_none()
+        && gate.owner.as_ref().is_some_and(|owner| !views.contains_key(owner));
     if gate.running && !orphaned {
         return true;
     }
     let Some(wv) = views.get(tab_id) else {
         return false;
     };
+    start_ubol_sync(gate, incognito, sites, wv, Some(tab_id), dir, proxy, rt);
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_ubol_sync(
+    gate: &mut UbolGate,
+    incognito: bool,
+    sites: Vec<String>,
+    view: &WebView,
+    owner: Option<&str>,
+    dir: &std::path::Path,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    rt: &tokio::runtime::Runtime,
+) {
     // A site change needs no extension reload.
     let refresh = gate.enabled != Some(true);
     gate.sites = sites;
-    gate.owner = tab_id.to_string();
+    gate.owner = owner.map(str::to_owned);
     gate.generation = gate.generation.wrapping_add(1).max(1);
     let generation = gate.generation;
     gate.running = true;
-    tracing::info!(target: "ventus::ubol", generation, incognito, tab = %tab_id, "ubol: initialization started");
+    tracing::info!(target: "ventus::ubol", generation, incognito, tab = ?owner, "ubol: initialization started");
     let proxy_done = proxy.clone();
-    browser::extensions::sync_ubol(wv, dir, true, refresh, move |extension_id| {
+    browser::extensions::sync_ubol(view, dir, true, refresh, move |extension_id| {
         let _ = proxy_done.send_event(AppEvent::UbolExtensionEnabled {
             generation,
             incognito,
@@ -598,7 +620,27 @@ fn ensure_ubol_ready(
             incognito,
         });
     });
-    true
+}
+
+fn active_navigation_held_for_ubol(state: &AppState, normal: &UbolGate, private: &UbolGate) -> bool {
+    let Some(tab) = state.tab_manager.active_tab() else {
+        return false;
+    };
+    let gate = if state.tab_manager.tab_is_incognito(&tab.id) { private } else { normal };
+    gate.holds_navigation(&tab.id, &tab.url)
+}
+
+/// A new tab shows nothing until its first response arrives (WebView2's Source stays
+/// about:blank until commit), so dropping the cover early only reveals an empty page.
+fn active_view_still_blank(state: &AppState, views: &HashMap<String, WebView>) -> bool {
+    let Some(tab) = state.tab_manager.active_tab() else {
+        return false;
+    };
+    active_tab_loading(state)
+        && views
+            .get(&tab.id)
+            .and_then(|wv| wv.url().ok())
+            .is_some_and(|url| url.is_empty() || url == "about:blank")
 }
 
 fn build_ubol_probe(
@@ -695,6 +737,20 @@ fn ubol_start_mode(gate: &UbolGate, sites: &[String], loading: bool) -> Option<b
 #[cfg(test)]
 mod ubol_startup_tests {
     use super::*;
+
+    #[test]
+    fn cover_waits_only_for_the_queued_navigation() {
+        let mut gate = UbolGate {
+            running: true,
+            reloads: HashMap::from([("tab".into(), "https://example.com/watch".into())]),
+            ..Default::default()
+        };
+        assert!(gate.holds_navigation("tab", "https://example.com/watch"));
+        assert!(!gate.holds_navigation("tab", "https://example.com/other"));
+        assert!(!gate.holds_navigation("other", "https://example.com/watch"));
+        assert!(finish_ubol_sync(&mut gate, 0, true));
+        assert!(!gate.holds_navigation("tab", "https://example.com/watch"));
+    }
 
     #[test]
     fn failed_startup_is_not_retried_by_every_event() {
@@ -951,7 +1007,7 @@ fn sync_active_ubol(
             gate.generation = gate.generation.wrapping_add(1).max(1);
             let generation = gate.generation;
             gate.running = true;
-            gate.owner = id.clone();
+            gate.owner = Some(id.clone());
             tracing::info!(target: "ventus::ubol", generation, incognito, "ubol: disabling");
             let proxy_done = proxy.clone();
             browser::extensions::sync_ubol(wv, dir, false, false, move |_| {
