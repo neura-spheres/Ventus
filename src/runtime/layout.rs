@@ -659,7 +659,8 @@ fn build_ubol_probe(
     let url = format!("chrome-extension://{extension_id}/dashboard.html");
     let allowed = url.clone();
     let script = include_str!("../ui/ubol-ready.js")
-        .replace("__UBOL_SITES__", &serde_json::to_string(sites)?);
+        .replace("__UBOL_SITES__", &serde_json::to_string(sites)?)
+        .replace("__ANTI_FRAUD__", include_str!("../ui/antifraud.json"));
     let proxy = proxy.clone();
     Ok(WebViewBuilder::new_as_child(window)
         .with_web_context(context)
