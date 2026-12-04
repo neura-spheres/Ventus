@@ -625,17 +625,23 @@ pub fn run() {
     if !new_window {
         cleanup_secondary_webview_profiles(&data_dir);
     }
-    let webview_data_dir = if new_window {
-        data_dir.join(format!("webview_data_window_{}", std::process::id()))
-    } else {
-        data_dir.join("webview_data")
-    };
+    // Every window uses the one profile, so logins, cookies and site data are shared. Extra
+    // windows join the browser process the main window started (same profile, same args).
+    let webview_data_dir = data_dir.join("webview_data");
     if new_window {
-        std::fs::remove_dir_all(&webview_data_dir).ok();
+        register_secondary_window(&data_dir);
     }
+    // While another window is open its browser process holds the profile on purpose: waiting
+    // for it to free up (or reaping it as an orphan) would stall startup or kill that window.
+    let other_windows_open = !live_secondary_windows(&data_dir).is_empty();
     let crash_sentinel: Option<std::path::PathBuf> = if !new_window {
         let p = data_dir.join("running.lock");
-        if p.exists() {
+        if p.exists() && other_windows_open {
+            tracing::info!(
+                target: "ventus::startup",
+                "[STARTUP] another Ventus window is still open; sharing its browser process"
+            );
+        } else if p.exists() {
             let roots = vec![webview_data_dir.as_path()];
             tracing::warn!(
                 target: "ventus::startup",
@@ -694,6 +700,7 @@ pub fn run() {
     encrypt_app_storage(&webview_data_dir);
     #[cfg(windows)]
     if !new_window
+        && !other_windows_open
         && !wait_for_webview_profiles_released(
             &[webview_data_dir.as_path()],
             WEBVIEW_PROFILE_RELEASE_TIMEOUT,
@@ -705,8 +712,12 @@ pub fn run() {
         );
     }
     log_profile_health(&data_dir, &webview_data_dir);
+    // Local State belongs to the running browser process (it holds the cookie key); only the
+    // window that starts that process may write it.
     #[cfg(windows)]
-    sync_webview_secure_dns_prefs(&webview_data_dir, &state.settings);
+    if !new_window && !other_windows_open {
+        sync_webview_secure_dns_prefs(&webview_data_dir, &state.settings);
+    }
     // Refresh unpacked extensions after profile cleanup, before WebView2 loads them.
     let ubol_dir = ubol_dir(&data_dir);
     let mut content_web_context = Some(wry::WebContext::new(Some(webview_data_dir.clone())));
@@ -714,6 +725,7 @@ pub fn run() {
     let chrome = {
         const MAX_CHROME_ATTEMPTS: u32 = 60;
         let mut attempt = 0u32;
+        let mut closed_other_windows = false;
         loop {
             attempt += 1;
             let proxy_chrome = proxy.clone();
@@ -770,10 +782,37 @@ pub fn run() {
                         Some(wry::WebContext::new(Some(webview_data_dir.clone())));
                     std::thread::sleep(Duration::from_millis(500));
                 }
+                // An open window's browser process was started with other args (Ventus was
+                // updated under it), and WebView2 refuses to mix them. Close it and start fresh.
+                Err(e) if other_windows_open && !new_window && !closed_other_windows => {
+                    tracing::warn!(
+                        target: "ventus::startup",
+                        error = %e,
+                        "[STARTUP] shared browser process rejected this window; closing the other windows"
+                    );
+                    closed_other_windows = true;
+                    drop(content_web_context.take());
+                    close_secondary_windows(&data_dir);
+                    content_web_context =
+                        Some(wry::WebContext::new(Some(webview_data_dir.clone())));
+                }
                 Err(e) => {
                     tracing::error!("build chrome webview: {}", e);
                     if let Some(ref sentinel) = crash_sentinel {
                         let _ = std::fs::remove_file(sentinel);
+                    }
+                    // An extra window that can't join the shared browser process still delivers
+                    // its page: the main window opens it as a tab instead of showing an error.
+                    #[cfg(windows)]
+                    if new_window
+                        && send_launch_url(
+                            &data_dir,
+                            cli_url
+                                .as_deref()
+                                .unwrap_or(browser::tab::Tab::new_tab_url()),
+                        )
+                    {
+                        return;
                     }
                     if is_busy_message(&e.to_string()) {
                         show_startup_error(
@@ -849,6 +888,11 @@ pub fn run() {
     let mut sync_id = 0u64;
     let mut sync_dirty = (false, false, false);
     let mut normal_ubol = UbolGate::default();
+    if new_window {
+        // The main window already loaded uBOL into the shared browser process. Re-adding it here
+        // would reload it under the main window's open tabs.
+        normal_ubol.enabled = Some(true);
+    }
     let mut incognito_ubol = UbolGate::default();
     let mut first_load_after_layout: Option<(String, String)> = None;
 

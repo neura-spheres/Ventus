@@ -625,9 +625,6 @@
                     &mut incognito_web_context,
                 );
                 trash_incognito_dir(&incognito_data_dir);
-                if new_window {
-                    std::fs::remove_dir_all(&webview_data_dir).ok();
-                }
                 exit_now();
             }
 
@@ -2446,6 +2443,7 @@
                                 save_session(&state);
                                 save_open_cookies(&content_views, &state, &data_dir);
                                 popups.clear();
+                                close_secondary_windows(&data_dir);
                                 relaunch_self(true);
                                 // Close chrome's controller so the shared msedgewebview2.exe can
                                 // flush its cookie DB and exit, releasing the profile lock before
@@ -2509,6 +2507,8 @@
                             });
                         }
                         TabAction::ApplyUpdate(path) => {
+                            // The update swaps ventus.exe, which every open window locks.
+                            close_secondary_windows(&data_dir);
                             if let Err(e) = updater::apply_update(std::path::Path::new(&path)) {
                                 let m = serde_json::to_string(&e.to_string()).unwrap_or_default();
                                 let _ = chrome.evaluate_script(&format!(
@@ -2540,9 +2540,6 @@
                                 &mut incognito_web_context,
                             );
                             trash_incognito_dir(&incognito_data_dir);
-                            if new_window {
-                                std::fs::remove_dir_all(&webview_data_dir).ok();
-                            }
                             exit_now();
                         }
                         TabAction::SaveImageAs { url } => {
@@ -3286,9 +3283,6 @@
                     &mut incognito_web_context,
                 );
                 trash_incognito_dir(&incognito_data_dir);
-                if new_window {
-                    std::fs::remove_dir_all(&webview_data_dir).ok();
-                }
                 exit_now();
             }
 
