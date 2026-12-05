@@ -20,6 +20,12 @@
       resourceTypes: ['xmlhttprequest', 'other'],
     },
   }));
+  // EasyPrivacy's "/referrer.js" also matches X's sign-in referrer.json; its own exception
+  // only covers the old api.twitter.com host.
+  const SIGN_IN_RULES = [{
+    action: {type: 'allow'},
+    condition: {urlFilter: '||api.x.com/1.1/onboarding/referrer.json', domainType: 'firstParty'},
+  }];
   // Anti-fraud and bot-defense services (src/ui/antifraud.json). Tracker lists block them,
   // so sign-ins lose the "real browser" signal and get a captcha instead. Firefox 141 made
   // the same call for Disconnect's Anti-fraud category. Three kinds: the vendors' own hosts,
@@ -34,7 +40,7 @@
     })),
     ...antiFraud.proxies.map(({urlFilter}) => ({action: {type: 'allow'}, condition: {urlFilter}})),
   ];
-  const VENTUS_RULES = [...STATSIG_RULES, ...ANTI_FRAUD_RULES]
+  const VENTUS_RULES = [...STATSIG_RULES, ...SIGN_IN_RULES, ...ANTI_FRAUD_RULES]
     .map((rule, i) => ({id: 7000001 + i, priority: 100, ...rule}));
   const inVentusBand = id => id >= 7000000 && id < 8000000;
   const applyVentusRules = async () => {

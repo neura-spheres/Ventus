@@ -6,7 +6,7 @@ use std::{
 use tokio::sync::oneshot;
 use wry::WebView;
 
-use crate::adblock::{is_x_auth_url, is_x_url, AdBlockEngine};
+use crate::adblock::AdBlockEngine;
 use crate::browser::downloads::DownloadManager;
 use crate::browser::tab_manager::TabManager;
 use crate::config::{
@@ -112,7 +112,6 @@ pub struct AppState {
     pub ad_block_engine: AdBlockEngine,
     pub fingerprint_seed: String,
     pub incognito_fingerprint_seed: String,
-    pub x_login_compat_tabs: HashSet<String>,
     /// Element kill count reported by the init script for the currently active page.
     pub adblock_page_kills: u32,
     /// Cached DB data — refreshed only when the underlying data changes.
@@ -346,7 +345,6 @@ impl AppState {
             ad_block_engine: AdBlockEngine::new(ad_block_enabled, &ad_block_exceptions),
             fingerprint_seed,
             incognito_fingerprint_seed: uuid::Uuid::new_v4().to_string(),
-            x_login_compat_tabs: HashSet::new(),
             adblock_page_kills: 0,
             cached_search_engines,
             cached_bookmarks,
@@ -394,10 +392,6 @@ impl AppState {
         } else {
             &self.fingerprint_seed
         }
-    }
-
-    pub fn x_login_compat(&self, tab_id: &str, url: &str) -> bool {
-        self.x_login_compat_tabs.contains(tab_id) && is_x_url(url)
     }
 
     fn download_speed(&mut self, id: &str, received: u64) -> u64 {
@@ -596,9 +590,6 @@ impl AppState {
             !active_url.is_empty() && crate::adblock::is_builtin_exception(active_url);
         let ad_blocker_site_excepted =
             !active_url.is_empty() && self.ad_blocker_site_excepted(active_url);
-        let x_login_compat_active = active_tab
-            .map(|tab| self.x_login_compat(&tab.id, &tab.url))
-            .unwrap_or(false);
         let tab_views: Vec<TabView> = self
             .tab_manager
             .active_workspace_tabs()
@@ -651,7 +642,6 @@ impl AppState {
             "ad_blocker_site_excepted": ad_blocker_site_excepted,
             "ad_blocker_builtin_excepted": ad_blocker_builtin_excepted,
             "ad_blocker_kills": self.adblock_page_kills,
-            "x_login_compat_active": x_login_compat_active,
             "requested_permissions": &self.requested_permissions,
             "untranslatable_hosts": &self.untranslatable_hosts,
             "translatable_hosts": &self.translatable_hosts,
@@ -913,7 +903,6 @@ pub fn handle_chrome_command(
             state.native_loads.remove(&id);
             state.native_nav_ids.remove(&id);
             state.history_last_saved.remove(&id);
-            state.x_login_compat_tabs.remove(&id);
             state.zoom_levels.remove(&id);
             state.push_state_to_chrome(chrome);
             let ws_id = state.tab_manager.active_workspace_id.clone();
@@ -1000,7 +989,6 @@ pub fn handle_chrome_command(
                 state.native_loads.remove(tab_id);
                 state.native_nav_ids.remove(tab_id);
                 state.history_last_saved.remove(tab_id);
-                state.x_login_compat_tabs.remove(tab_id);
                 state.zoom_levels.remove(tab_id);
             }
             state.push_state_to_chrome(chrome);
@@ -1580,41 +1568,6 @@ pub fn handle_chrome_command(
             state.save_settings();
             state.push_state_to_chrome(chrome);
             Some(TabAction::RebuildContent { tab_id, url })
-        }
-        ChromeCommand::XLoginCompatibilityToggle => {
-            let (tab_id, url) = match state.tab_manager.active_tab() {
-                Some(tab) => (tab.id.clone(), tab.url.clone()),
-                None => return None,
-            };
-            if !is_x_url(&url) {
-                let _ = chrome.evaluate_script(
-                    "window.__neura && window.__neura.showError('Open x.com or twitter.com first')",
-                );
-                return None;
-            }
-            let enable = !state.x_login_compat_tabs.remove(&tab_id);
-            let action = if enable {
-                state.x_login_compat_tabs.insert(tab_id.clone());
-                navigate_current_tab("https://x.com/i/flow/login".to_string(), state, chrome)
-            } else {
-                reload_current_tab(state, chrome)
-            };
-            let message = if enable {
-                "X login compatibility is on for this tab"
-            } else {
-                "X login compatibility is off"
-            };
-            let message = serde_json::to_string(message).unwrap_or_default();
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showSuccess({message})"
-            ));
-            match action {
-                Some(TabAction::ContentNavigate(url))
-                | Some(TabAction::ReloadContent { url, .. }) => {
-                    Some(TabAction::RebuildContent { tab_id, url })
-                }
-                action => action,
-            }
         }
         ChromeCommand::AdBlockStats { killed } => {
             state.adblock_page_kills = killed;
@@ -3983,11 +3936,6 @@ pub fn handle_app_event_inner(
                 .map(|tab| tab.status == crate::browser::tab::TabStatus::Loading)
                 .unwrap_or(false);
             let clean_url = crate::utils::url::clean_tracking_url(&url);
-            let restore_x_protections =
-                state.x_login_compat_tabs.contains(&tab_id) && !is_x_auth_url(&clean_url);
-            if restore_x_protections {
-                state.x_login_compat_tabs.remove(&tab_id);
-            }
             match take_pending(state, &tab_id, &clean_url) {
                 PendingNav::Match => {
                     state
@@ -4027,12 +3975,6 @@ pub fn handle_app_event_inner(
                 ));
             }
             state.push_state_to_chrome(chrome);
-            if restore_x_protections && !clean_url.starts_with("neura://") {
-                return Some(TabAction::RebuildContent {
-                    tab_id,
-                    url: clean_url,
-                });
-            }
             None
         }
         AppEvent::ContentLoadStart {

@@ -542,9 +542,6 @@ fn ubol_sites(state: &AppState) -> Vec<String> {
         .chain(state.session_ad_block_exceptions.iter().cloned())
         .filter(|host| !host.is_empty())
         .collect();
-    if !state.x_login_compat_tabs.is_empty() {
-        sites.extend(["x.com".to_string(), "twitter.com".to_string()]);
-    }
     sites.sort();
     sites.dedup();
     sites
@@ -1149,7 +1146,7 @@ fn apply_layout_inner(
     sync_content_views(content_views, state, layout, resize_only);
     #[cfg(windows)]
     sync_content_clip(content_views, state, layout);
-    sync_chrome(chrome, chrome_hwnd, state, layout);
+    sync_chrome(chrome, chrome_hwnd, state, layout, window);
     #[cfg(windows)]
     if !resize_only {
         sync_content_z_order(content_views, chrome_hwnd, state, true);
@@ -2078,7 +2075,13 @@ fn set_content_bounds_win(wv: &WebView, rect: Rect) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn sync_chrome(chrome: &WebView, chrome_hwnd: Option<isize>, state: &AppState, layout: AppLayout) {
+fn sync_chrome(
+    chrome: &WebView,
+    chrome_hwnd: Option<isize>,
+    state: &AppState,
+    layout: AppLayout,
+    window: &tao::window::Window,
+) {
     let _ = chrome.set_bounds(Rect {
         x: 0,
         y: 0,
@@ -2103,7 +2106,7 @@ fn sync_chrome(chrome: &WebView, chrome_hwnd: Option<isize>, state: &AppState, l
     if let Some(hwnd) = chrome_hwnd {
         move_child_window(hwnd, 0, 0, layout.window_w, layout.window_h);
     }
-    sync_chrome_clip(chrome_hwnd, state, layout);
+    sync_chrome_clip(chrome_hwnd, state, layout, window);
 }
 
 fn sync_devtools_layout(chrome: &WebView, layout: AppLayout) {
@@ -2122,14 +2125,20 @@ fn sync_devtools_layout(chrome: &WebView, layout: AppLayout) {
 
 }
 
-fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLayout) {
+fn sync_chrome_clip(
+    chrome_hwnd: Option<isize>,
+    state: &AppState,
+    layout: AppLayout,
+    window: &tao::window::Window,
+) {
     #[cfg(windows)]
     if let Some(hwnd) = chrome_hwnd {
-        let mut floating_rects = state
+        let popup_rects = state
             .suggestion_overlay_rects
             .values()
             .map(|rect| rect.to_physical(layout.scale_factor))
             .collect::<Vec<_>>();
+        let mut floating_rects = popup_rects.clone();
         floating_rects.extend(layout.devtools_header.map(|rect| PhysicalClipRect {
             x: rect.x,
             y: rect.y,
@@ -2146,6 +2155,7 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             radius: 0,
             flat_top: false,
         }));
+        let overlay_open = chrome_owns_content(state);
         set_chrome_clip_region(
             hwnd,
             layout.window_w,
@@ -2154,17 +2164,42 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             layout.toolbar_h,
             layout.ai_w,
             state.ai_sidebar_open,
-            chrome_owns_content(state),
+            overlay_open,
             &floating_rects,
             layout.app_w,
             state.app_sidebar_open,
             layout.app_header_h,
             layout.app_body_chrome_owned,
         );
+        let owner_hwnd = window.hwnd() as isize;
+        let is_dark = match state.settings.appearance.theme {
+            config::Theme::Dark => true,
+            config::Theme::Light => false,
+            config::Theme::System => window.theme() == tao::window::Theme::Dark,
+        };
+        let has_full_window_overlay = popup_rects.iter().any(|r| {
+            r.width >= layout.window_w as i32 - 4 && r.height >= layout.window_h as i32 - 4
+        });
+        if state.minimized || overlay_open || has_full_window_overlay {
+            hide_popup_shadow();
+        } else {
+            let shadow_rects: Vec<PhysicalClipRect> = popup_rects
+                .into_iter()
+                .filter(|r| r.width > 0 && r.height > 0)
+                .collect();
+            sync_popup_shadow(
+                owner_hwnd,
+                &shadow_rects,
+                layout.scale_factor,
+                is_dark,
+                layout.window_w as i32,
+                layout.window_h as i32,
+            );
+        }
     }
 
     #[cfg(not(windows))]
-    let _ = (chrome_hwnd, state, layout);
+    let _ = (chrome_hwnd, state, layout, window);
 }
 
 #[cfg(windows)]
@@ -2314,7 +2349,7 @@ fn webview_hwnd(wv: &WebView) -> Option<isize> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PhysicalClipRect {
     x: i32,
     y: i32,
@@ -2326,15 +2361,560 @@ struct PhysicalClipRect {
 
 impl app::ChromeClipRect {
     fn to_physical(self, scale_factor: f64) -> PhysicalClipRect {
+        // Snap strictly inward so SetWindowRgn never includes 1px of transparent
+        // chrome HWND outside the popup's painted border (which composites as black).
+        let left = (self.x * scale_factor).ceil().max(0.0) as i32;
+        let top = (self.y * scale_factor).ceil().max(0.0) as i32;
+        let right = ((self.x + self.width) * scale_factor)
+            .floor()
+            .max((left + 1) as f64) as i32;
+        let bottom = ((self.y + self.height) * scale_factor)
+            .floor()
+            .max((top + 1) as f64) as i32;
         PhysicalClipRect {
-            x: (self.x * scale_factor).floor().max(0.0) as i32,
-            y: (self.y * scale_factor).floor().max(0.0) as i32,
-            width: (self.width * scale_factor).ceil().max(1.0) as i32,
-            height: (self.height * scale_factor).ceil().max(1.0) as i32,
-            radius: (self.radius * scale_factor).round().max(0.0) as i32,
+            x: left,
+            y: top,
+            width: (right - left).max(1),
+            height: (bottom - top).max(1),
+            radius: (self.radius * scale_factor).floor().max(0.0) as i32,
             flat_top: self.flat_top,
         }
     }
+}
+
+#[cfg(windows)]
+#[derive(Clone, PartialEq, Eq)]
+struct PopupShadowBitmapKey {
+    rel_rects: Vec<PhysicalClipRect>,
+    is_dark: bool,
+    scale_bits: u64,
+    bmp_w: i32,
+    bmp_h: i32,
+}
+
+#[cfg(windows)]
+struct PopupShadowState {
+    owner_hwnd: isize,
+    hwnd: isize,
+    visible: bool,
+    client_x: i32,
+    client_y: i32,
+    screen_x: i32,
+    screen_y: i32,
+    last_bitmap: Option<PopupShadowBitmapKey>,
+}
+
+#[cfg(windows)]
+thread_local! {
+    static POPUP_SHADOW: std::cell::RefCell<Option<PopupShadowState>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(windows)]
+fn rounded_rect_sdf(
+    fx: f32,
+    fy: f32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    r: f32,
+    flat_top: bool,
+) -> f32 {
+    let hx = (right - left) * 0.5;
+    let hy = (bottom - top) * 0.5;
+    let cx = left + hx;
+    let cy = top + hy;
+    let r_eff = if flat_top && fy < cy {
+        0.0
+    } else {
+        r.min(hx).min(hy).max(0.0)
+    };
+    let qx = (fx - cx).abs() - (hx - r_eff);
+    let qy = (fy - cy).abs() - (hy - r_eff);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r_eff
+}
+
+#[cfg(windows)]
+fn hide_shadow_entry(entry: &mut PopupShadowState) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{ShowWindow, SW_HIDE},
+    };
+    if entry.visible && entry.hwnd != 0 {
+        unsafe {
+            let _ = ShowWindow(HWND(entry.hwnd), SW_HIDE);
+        }
+        entry.visible = false;
+    }
+}
+
+#[cfg(windows)]
+fn sync_popup_shadow(
+    owner_hwnd: isize,
+    rects: &[PhysicalClipRect],
+    scale_factor: f64,
+    is_dark: bool,
+    window_w: i32,
+    window_h: i32,
+) {
+    use windows::Win32::{
+        Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, POINT, SIZE},
+        Graphics::Gdi::{
+            ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+            SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            BLENDFUNCTION, DIB_RGB_COLORS, HDC,
+        },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow, UpdateLayeredWindow, HMENU,
+            SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        },
+    };
+
+    if owner_hwnd == 0 || rects.is_empty() || window_w <= 0 || window_h <= 0 {
+        hide_popup_shadow();
+        return;
+    }
+
+    let clamped: Vec<PhysicalClipRect> = rects
+        .iter()
+        .filter_map(|r| {
+            let left = r.x.clamp(0, window_w);
+            let top = r.y.clamp(0, window_h);
+            let right = (r.x + r.width).clamp(left, window_w);
+            let bottom = (r.y + r.height).clamp(top, window_h);
+            if right > left && bottom > top {
+                Some(PhysicalClipRect {
+                    x: left,
+                    y: top,
+                    width: right - left,
+                    height: bottom - top,
+                    radius: r.radius.min((right - left) / 2).min((bottom - top) / 2),
+                    flat_top: r.flat_top,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if clamped.is_empty() {
+        hide_popup_shadow();
+        return;
+    }
+
+    let s = scale_factor.max(1.0) as f32;
+    let pad_side = (26.0 * s).round() as i32;
+    let pad_top = (14.0 * s).round() as i32;
+    let pad_bottom = (34.0 * s).round() as i32;
+
+    let mut bx0 = i32::MAX;
+    let mut by0 = i32::MAX;
+    let mut bx1 = i32::MIN;
+    let mut by1 = i32::MIN;
+    for r in &clamped {
+        bx0 = bx0.min(r.x - pad_side);
+        by0 = by0.min(if r.flat_top { r.y } else { r.y - pad_top });
+        bx1 = bx1.max(r.x + r.width + pad_side);
+        by1 = by1.max(r.y + r.height + pad_bottom);
+    }
+
+    // Clamp shadow bitmap strictly to the main window client area so shadows
+    // never bleed onto the desktop or adjacent monitors when maximized/snapped.
+    let bx0 = bx0.clamp(0, window_w);
+    let by0 = by0.clamp(0, window_h);
+    let bx1 = bx1.clamp(bx0, window_w);
+    let by1 = by1.clamp(by0, window_h);
+    if bx1 <= bx0 || by1 <= by0 {
+        hide_popup_shadow();
+        return;
+    }
+
+    let bmp_w = bx1 - bx0;
+    let bmp_h = by1 - by0;
+    if bmp_w > 8192 || bmp_h > 8192 {
+        tracing::warn!(
+            target: "ventus::layout",
+            bmp_w,
+            bmp_h,
+            "skipping popup shadow exceeding max bitmap size"
+        );
+        hide_popup_shadow();
+        return;
+    }
+
+    let mut screen_pt = POINT { x: bx0, y: by0 };
+    unsafe {
+        if !ClientToScreen(HWND(owner_hwnd), &mut screen_pt).as_bool() {
+            hide_popup_shadow();
+            return;
+        }
+    }
+
+    let rel_rects: Vec<PhysicalClipRect> = clamped
+        .iter()
+        .map(|r| PhysicalClipRect {
+            x: r.x - bx0,
+            y: r.y - by0,
+            width: r.width,
+            height: r.height,
+            radius: r.radius,
+            flat_top: r.flat_top,
+        })
+        .collect();
+
+    let bitmap_key = PopupShadowBitmapKey {
+        rel_rects,
+        is_dark,
+        scale_bits: scale_factor.to_bits(),
+        bmp_w,
+        bmp_h,
+    };
+
+    POPUP_SHADOW.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(existing) = slot.as_ref() {
+            if existing.owner_hwnd != owner_hwnd {
+                if existing.hwnd != 0 {
+                    unsafe {
+                        let _ = DestroyWindow(HWND(existing.hwnd));
+                    }
+                }
+                *slot = None;
+            }
+        }
+
+        if slot.is_none() {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    windows::core::w!("STATIC"),
+                    windows::core::w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    HWND(owner_hwnd),
+                    HMENU(0),
+                    HINSTANCE(0),
+                    None,
+                )
+            };
+            if hwnd.0 == 0 {
+                return;
+            }
+            *slot = Some(PopupShadowState {
+                owner_hwnd,
+                hwnd: hwnd.0 as isize,
+                visible: false,
+                client_x: bx0,
+                client_y: by0,
+                screen_x: screen_pt.x,
+                screen_y: screen_pt.y,
+                last_bitmap: None,
+            });
+        }
+
+        let Some(entry) = slot.as_mut() else {
+            return;
+        };
+
+        // Fast path: identical relative shadow geometry — reposition/show without redrawing CPU bitmap.
+        if entry.last_bitmap.as_ref() == Some(&bitmap_key) {
+            if !entry.visible || entry.screen_x != screen_pt.x || entry.screen_y != screen_pt.y {
+                unsafe {
+                    let _ = SetWindowPos(
+                        HWND(entry.hwnd),
+                        HWND(0),
+                        screen_pt.x,
+                        screen_pt.y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    if !entry.visible {
+                        let _ = ShowWindow(HWND(entry.hwnd), SW_SHOWNOACTIVATE);
+                        entry.visible = true;
+                    }
+                }
+                entry.client_x = bx0;
+                entry.client_y = by0;
+                entry.screen_x = screen_pt.x;
+                entry.screen_y = screen_pt.y;
+            }
+            return;
+        }
+
+        unsafe {
+            let mem_dc = CreateCompatibleDC(HDC(0));
+            if mem_dc.0 == 0 {
+                hide_shadow_entry(entry);
+                return;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: bmp_w,
+                    biHeight: -bmp_h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(dib) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE(0), 0)
+            else {
+                let _ = DeleteDC(mem_dc);
+                hide_shadow_entry(entry);
+                return;
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(dib);
+                let _ = DeleteDC(mem_dc);
+                hide_shadow_entry(entry);
+                return;
+            }
+
+            let pixels =
+                std::slice::from_raw_parts_mut(bits as *mut u32, (bmp_w * bmp_h) as usize);
+
+            let dy_key = 6.0 * s;
+            let inv_sigma_key = 1.0 / (13.0 * s);
+            let dy_amb = 1.5 * s;
+            let inv_sigma_amb = 1.0 / (4.2 * s);
+            let pad_side_f = pad_side as f32;
+            let pad_top_f = pad_top as f32;
+            let pad_bottom_f = pad_bottom as f32;
+            let (key_peak, amb_peak, edge_peak) = if is_dark {
+                (0.42_f32, 0.22_f32, 0.14_f32)
+            } else {
+                (0.13_f32, 0.075_f32, 0.055_f32)
+            };
+            let flat_ramp = 4.0 * s;
+
+            struct ShadowRect {
+                left: f32,
+                top: f32,
+                right: f32,
+                bottom: f32,
+                rad: f32,
+                flat_top: bool,
+                min_x: f32,
+                max_x: f32,
+                min_y: f32,
+                max_y: f32,
+            }
+
+            let pre: Vec<ShadowRect> = clamped
+                .iter()
+                .map(|r| {
+                    let left = r.x as f32;
+                    let top = r.y as f32;
+                    let right = (r.x + r.width) as f32;
+                    let bottom = (r.y + r.height) as f32;
+                    ShadowRect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                        rad: r.radius as f32,
+                        flat_top: r.flat_top,
+                        min_x: left - pad_side_f,
+                        max_x: right + pad_side_f,
+                        min_y: if r.flat_top { top } else { top - pad_top_f },
+                        max_y: bottom + pad_bottom_f,
+                    }
+                })
+                .collect();
+
+            for py in 0..bmp_h {
+                let fy = (by0 + py) as f32 + 0.5;
+                let row_offset = (py * bmp_w) as usize;
+                for px in 0..bmp_w {
+                    let fx = (bx0 + px) as f32 + 0.5;
+
+                    let mut inside = false;
+                    let mut alpha = 0.0_f32;
+
+                    for r in &pre {
+                        if fx < r.min_x || fx > r.max_x || fy < r.min_y || fy > r.max_y {
+                            continue;
+                        }
+                        let d = rounded_rect_sdf(
+                            fx,
+                            fy,
+                            r.left,
+                            r.top,
+                            r.right,
+                            r.bottom,
+                            r.rad,
+                            r.flat_top,
+                        );
+                        if d <= 0.0 {
+                            inside = true;
+                            break;
+                        }
+
+                        let d_key = rounded_rect_sdf(
+                            fx,
+                            fy - dy_key,
+                            r.left,
+                            r.top,
+                            r.right,
+                            r.bottom,
+                            r.rad,
+                            r.flat_top,
+                        )
+                        .max(0.0);
+                        let d_amb = rounded_rect_sdf(
+                            fx,
+                            fy - dy_amb,
+                            r.left,
+                            r.top,
+                            r.right,
+                            r.bottom,
+                            r.rad,
+                            r.flat_top,
+                        )
+                        .max(0.0);
+
+                        let tk = d_key * inv_sigma_key;
+                        let ta = d_amb * inv_sigma_amb;
+                        let mut a = (-tk * tk).exp() * key_peak + (-ta * ta).exp() * amb_peak;
+                        if d < 1.35 {
+                            a += (1.0 - d / 1.35) * edge_peak;
+                        }
+                        if r.flat_top && fy < r.top + flat_ramp {
+                            a *= ((fy - r.top) / flat_ramp).clamp(0.0, 1.0);
+                        }
+                        let a = a.min(1.0);
+                        alpha = 1.0 - (1.0 - alpha) * (1.0 - a);
+                    }
+
+                    pixels[row_offset + px as usize] = if inside || alpha <= 0.002 {
+                        0
+                    } else {
+                        ((alpha * 255.0).round().clamp(0.0, 255.0) as u32) << 24
+                    };
+                }
+            }
+
+            let old_obj = SelectObject(mem_dc, dib);
+            let dst_pt = POINT {
+                x: screen_pt.x,
+                y: screen_pt.y,
+            };
+            let src_pt = POINT { x: 0, y: 0 };
+            let sz = SIZE {
+                cx: bmp_w,
+                cy: bmp_h,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let updated = UpdateLayeredWindow(
+                HWND(entry.hwnd),
+                HDC(0),
+                Some(&dst_pt),
+                Some(&sz),
+                mem_dc,
+                Some(&src_pt),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            let _ = SelectObject(mem_dc, old_obj);
+            let _ = DeleteObject(dib);
+            let _ = DeleteDC(mem_dc);
+
+            if updated.is_err() {
+                hide_shadow_entry(entry);
+                return;
+            }
+
+            if !entry.visible {
+                let _ = ShowWindow(HWND(entry.hwnd), SW_SHOWNOACTIVATE);
+                entry.visible = true;
+            }
+            entry.client_x = bx0;
+            entry.client_y = by0;
+            entry.screen_x = screen_pt.x;
+            entry.screen_y = screen_pt.y;
+            entry.last_bitmap = Some(bitmap_key);
+        }
+    });
+}
+
+#[cfg(windows)]
+fn sync_popup_shadow_position(owner_hwnd: isize) {
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER},
+    };
+    if owner_hwnd == 0 {
+        return;
+    }
+    POPUP_SHADOW.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(entry) = slot.as_mut() else {
+            return;
+        };
+        if entry.owner_hwnd != owner_hwnd || !entry.visible || entry.hwnd == 0 {
+            return;
+        }
+        let mut pt = POINT {
+            x: entry.client_x,
+            y: entry.client_y,
+        };
+        unsafe {
+            if ClientToScreen(HWND(owner_hwnd), &mut pt).as_bool() {
+                let _ = SetWindowPos(
+                    HWND(entry.hwnd),
+                    HWND(0),
+                    pt.x,
+                    pt.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                entry.screen_x = pt.x;
+                entry.screen_y = pt.y;
+            } else {
+                hide_shadow_entry(entry);
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+fn hide_popup_shadow() {
+    POPUP_SHADOW.with(|cell| {
+        if let Some(entry) = cell.borrow_mut().as_mut() {
+            hide_shadow_entry(entry);
+        }
+    });
+}
+
+#[cfg(windows)]
+fn destroy_popup_shadow() {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::DestroyWindow};
+    POPUP_SHADOW.with(|cell| {
+        if let Some(entry) = cell.borrow_mut().take() {
+            if entry.hwnd != 0 {
+                unsafe {
+                    let _ = DestroyWindow(HWND(entry.hwnd));
+                }
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -2634,5 +3214,77 @@ mod resize_border_tests {
         assert_eq!(nc_resize_hit_test(900, 300, CLIENT, WINDOW), None);
         assert_eq!(nc_resize_hit_test(500, 49, CLIENT, WINDOW), None);
         assert_eq!(nc_resize_hit_test(500, 650, CLIENT, WINDOW), None);
+    }
+}
+
+#[cfg(test)]
+mod clip_rect_tests {
+    use super::app::ChromeClipRect;
+
+    #[test]
+    fn to_physical_snaps_strictly_inward_at_fractional_dpi() {
+        for scale in [1.0, 1.25, 1.5, 1.75] {
+            let rect = ChromeClipRect {
+                x: 100.4,
+                y: 48.3,
+                width: 360.0,
+                height: 430.2,
+                radius: 14.0,
+                flat_top: false,
+            };
+            let phys = rect.to_physical(scale);
+            assert!(phys.width >= 1 && phys.height >= 1);
+            assert!(
+                (phys.x as f64) >= rect.x * scale,
+                "left {} leaked outside {} at scale {}",
+                phys.x,
+                rect.x * scale,
+                scale
+            );
+            assert!(
+                (phys.y as f64) >= rect.y * scale,
+                "top {} leaked outside {} at scale {}",
+                phys.y,
+                rect.y * scale,
+                scale
+            );
+            assert!(
+                ((phys.x + phys.width) as f64) <= (rect.x + rect.width) * scale,
+                "right {} leaked outside {} at scale {}",
+                phys.x + phys.width,
+                (rect.x + rect.width) * scale,
+                scale
+            );
+            assert!(
+                ((phys.y + phys.height) as f64) <= (rect.y + rect.height) * scale,
+                "bottom {} leaked outside {} at scale {}",
+                phys.y + phys.height,
+                (rect.y + rect.height) * scale,
+                scale
+            );
+            assert!(
+                (phys.radius as f64) <= rect.radius * scale,
+                "radius {} exceeded {} at scale {}",
+                phys.radius,
+                rect.radius * scale,
+                scale
+            );
+        }
+    }
+
+    #[test]
+    fn to_physical_enforces_minimum_one_pixel_extent() {
+        let tiny = ChromeClipRect {
+            x: 10.6,
+            y: 20.6,
+            width: 0.2,
+            height: 0.2,
+            radius: 0.0,
+            flat_top: true,
+        };
+        let phys = tiny.to_physical(1.25);
+        assert_eq!(phys.width, 1);
+        assert_eq!(phys.height, 1);
+        assert!(phys.flat_top);
     }
 }

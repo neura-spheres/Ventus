@@ -63,6 +63,14 @@ mod win {
         }
     }
 
+    fn ext_id(ext: &ICoreWebView2BrowserExtension) -> String {
+        unsafe {
+            let mut p = PWSTR::null();
+            let _ = ext.Id(&mut p);
+            pwstr_to_string(p)
+        }
+    }
+
     fn is_ubol(ext: &ICoreWebView2BrowserExtension) -> bool {
         let name = ext_name(ext).to_ascii_lowercase();
         name.contains("ubo lite") || name.contains("ublock origin lite")
@@ -85,11 +93,7 @@ mod win {
     }
 
     fn set_enabled(ext: ICoreWebView2BrowserExtension, enabled: bool, done: Done) {
-        let mut raw_id = PWSTR::null();
-        let id = unsafe {
-            ext.Id(&mut raw_id).ok();
-            pwstr_to_string(raw_id)
-        };
+        let id = ext_id(&ext);
         let mut current = WV2BOOL(0);
         if unsafe { ext.IsEnabled(&mut current) }.is_ok() && current.as_bool() == enabled {
             tracing::info!(target: "ventus::ubol", enabled, "ubol: extension already in requested state");
@@ -115,9 +119,50 @@ mod win {
         }
     }
 
+    /// An unpacked extension's ID comes from its path, so a moved install dir (older builds
+    /// loaded uBOL from the program folder) leaves a second uBOL running beside the new one.
+    /// Its blocks win over our allow rules and site exceptions, so drop every other copy.
+    fn remove_other_ubol(profile: &ICoreWebView2Profile7, keep: String) {
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+            move |err, list| {
+                let (Ok(()), Some(list)) = (err, list) else {
+                    return Ok(());
+                };
+                let mut count = 0;
+                unsafe {
+                    let _ = list.Count(&mut count);
+                }
+                for i in 0..count {
+                    let Ok(ext) = (unsafe { list.GetValueAtIndex(i) }) else {
+                        continue;
+                    };
+                    let id = ext_id(&ext);
+                    if !is_ubol(&ext) || id == keep {
+                        continue;
+                    }
+                    tracing::info!(target: "ventus::ubol", %id, "ubol: removing duplicate extension");
+                    let removed = BrowserExtensionRemoveCompletedHandler::create(Box::new(|err| {
+                        if let Err(e) = err {
+                            tracing::warn!("ubol: duplicate remove failed: {}", e);
+                        }
+                        Ok(())
+                    }));
+                    if let Err(e) = unsafe { ext.Remove(&removed) } {
+                        tracing::warn!("ubol: duplicate remove request failed: {}", e);
+                    }
+                }
+                Ok(())
+            },
+        ));
+        if let Err(e) = unsafe { profile.GetBrowserExtensions(&handler) } {
+            tracing::warn!("ubol: duplicate scan request failed: {}", e);
+        }
+    }
+
     fn add(profile: ICoreWebView2Profile7, dir: String, enabled: bool, done: Done) {
         let (path, _path_buf) = to_wide(&dir);
         let done_cb = done.clone();
+        let cleanup_profile = profile.clone();
         let handler =
             ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |err, ext| {
                 if let Err(e) = err {
@@ -131,6 +176,7 @@ mod win {
                     return Ok(());
                 };
                 tracing::info!(target: "ventus::ubol", "ubol: install completed");
+                remove_other_ubol(&cleanup_profile, ext_id(&ext));
                 set_enabled(ext, enabled, done_cb.clone());
                 Ok(())
             }));

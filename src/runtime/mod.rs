@@ -856,6 +856,8 @@ pub fn run() {
     let mut content_views: HashMap<String, WebView> = HashMap::new();
     let mut app_panel_views: HashMap<String, WebView> = HashMap::new();
     let mut app_panel_suspended: HashSet<String> = HashSet::new();
+    // App panels built before uBOL is ready; loaded once its sync finishes.
+    let mut held_app_panels: HashSet<String> = HashSet::new();
     let mut suspended_tabs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut popups: HashMap<u64, PopupWindow> = HashMap::new();
     let mut next_popup_id: u64 = 1;
