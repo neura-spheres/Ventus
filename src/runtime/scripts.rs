@@ -4,9 +4,6 @@ fn content_initialization_script(
     fingerprint: bool,
     fingerprint_seed: &str,
     x_login_compat: bool,
-    strict: bool,
-    site_permissions: &config::SitePermissionMap,
-    default_permissions: &config::SitePermissions,
 ) -> String {
     let ad_prefix = if ad_block_script.is_empty() {
         String::new()
@@ -17,9 +14,6 @@ fn content_initialization_script(
         fingerprint,
         fingerprint_seed,
         x_login_compat,
-        strict,
-        site_permissions,
-        default_permissions,
     );
     let script = r#"
 (() => {
@@ -781,11 +775,8 @@ fn privacy_initialization_script(
     fingerprint: bool,
     fingerprint_seed: &str,
     x_login_compat: bool,
-    strict: bool,
-    site_permissions: &config::SitePermissionMap,
-    default_permissions: &config::SitePermissions,
 ) -> String {
-    let fingerprint_script = if fingerprint {
+    if fingerprint {
         let seed_json =
             serde_json::to_string(fingerprint_seed).unwrap_or_else(|_| "\"\"".to_string());
         r#"
@@ -885,85 +876,7 @@ fn privacy_initialization_script(
         )
     } else {
         String::new()
-    };
-    let site_permissions_json =
-        serde_json::to_string(site_permissions).unwrap_or_else(|_| "{}".to_string());
-    let default_permissions_json =
-        serde_json::to_string(default_permissions).unwrap_or_else(|_| "{}".to_string());
-    let has_default = default_permissions_json != "{}";
-    let strict_script = if strict || !site_permissions.is_empty() || has_default {
-        r#"
-(() => {
-  if (window.__neuraPrivacyPerms) return;
-  window.__neuraPrivacyPerms = true;
-  const sitePermissions = __SITE_PERMISSIONS__;
-  const defaultPermissions = __DEFAULT_PERMISSIONS__;
-  const strictDefault = __STRICT__;
-  const rules = (() => {
-    try { return sitePermissions[location.origin] || {}; } catch (_) { return {}; }
-  })();
-  const decisive = v => (v === 'allow' || v === 'block') ? v : null;
-  const askByDefault = key => key === 'microphone' || key === 'camera' || key === 'notifications';
-  const action = key => decisive(rules[key]) || decisive(defaultPermissions[key]) || ((strictDefault && !askByDefault(key)) ? 'block' : 'ask');
-  const isBlocked = key => action(key) === 'block';
-  const nativeMask = (fn, name) => {
-    try { if (name) Object.defineProperty(fn, 'name', {value: name, configurable: true}); } catch (_) {}
-    try {
-      const s = 'function ' + (name || fn.name || '') + '() { [native code] }';
-      Object.defineProperty(fn, 'toString', {value: () => s, configurable: true, writable: true});
-    } catch (_) {}
-    return fn;
-  };
-  const blk = name => nativeMask(function () { return Promise.reject(new DOMException('Blocked by Ventus strict permissions', 'NotAllowedError')); }, name);
-  try {
-    if (navigator.geolocation && isBlocked('geolocation')) {
-      navigator.geolocation.getCurrentPosition = nativeMask(function(_, err) {
-        if (typeof err === 'function') setTimeout(() => err({code:1, message:'Blocked by Ventus strict permissions'}), 0);
-      }, 'getCurrentPosition');
-      navigator.geolocation.watchPosition = nativeMask(function(_, err) {
-        if (typeof err === 'function') setTimeout(() => err({code:1, message:'Blocked by Ventus strict permissions'}), 0);
-        return 0;
-      }, 'watchPosition');
-      navigator.geolocation.clearWatch = nativeMask(function() {}, 'clearWatch');
     }
-  } catch (_) {}
-  try {
-    if (navigator.clipboard && isBlocked('clipboard')) {
-      navigator.clipboard.read = blk('read');
-      navigator.clipboard.readText = blk('readText');
-    }
-  } catch (_) {}
-  try {
-    if (window.queryLocalFonts && isBlocked('local_fonts')) window.queryLocalFonts = blk('queryLocalFonts');
-  } catch (_) {}
-  try {
-    if (navigator.requestMIDIAccess && isBlocked('midi')) navigator.requestMIDIAccess = blk('requestMIDIAccess');
-  } catch (_) {}
-  try {
-    if (window.getScreenDetails && isBlocked('window_management')) window.getScreenDetails = blk('getScreenDetails');
-  } catch (_) {}
-  try {
-    if (window.showOpenFilePicker && isBlocked('file_system')) window.showOpenFilePicker = blk('showOpenFilePicker');
-    if (window.showSaveFilePicker && isBlocked('file_system')) window.showSaveFilePicker = blk('showSaveFilePicker');
-    if (window.showDirectoryPicker && isBlocked('file_system')) window.showDirectoryPicker = blk('showDirectoryPicker');
-  } catch (_) {}
-  try {
-    if (window.Notification && Notification.requestPermission && isBlocked('notifications')) {
-      Notification.requestPermission = nativeMask(function(cb) {
-        if (typeof cb === 'function') setTimeout(() => cb('denied'), 0);
-        return Promise.resolve('denied');
-      }, 'requestPermission');
-    }
-  } catch (_) {}
-})();
-"#
-        .replace("__SITE_PERMISSIONS__", &site_permissions_json)
-        .replace("__DEFAULT_PERMISSIONS__", &default_permissions_json)
-        .replace("__STRICT__", if strict { "true" } else { "false" })
-    } else {
-        String::new()
-    };
-    format!("{fingerprint_script}{strict_script}")
 }
 
 #[cfg(test)]
@@ -971,9 +884,7 @@ mod content_menu_tests {
     use super::*;
 
     fn script() -> String {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        content_initialization_script(1.0, "", false, "test-seed", false, false, &sites, &defaults)
+        content_initialization_script(1.0, "", false, "test-seed", false)
     }
 
     #[test]

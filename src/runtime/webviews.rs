@@ -139,9 +139,6 @@ fn build_content_webview_once(
             privacy.fingerprint_protection,
             state.fingerprint_seed(incognito),
             state.x_login_compat(tab_id, url),
-            privacy.strict_permissions,
-            &privacy.site_permissions,
-            &privacy.default_permissions,
         ));
     #[cfg(windows)]
     let builder = builder

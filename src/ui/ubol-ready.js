@@ -12,15 +12,21 @@
   const STATSIG_HOSTS = ['statsig.anthropic.com', 'statsig.com', 'statsigapi.net',
     'featuregates.org', 'featureassets.org', 'prodregistryv2.org'];
   const FLAG_PATHS = ['initialize', 'download_config_specs', 'get_config', 'get_layer', 'check_gate'];
-  const VENTUS_RULES = FLAG_PATHS.map((path, i) => ({
+  // Bot and fraud checks EasyPrivacy also blocks: without them sign-in pages answer
+  // "Couldn't verify your browser" or loop on captchas.
+  const VERIFY_RULES = [
+    {urlFilter: '||s-cdn.anthropic.com/s.js', resourceTypes: ['script']},
+    {requestDomains: ['a.hcaptcha.com']},
+  ];
+  const VENTUS_RULES = FLAG_PATHS.map(path => ({
+    urlFilter: `/v1/${path}^`,
+    requestDomains: STATSIG_HOSTS,
+    resourceTypes: ['xmlhttprequest', 'other'],
+  })).concat(VERIFY_RULES).map((condition, i) => ({
     id: 7000001 + i,
     priority: 100,
     action: {type: 'allow'},
-    condition: {
-      urlFilter: `/v1/${path}^`,
-      requestDomains: STATSIG_HOSTS,
-      resourceTypes: ['xmlhttprequest', 'other'],
-    },
+    condition,
   }));
   const applyVentusRules = async () => {
     try {

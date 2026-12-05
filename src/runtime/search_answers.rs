@@ -282,18 +282,7 @@ mod webview_arg_tests {
 
     #[test]
     fn content_keeps_native_ua_data() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script = content_initialization_script(
-            1.0,
-            "",
-            false,
-            "test-seed",
-            false,
-            false,
-            &sites,
-            &defaults,
-        );
+        let script = content_initialization_script(1.0, "", false, "test-seed", false);
         assert!(!script.contains("userAgentData"));
     }
 
@@ -312,18 +301,7 @@ mod webview_arg_tests {
 
     #[test]
     fn content_zoom_wheel_runs_before_page_handlers() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script = content_initialization_script(
-            1.0,
-            "",
-            false,
-            "test-seed",
-            false,
-            false,
-            &sites,
-            &defaults,
-        );
+        let script = content_initialization_script(1.0, "", false, "test-seed", false);
         assert!(script.contains("window.addEventListener('wheel'"));
         assert!(script.contains("e.stopImmediatePropagation()"));
         assert!(!script.contains("document.addEventListener('wheel'"));
@@ -340,10 +318,7 @@ mod webview_arg_tests {
 
     #[test]
     fn fingerprint_noise_is_stable_for_profile_and_site() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(true, "profile-seed", false, false, &sites, &defaults);
+        let script = privacy_initialization_script(true, "profile-seed", false);
         assert!(script.contains("const fpProfileSeed = \"profile-seed\""));
         assert!(script.contains("fpHash(fpProfileSeed + '|' + location.origin)"));
         assert!(!script.contains("Math.random() * 0x7fffffff"));
@@ -351,10 +326,7 @@ mod webview_arg_tests {
 
     #[test]
     fn fingerprint_compatibility_is_limited_to_x_auth_paths() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(true, "profile-seed", true, false, &sites, &defaults);
+        let script = privacy_initialization_script(true, "profile-seed", true);
         assert!(script.contains("const fpCompat = true"));
         assert!(script.contains("const fpAuthHost = fpHost === 'x.com'"));
         assert!(script.contains("fpPath.startsWith('/i/flow/')"));
@@ -362,25 +334,14 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn strict_permissions_keep_clipboard_copy_available() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(false, "test-seed", false, true, &sites, &defaults);
-        assert!(script.contains("navigator.clipboard.read = blk('read');"));
-        assert!(script.contains("navigator.clipboard.readText = blk('readText');"));
-        assert!(!script.contains("navigator.clipboard.write = blocked;"));
-        assert!(!script.contains("navigator.clipboard.writeText = blocked;"));
-    }
-
-    #[test]
-    fn strict_permissions_keep_media_devices_available() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(false, "test-seed", false, true, &sites, &defaults);
-        assert!(!script.contains("getUserMedia = function"));
-        assert!(!script.contains("enumerateDevices = () => Promise.resolve([])"));
+    fn content_script_leaves_permission_apis_native() {
+        // Permission blocks run in the native PermissionRequested handler; JS overrides
+        // reach captcha iframes and give the page away to bot checks.
+        let script = content_initialization_script(1.0, "", false, "test-seed", false);
+        assert!(!script.contains("navigator.geolocation.getCurrentPosition ="));
+        assert!(!script.contains("navigator.clipboard.read"));
+        assert!(!script.contains("Notification.requestPermission ="));
+        assert!(!script.contains("Blocked by Ventus"));
     }
 
     #[cfg(windows)]
