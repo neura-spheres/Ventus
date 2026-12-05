@@ -602,6 +602,8 @@
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowClose)) => {
                 tracing::info!(target: "ventus::window", action = "close", "window action");
                 let _ = window.set_visible(false);
+                #[cfg(windows)]
+                destroy_popup_shadow();
                 if !new_window {
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
@@ -1571,7 +1573,7 @@
                                 sync_devtools_layout(&chrome, layout);
                             }
                         }
-                        sync_chrome_clip(chrome_hwnd, &state, layout);
+                        sync_chrome_clip(chrome_hwnd, &state, layout, &window);
                         #[cfg(windows)]
                         sync_content_clip(&content_views, &state, layout);
                         #[cfg(windows)]
@@ -3153,10 +3155,20 @@
             }
 
             Event::WindowEvent {
+                event: WindowEvent::Moved(_),
+                ..
+            } => {
+                #[cfg(windows)]
+                sync_popup_shadow_position(window.hwnd() as isize);
+            }
+
+            Event::WindowEvent {
                 event: WindowEvent::Resized(size),
                 ..
             } => {
                 if size.width == 0 || size.height == 0 || window.is_minimized() {
+                    #[cfg(windows)]
+                    hide_popup_shadow();
                     if !state.minimized {
                         state.minimized = true;
                         let low_mem = state.settings.performance.memory_saver_enabled;
@@ -3274,6 +3286,8 @@
                 ..
             } => {
                 let _ = window.set_visible(false);
+                #[cfg(windows)]
+                destroy_popup_shadow();
                 #[cfg(windows)]
                 native_inspector::close_all();
                 if !new_window {

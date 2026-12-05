@@ -299,4 +299,69 @@ mod tests {
         assert!(html.contains("function matchesDomainSegment(query, url)"));
         assert!(html.contains("activeSuggestionIndex = 0;"));
     }
+
+    #[test]
+    fn history_popup_panel_is_wired_with_overlay_clipping() {
+        let html = chrome_html();
+        for expected in [
+            r#"id="history-panel""#,
+            r#"id="hist-panel-search""#,
+            r#"id="hist-panel-list""#,
+            r#"onclick="toggleHistoryPanel(event)""#,
+            r#"id="sb-history-btn" onclick="toggleHistoryPanel(event,'sidebar')""#,
+            "setChromeOverlayForEl('history', panel)",
+            "clearChromeOverlay('history')",
+            "closeHistoryPanel();openSettings('history')",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing History popup element/hook: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_active_tab_removes_left_accent_stripe() {
+        let html = chrome_html();
+        assert!(
+            html.contains("#sb-page .tab-item.active{background:rgba(var(--ws-glow-rgb),0.16)}")
+        );
+        assert!(!html.contains("box-shadow:inset 2.5px 0 0 var(--ws-color)"));
+    }
+
+    #[test]
+    fn light_theme_uses_neutral_surfaces_and_crisp_fields() {
+        let html = chrome_html();
+        assert!(html.contains("--bg:#fafafa;"));
+        assert!(html.contains("--primary-btn-bg:#18181b;"));
+        assert!(html.contains("color-scheme:light;"));
+        assert!(!html.contains("rgba(30,40,100,"));
+        assert!(!html.contains("--bg-hover:#eef0fd;"));
+    }
+
+    #[test]
+    fn ai_sidebar_redesign_keeps_core_controls() {
+        let html = chrome_html();
+        for expected in [
+            "class=\"ai-hero-badge\"",
+            "class=\"ai-composer-bar\"",
+            "id=\"ai-composer-context-label\"",
+            "id=\"ai-page-fav\"",
+            "onclick=\"toggleAi()\" title=\"Close AI sidebar\"",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing redesigned AI sidebar element: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn address_bar_preserves_partial_text_selection() {
+        let html = chrome_html();
+        assert!(html.contains(r#"<div id="address-bar" onclick="handleAddressBarClick(event)">"#));
+        assert!(!html.contains(r#"<div id="address-bar" onclick="focusUrl()">"#));
+        assert!(html.contains("function handleUrlMouseDown(e)"));
+        assert!(html.contains("function handleUrlMouseUp(e)"));
+    }
 }
