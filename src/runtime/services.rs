@@ -369,5 +369,5 @@ fn save_window_size(window: &tao::window::Window, state: &mut AppState, maxed: b
     let scale = window.scale_factor().max(1.0);
     state.settings.window_width = (size.width as f64 / scale).round() as u32;
     state.settings.window_height = (size.height as f64 / scale).round() as u32;
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
 }

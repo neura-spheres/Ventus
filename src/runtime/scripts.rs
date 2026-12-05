@@ -3,10 +3,6 @@ fn content_initialization_script(
     ad_block_script: &str,
     fingerprint: bool,
     fingerprint_seed: &str,
-    x_login_compat: bool,
-    strict: bool,
-    site_permissions: &config::SitePermissionMap,
-    default_permissions: &config::SitePermissions,
 ) -> String {
     let ad_prefix = if ad_block_script.is_empty() {
         String::new()
@@ -16,10 +12,6 @@ fn content_initialization_script(
     let privacy_prefix = privacy_initialization_script(
         fingerprint,
         fingerprint_seed,
-        x_login_compat,
-        strict,
-        site_permissions,
-        default_permissions,
     );
     let script = r#"
 (() => {
@@ -42,7 +34,8 @@ fn content_initialization_script(
 (() => {
   let isTop = false;
   try { isTop = window.top === window; } catch (_) {}
-  if (window.__neuraContentBridgeInstalled) return;
+  // Iframes get nothing: captcha and sign-in frames must see an untouched page.
+  if (!isTop || window.__neuraContentBridgeInstalled) return;
   window.__neuraContentBridgeInstalled = true;
   const post = (payload) => {
     try {
@@ -51,7 +44,12 @@ fn content_initialization_script(
       }
     } catch (_) {}
   };
-  if (!isTop) return;
+  // Proxies keep a native function's name, length and "[native code]" toString, so bot
+  // checks that probe these APIs do not see a script-defined replacement.
+  const wrapNative = (obj, name, apply) => {
+    const orig = obj && obj[name];
+    if (typeof orig === 'function') obj[name] = new Proxy(orig, {apply});
+  };
   (() => {
     const Native = window.Notification;
     if (!Native) return;
@@ -84,12 +82,11 @@ fn content_initialization_script(
       post({cmd: 'web_notification', id, title: this.title, body: this.body, icon, origin: location.origin});
       setTimeout(() => this._fire('show'), 0);
     }
-    Object.defineProperty(VN, 'permission', {get: () => Native.permission, configurable: true});
-    VN.requestPermission = function() { try { return Native.requestPermission.apply(Native, arguments); } catch (_) { return Promise.resolve(Native.permission); } };
-    try { VN.maxActions = Native.maxActions; } catch (_) {}
     window.__neuraNotifClick = (id) => { const n = live[id]; if (n) { n._fire('click'); try { window.focus(); } catch (_) {} } };
     window.__neuraNotifClose = (id) => { const n = live[id]; if (n) { n._fire('close'); delete live[id]; } };
-    try { window.Notification = VN; } catch (_) {}
+    // permission, requestPermission and maxActions fall through to the native constructor.
+    const construct = (_, args) => Object.setPrototypeOf(new VN(...args), Native.prototype);
+    try { window.Notification = new Proxy(Native, {construct}); } catch (_) {}
   })();
   const findApi = (() => {
     let q = '';
@@ -438,18 +435,16 @@ fn content_initialization_script(
   setInterval(() => {
     if (location.href !== lastHref) sendLocationChange(false);
   }, 1000);
-  const pushState = history.pushState;
-  history.pushState = function() {
-    const result = pushState.apply(this, arguments);
+  wrapNative(History.prototype, 'pushState', (target, self, args) => {
+    const result = Reflect.apply(target, self, args);
     sendLocationChange(false);
     return result;
-  };
-  const replaceState = history.replaceState;
-  history.replaceState = function() {
-    const result = replaceState.apply(this, arguments);
+  });
+  wrapNative(History.prototype, 'replaceState', (target, self, args) => {
+    const result = Reflect.apply(target, self, args);
     sendLocationChange(true);
     return result;
-  };
+  });
   window.addEventListener('popstate', () => { sendLocationChange(true); });
   setTimeout(sendMetadata, 1200);
 
@@ -517,19 +512,10 @@ fn content_initialization_script(
     post({cmd: 'content_fullscreen_change', active: !!document.fullscreenElement || !!document.webkitFullscreenElement});
   };
   const fsNames = ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'msRequestFullscreen'];
-  const fsName = fsNames.find(name => typeof Element.prototype[name] === 'function');
-  const reqFs = fsName ? Element.prototype[fsName] : null;
-  if (reqFs && !Element.prototype.__neuraFs) {
-    Element.prototype.__neuraFs = true;
-    const reqWrap = function() {
-      post({cmd: 'content_fullscreen_change', active: true});
-      const p = reqFs.apply(this, arguments);
-      return p;
-    };
-    fsNames.forEach(name => {
-      if (typeof Element.prototype[name] === 'function') Element.prototype[name] = reqWrap;
-    });
-  }
+  fsNames.forEach(name => wrapNative(Element.prototype, name, (target, self, args) => {
+    post({cmd: 'content_fullscreen_change', active: true});
+    return Reflect.apply(target, self, args);
+  }));
   document.addEventListener('keydown', function(e) {
     if (e.key === 'F11') {
       e.preventDefault();
@@ -780,24 +766,16 @@ fn content_initialization_script(
 fn privacy_initialization_script(
     fingerprint: bool,
     fingerprint_seed: &str,
-    x_login_compat: bool,
-    strict: bool,
-    site_permissions: &config::SitePermissionMap,
-    default_permissions: &config::SitePermissions,
 ) -> String {
-    let fingerprint_script = if fingerprint {
+    if fingerprint {
         let seed_json =
             serde_json::to_string(fingerprint_seed).unwrap_or_else(|_| "\"\"".to_string());
         r#"
 (() => {
+  // Captcha and sign-in iframes read canvas to verify the browser; noise there fails them.
+  try { if (window.top !== window) return; } catch (_) { return; }
   if (window.__neuraPrivacyFp) return;
   window.__neuraPrivacyFp = true;
-  const fpCompat = __X_LOGIN_COMPAT__;
-  const fpHost = String(location.hostname || '').toLowerCase();
-  const fpAuthHost = fpHost === 'x.com' || fpHost.endsWith('.x.com') || fpHost === 'twitter.com' || fpHost.endsWith('.twitter.com');
-  const fpPath = String(location.pathname || '/').toLowerCase();
-  const fpAuthPath = fpPath === '/' || fpPath === '/login' || fpPath.startsWith('/i/flow/') || fpPath.startsWith('/account/') || fpPath.startsWith('/oauth/') || fpPath.startsWith('/i/oauth');
-  if (fpCompat && fpAuthHost && fpAuthPath && (location.protocol === 'https:' || location.protocol === 'http:')) return;
   const fpProfileSeed = __FINGERPRINT_SEED__;
   const fpHash = value => {
     let h = 2166136261 >>> 0;
@@ -845,13 +823,13 @@ fn privacy_initialization_script(
     }
     return c;
   };
+  // A Proxy keeps the native name, length and toString, so the patch itself is not a tell.
   const patch = (obj, name, fn) => {
     try {
       const orig = obj && obj[name];
-      if (typeof orig !== 'function' || orig.__neuraPatched) return;
+      if (typeof orig !== 'function') return;
       const wrapped = fn(orig);
-      wrapped.__neuraPatched = true;
-      Object.defineProperty(obj, name, {value: wrapped, configurable:true, writable:true});
+      obj[name] = new Proxy(orig, {apply: (_, self, args) => wrapped.apply(self, args)});
     } catch (_) {}
   };
   patch(window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype, 'getImageData', orig => function() {
@@ -879,141 +857,9 @@ fn privacy_initialization_script(
 })();
 "#
         .replace("__FINGERPRINT_SEED__", &seed_json)
-        .replace(
-            "__X_LOGIN_COMPAT__",
-            if x_login_compat { "true" } else { "false" },
-        )
     } else {
         String::new()
-    };
-    let site_permissions_json =
-        serde_json::to_string(site_permissions).unwrap_or_else(|_| "{}".to_string());
-    let default_permissions_json =
-        serde_json::to_string(default_permissions).unwrap_or_else(|_| "{}".to_string());
-    let has_default = default_permissions_json != "{}";
-    let strict_script = if strict || !site_permissions.is_empty() || has_default {
-        r#"
-(() => {
-  if (window.__neuraPrivacyPerms) return;
-  window.__neuraPrivacyPerms = true;
-  const sitePermissions = __SITE_PERMISSIONS__;
-  const defaultPermissions = __DEFAULT_PERMISSIONS__;
-  const strictDefault = __STRICT__;
-  const rules = (() => {
-    try { return sitePermissions[location.origin] || {}; } catch (_) { return {}; }
-  })();
-  const decisive = v => (v === 'allow' || v === 'block') ? v : null;
-  const askByDefault = key => key === 'microphone' || key === 'camera' || key === 'notifications';
-  const action = key => decisive(rules[key]) || decisive(defaultPermissions[key]) || ((strictDefault && !askByDefault(key)) ? 'block' : 'ask');
-  const isBlocked = key => action(key) === 'block';
-  const nativeMask = (fn, name) => {
-    try { if (name) Object.defineProperty(fn, 'name', {value: name, configurable: true}); } catch (_) {}
-    try {
-      const s = 'function ' + (name || fn.name || '') + '() { [native code] }';
-      Object.defineProperty(fn, 'toString', {value: () => s, configurable: true, writable: true});
-    } catch (_) {}
-    return fn;
-  };
-  const blk = name => nativeMask(function () { return Promise.reject(new DOMException('Blocked by Ventus strict permissions', 'NotAllowedError')); }, name);
-  try {
-    if (navigator.geolocation && isBlocked('geolocation')) {
-      navigator.geolocation.getCurrentPosition = nativeMask(function(_, err) {
-        if (typeof err === 'function') setTimeout(() => err({code:1, message:'Blocked by Ventus strict permissions'}), 0);
-      }, 'getCurrentPosition');
-      navigator.geolocation.watchPosition = nativeMask(function(_, err) {
-        if (typeof err === 'function') setTimeout(() => err({code:1, message:'Blocked by Ventus strict permissions'}), 0);
-        return 0;
-      }, 'watchPosition');
-      navigator.geolocation.clearWatch = nativeMask(function() {}, 'clearWatch');
     }
-  } catch (_) {}
-  try {
-    if (navigator.clipboard && isBlocked('clipboard')) {
-      navigator.clipboard.read = blk('read');
-      navigator.clipboard.readText = blk('readText');
-    }
-  } catch (_) {}
-  try {
-    if (window.queryLocalFonts && isBlocked('local_fonts')) window.queryLocalFonts = blk('queryLocalFonts');
-  } catch (_) {}
-  try {
-    if (navigator.requestMIDIAccess && isBlocked('midi')) navigator.requestMIDIAccess = blk('requestMIDIAccess');
-  } catch (_) {}
-  try {
-    if (window.getScreenDetails && isBlocked('window_management')) window.getScreenDetails = blk('getScreenDetails');
-  } catch (_) {}
-  try {
-    if (window.showOpenFilePicker && isBlocked('file_system')) window.showOpenFilePicker = blk('showOpenFilePicker');
-    if (window.showSaveFilePicker && isBlocked('file_system')) window.showSaveFilePicker = blk('showSaveFilePicker');
-    if (window.showDirectoryPicker && isBlocked('file_system')) window.showDirectoryPicker = blk('showDirectoryPicker');
-  } catch (_) {}
-  try {
-    if (window.Notification && Notification.requestPermission && isBlocked('notifications')) {
-      Notification.requestPermission = nativeMask(function(cb) {
-        if (typeof cb === 'function') setTimeout(() => cb('denied'), 0);
-        return Promise.resolve('denied');
-      }, 'requestPermission');
-    }
-  } catch (_) {}
-})();
-"#
-        .replace("__SITE_PERMISSIONS__", &site_permissions_json)
-        .replace("__DEFAULT_PERMISSIONS__", &default_permissions_json)
-        .replace("__STRICT__", if strict { "true" } else { "false" })
-    } else {
-        String::new()
-    };
-    let ua_data_script = ua_data_initialization_script();
-    format!("{ua_data_script}{fingerprint_script}{strict_script}")
-}
-
-fn ua_data_initialization_script() -> String {
-    r#"
-(() => {
-  if (window.__neuraUAData) return;
-  window.__neuraUAData = true;
-  try {
-    const ua = navigator.userAgent;
-    const m = ua.match(/Chrome\/(\d+)/);
-    const major = m ? m[1] : '149';
-    const brands = [
-      {brand: 'Not)A;Brand', version: '24'},
-      {brand: 'Chromium', version: major},
-      {brand: 'Google Chrome', version: major},
-      {brand: 'Ventus', version: major}
-    ];
-    const fullVersionList = [
-      {brand: 'Not)A;Brand', version: '24.0.0.0'},
-      {brand: 'Chromium', version: major + '.0.0.0'},
-      {brand: 'Google Chrome', version: major + '.0.0.0'},
-      {brand: 'Ventus', version: major + '.0.0.0'}
-    ];
-    const ghev = function getHighEntropyValues(hints) {
-      const r = {};
-      const h = hints || [];
-      if (h.includes('brands')) r.brands = brands;
-      if (h.includes('mobile')) r.mobile = false;
-      if (h.includes('platform')) r.platform = 'Windows';
-      if (h.includes('platformVersion')) r.platformVersion = '10.0.0';
-      if (h.includes('architecture')) r.architecture = 'x86';
-      if (h.includes('bitness')) r.bitness = '64';
-      if (h.includes('model')) r.model = '';
-      if (h.includes('uaFullVersion')) r.uaFullVersion = major + '.0.0.0';
-      if (h.includes('fullVersionList')) r.fullVersionList = fullVersionList;
-      if (h.includes('wow64')) r.wow64 = false;
-      return Promise.resolve(r);
-    };
-    try {
-      Object.defineProperty(ghev, 'toString', {value: function() { return 'function getHighEntropyValues() { [native code] }'; }, configurable: true});
-    } catch (_) {}
-    const uaData = {brands, mobile: false, platform: 'Windows', getHighEntropyValues: ghev, toJSON() { return {brands, mobile: false, platform: 'Windows'}; }};
-    try {
-      Object.defineProperty(navigator, 'userAgentData', {get: () => uaData, configurable: true});
-    } catch (_) {}
-  } catch (_) {}
-})();
-"#
-    .to_string()
 }
 
 #[cfg(test)]
@@ -1021,9 +867,7 @@ mod content_menu_tests {
     use super::*;
 
     fn script() -> String {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        content_initialization_script(1.0, "", false, "test-seed", false, false, &sites, &defaults)
+        content_initialization_script(1.0, "", false, "test-seed")
     }
 
     #[test]

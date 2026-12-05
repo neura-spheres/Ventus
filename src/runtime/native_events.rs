@@ -268,147 +268,6 @@ fn attach_csp_translate_check(
     }
 }
 
-#[cfg(windows)]
-fn attach_client_hints_rewrite(wv: &WebView) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
-    };
-
-    let controller = wv.controller();
-    let webview: ICoreWebView2 = match unsafe { controller.CoreWebView2() } {
-        Ok(w) => w,
-        Err(_) => return,
-    };
-
-    let (_, reduced, major) = chromium_versions();
-    set_browser_identity(&webview, &reduced, &major);
-    rewrite_client_hints_for(
-        &webview,
-        reduced,
-        &major,
-        &[
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-        ],
-    );
-}
-
-#[cfg(windows)]
-fn rewrite_client_hints_for(
-    webview: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
-    reduced: String,
-    major: &str,
-    contexts: &[webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT],
-) {
-    use webview2_com::WebResourceRequestedEventHandler;
-    use wv2core::PCWSTR;
-
-    let sec_ch_ua =
-        format!("\"Not)A;Brand\";v=\"24\", \"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\"");
-    let sec_ch_ua_full = format!(
-        "\"Not)A;Brand\";v=\"24.0.0.0\", \"Chromium\";v=\"{reduced}\", \"Google Chrome\";v=\"{reduced}\""
-    );
-    let filter = [b'*' as u16, 0];
-    let filter_ptr = PCWSTR(filter.as_ptr());
-    let mut registered = false;
-    for &context in contexts {
-        unsafe {
-            if webview
-                .AddWebResourceRequestedFilter(filter_ptr, context)
-                .is_ok()
-            {
-                registered = true;
-            }
-        }
-    }
-    if !registered {
-        return;
-    }
-
-    let handler = WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
-        let Some(args) = args else {
-            return Ok(());
-        };
-        unsafe {
-            let Ok(request) = args.Request() else {
-                return Ok(());
-            };
-            let Ok(headers) = request.Headers() else {
-                return Ok(());
-            };
-            set_header_if_present(&headers, "Sec-CH-UA", &sec_ch_ua);
-            set_header_if_present(&headers, "Sec-CH-UA-Full-Version-List", &sec_ch_ua_full);
-            set_header_if_present(&headers, "Sec-CH-UA-Full-Version", &format!("\"{reduced}\""));
-            set_header_if_present(&headers, "Sec-CH-UA-Platform", "\"Windows\"");
-            set_header_if_present(&headers, "Sec-CH-UA-Platform-Version", "\"10.0.0\"");
-            set_header_if_present(&headers, "Sec-CH-UA-Arch", "\"x86\"");
-            set_header_if_present(&headers, "Sec-CH-UA-Bitness", "\"64\"");
-            set_header_if_present(&headers, "Sec-CH-UA-WoW64", "?0");
-            set_header_if_present(&headers, "Sec-CH-UA-Mobile", "?0");
-            set_header_if_present(&headers, "Sec-CH-UA-Model", "\"\"");
-        }
-        Ok(())
-    }));
-    let mut token = Default::default();
-    unsafe {
-        let _ = webview.add_WebResourceRequested(&handler, &mut token);
-    }
-}
-
-/// Gives CSS, scripts and images the same identity as the page. Sites like Liquipedia answer 403
-/// when they differ. The engine override keeps ordinary requests on the fast path.
-#[cfg(windows)]
-fn set_browser_identity(
-    webview: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
-    version: &str,
-    major: &str,
-) {
-    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
-    use wv2core::PCWSTR;
-
-    let brands = |chrome: &str, filler: &str| {
-        serde_json::json!([
-            {"brand": "Not)A;Brand", "version": filler},
-            {"brand": "Chromium", "version": chrome},
-            {"brand": "Google Chrome", "version": chrome},
-        ])
-    };
-    let params = serde_json::json!({
-        "userAgent": browser_user_agent(),
-        "userAgentMetadata": {
-            "brands": brands(major, "24"),
-            "fullVersionList": brands(version, "24.0.0.0"),
-            "fullVersion": version,
-            "platform": "Windows",
-            "platformVersion": "10.0.0",
-            "architecture": "x86",
-            "bitness": "64",
-            "model": "",
-            "mobile": false,
-            "wow64": false,
-        },
-    });
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let method = wide("Emulation.setUserAgentOverride");
-    let params = wide(&params.to_string());
-    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
-        if let Err(error) = result {
-            tracing::warn!(target: "ventus::nav", %error, "browser identity was not set");
-        }
-        Ok(())
-    }));
-    unsafe {
-        let _ = webview.CallDevToolsProtocolMethod(
-            PCWSTR(method.as_ptr()),
-            PCWSTR(params.as_ptr()),
-            &done,
-        );
-    }
-}
-
 /// Reloads the page in place the way Chrome does (CDP Page.reload, a real reload):
 /// - normal (F5, Ctrl+R): the page re-checks with the server (Chrome's LOAD_VALIDATE_CACHE),
 ///   other files still come from the cache if they are fresh;
@@ -505,24 +364,6 @@ fn same_document_url(a: &str, b: &str) -> bool {
         })
     };
     matches!((parse(a), parse(b)), (Some(a), Some(b)) if a == b)
-}
-
-#[cfg(windows)]
-unsafe fn set_header_if_present(
-    headers: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2HttpRequestHeaders,
-    name: &str,
-    value: &str,
-) {
-    use wv2core::PCWSTR;
-
-    let wname: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    let name_ptr = PCWSTR(wname.as_ptr());
-    let mut has = wv2win::Win32::Foundation::BOOL::default();
-    if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
-        return;
-    }
-    let wvalue: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-    let _ = headers.SetHeader(name_ptr, PCWSTR(wvalue.as_ptr()));
 }
 
 #[cfg(windows)]
@@ -742,21 +583,10 @@ fn handoff_new_window(
     wv: &WebView,
     args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
 ) -> bool {
-    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-
     unsafe {
         wv.controller()
             .CoreWebView2()
-            .and_then(|core| {
-                args.SetNewWindow(&core)?;
-                // SetNewWindow swaps in the opener's new page, which keeps WebView2's own identity:
-                // the CDP override in set_browser_identity no longer reaches it (re-sending it here or
-                // at NavigationStarting has no effect). Rewrite every request so CSS, images and
-                // fonts match the page. Sites like Liquipedia answer 403 when they differ.
-                let (_, reduced, major) = chromium_versions();
-                rewrite_client_hints_for(&core, reduced, &major, &[COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL]);
-                Ok(())
-            })
+            .and_then(|core| args.SetNewWindow(&core))
             .inspect(|_| {
                 let _ = args.SetHandled(true);
             })
@@ -860,13 +690,11 @@ fn build_popup_content_webview(
         .with_bounds(rect)
         .with_background_color(CONTENT_BG)
         .with_incognito(false)
-        .with_user_agent(&browser_user_agent())
         .with_browser_accelerator_keys(false)
         .with_theme(theme)
         .with_additional_browser_args(browser_args.to_string());
     let wv = builder.with_web_context(web_context).build().ok()?;
     let _ = wv.set_background_color(CONTENT_BG);
-    attach_client_hints_rewrite(&wv);
     Some(wv)
 }
 

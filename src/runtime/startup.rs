@@ -628,6 +628,80 @@ fn cleanup_secondary_webview_profiles(data_dir: &std::path::Path) {
     }
 }
 
+/// Extra windows (`--new-window`) run in their own process but share the main profile, and so
+/// the main window's browser process. Each leaves `windows/<pid>` in the data dir so the main
+/// window knows that browser process is still in use when it closes or starts.
+fn register_secondary_window(data_dir: &std::path::Path) {
+    let dir = data_dir.join("windows");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(std::process::id().to_string()), b"");
+}
+
+/// Other Ventus windows still running on this profile. Markers of closed windows are removed.
+// ponytail: trusts the PID, so a reused PID reads as a live window until it exits.
+#[cfg(windows)]
+fn live_secondary_windows(data_dir: &std::path::Path) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(data_dir.join("windows")) else {
+        return Vec::new();
+    };
+    let me = std::process::id();
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_string_lossy().parse::<u32>().ok()?;
+            if pid == me {
+                return None;
+            }
+            if process_running(pid) {
+                return Some(pid);
+            }
+            let _ = std::fs::remove_file(entry.path());
+            None
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn live_secondary_windows(_data_dir: &std::path::Path) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Closes the other windows the way their X button does, then waits for them to exit. Needed
+/// before a restart that changes the browser args: WebView2 refuses a profile whose running
+/// browser process was started with different args.
+#[cfg(windows)]
+fn close_secondary_windows(data_dir: &std::path::Path) {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
+
+    let pids = live_secondary_windows(data_dir);
+    if pids.is_empty() {
+        return;
+    }
+    unsafe extern "system" fn post_close(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let pids = &*(lparam.0 as *const Vec<u32>);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pids.contains(&pid) && IsWindowVisible(hwnd).as_bool() {
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        BOOL(1)
+    }
+    tracing::info!(target: "ventus::window", count = pids.len(), "closing other windows before restart");
+    unsafe {
+        let _ = EnumWindows(Some(post_close), LPARAM(&pids as *const Vec<u32> as isize));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && pids.iter().any(|&pid| process_running(pid)) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(windows))]
+fn close_secondary_windows(_data_dir: &std::path::Path) {}
+
 #[cfg(windows)]
 fn webview_profile_lock_paths(profile_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![
@@ -723,8 +797,16 @@ fn shutdown_webview2(
     drop(incognito_web_context.take());
     #[cfg(windows)]
     let wait_start = Instant::now();
+    // Another window still runs on this profile's browser process, so it never frees up: a
+    // wait would only stall the close and leave a false crash marker.
     #[cfg(windows)]
-    let free = if crash_sentinel.is_some() {
+    let shared = crash_sentinel
+        .and_then(|sentinel| sentinel.parent())
+        .is_some_and(|data_dir| !live_secondary_windows(data_dir).is_empty());
+    #[cfg(windows)]
+    let free = if shared {
+        true
+    } else if crash_sentinel.is_some() {
         wait_for_webview_profiles_released(profile_roots, WEBVIEW_PROFILE_RELEASE_TIMEOUT)
     } else {
         true
