@@ -334,6 +334,19 @@ mod webview_arg_tests {
     }
 
     #[test]
+    fn content_patches_look_native_and_skip_iframes() {
+        // Bot checks probe toString and marker properties; captcha iframes must stay untouched.
+        let script = content_initialization_script(1.0, "", true, "test-seed", false);
+        assert!(script.contains("if (!isTop || window.__neuraContentBridgeInstalled) return;"));
+        assert!(script.contains("new Proxy(Native, {construct})"));
+        assert!(script.contains("wrapNative(History.prototype, 'pushState'"));
+        assert!(script.contains("try { if (window.top !== window) return; } catch (_) { return; }"));
+        assert!(!script.contains("__neuraFs"));
+        assert!(!script.contains("__neuraPatched"));
+        assert!(!script.contains("window.Notification = VN"));
+    }
+
+    #[test]
     fn content_script_leaves_permission_apis_native() {
         // Permission blocks run in the native PermissionRequested handler; JS overrides
         // reach captcha iframes and give the page away to bot checks.

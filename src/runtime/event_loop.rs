@@ -1214,6 +1214,13 @@
                         }
                         // Fail open on a bounded timeout, with an explicit warning instead of a blank page.
                         load_ubol_pending_pages(gate, &content_views, &state, &rt, &proxy_main, &mut load_watches, &mut load_watch_next);
+                        if !incognito {
+                            for url in held_app_panels.drain() {
+                                if let Some(wv) = app_panel_views.get(&url) {
+                                    let _ = wv.load_url(&url);
+                                }
+                            }
+                        }
                         // The held page only starts loading now: give it the full blank-page budget.
                         if state.content_cover_open {
                             state.content_cover_since = Some(Instant::now());
@@ -2730,6 +2737,18 @@
                             if !app_panel_views.contains_key(&url) {
                                 let panel_id = app_panel_id(&url);
                                 let rect = layout.app_panel_body.unwrap_or(layout.content);
+                                // Same rule as tabs: nothing reaches the network before uBOL is ready.
+                                let sites = ubol_sites(&state);
+                                let hold = state.settings.privacy.ad_blocker_enabled
+                                    && is_web_url(&url)
+                                    && !normal_ubol.failed
+                                    && !ubol_ready(&normal_ubol, &sites)
+                                    && ubol_dir.is_some();
+                                if hold && !normal_ubol.running {
+                                    if let Some(dir) = ubol_dir.as_deref() {
+                                        start_ubol_sync(&mut normal_ubol, false, sites, &chrome, None, dir, &proxy_main, &rt);
+                                    }
+                                }
                                 let ctx = content_web_context.as_mut().unwrap();
                                 match build_content_webview(
                                     &window,
@@ -2742,9 +2761,14 @@
                                     std::sync::Arc::clone(&shared_dl_dir),
                                     &state,
                                     &browser_args,
-                                    true,
+                                    !hold,
                                 ) {
                                     Ok(wv) => {
+                                        if hold {
+                                            held_app_panels.insert(url.clone());
+                                        } else {
+                                            held_app_panels.remove(&url);
+                                        }
                                         app_panel_views.insert(url.clone(), wv);
                                     }
                                     Err(e) => tracing::error!("create app panel view: {}", e),

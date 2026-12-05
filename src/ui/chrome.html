@@ -9777,7 +9777,7 @@ function populateSettingsPanel() {
   setToggleEl('toggle-https-only', priv.https_only !== false);
   setToggleEl('toggle-block-third-party-cookies', priv.block_third_party_cookies !== false);
   setToggleEl('toggle-storage-partitioning', priv.storage_partitioning !== false);
-  setToggleEl('toggle-fingerprint-protection', priv.fingerprint_protection !== false);
+  setToggleEl('toggle-fingerprint-protection', !!priv.fingerprint_protection);
   setToggleEl('toggle-strict-permissions', priv.strict_permissions !== false);
   setToggleEl('toggle-auto-crash-report', priv.auto_crash_report !== false);
   setToggleEl('toggle-beta-channel', !!s.beta_channel);

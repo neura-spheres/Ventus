@@ -36,7 +36,8 @@ fn content_initialization_script(
 (() => {
   let isTop = false;
   try { isTop = window.top === window; } catch (_) {}
-  if (window.__neuraContentBridgeInstalled) return;
+  // Iframes get nothing: captcha and sign-in frames must see an untouched page.
+  if (!isTop || window.__neuraContentBridgeInstalled) return;
   window.__neuraContentBridgeInstalled = true;
   const post = (payload) => {
     try {
@@ -45,7 +46,12 @@ fn content_initialization_script(
       }
     } catch (_) {}
   };
-  if (!isTop) return;
+  // Proxies keep a native function's name, length and "[native code]" toString, so bot
+  // checks that probe these APIs do not see a script-defined replacement.
+  const wrapNative = (obj, name, apply) => {
+    const orig = obj && obj[name];
+    if (typeof orig === 'function') obj[name] = new Proxy(orig, {apply});
+  };
   (() => {
     const Native = window.Notification;
     if (!Native) return;
@@ -78,12 +84,11 @@ fn content_initialization_script(
       post({cmd: 'web_notification', id, title: this.title, body: this.body, icon, origin: location.origin});
       setTimeout(() => this._fire('show'), 0);
     }
-    Object.defineProperty(VN, 'permission', {get: () => Native.permission, configurable: true});
-    VN.requestPermission = function() { try { return Native.requestPermission.apply(Native, arguments); } catch (_) { return Promise.resolve(Native.permission); } };
-    try { VN.maxActions = Native.maxActions; } catch (_) {}
     window.__neuraNotifClick = (id) => { const n = live[id]; if (n) { n._fire('click'); try { window.focus(); } catch (_) {} } };
     window.__neuraNotifClose = (id) => { const n = live[id]; if (n) { n._fire('close'); delete live[id]; } };
-    try { window.Notification = VN; } catch (_) {}
+    // permission, requestPermission and maxActions fall through to the native constructor.
+    const construct = (_, args) => Object.setPrototypeOf(new VN(...args), Native.prototype);
+    try { window.Notification = new Proxy(Native, {construct}); } catch (_) {}
   })();
   const findApi = (() => {
     let q = '';
@@ -432,18 +437,16 @@ fn content_initialization_script(
   setInterval(() => {
     if (location.href !== lastHref) sendLocationChange(false);
   }, 1000);
-  const pushState = history.pushState;
-  history.pushState = function() {
-    const result = pushState.apply(this, arguments);
+  wrapNative(History.prototype, 'pushState', (target, self, args) => {
+    const result = Reflect.apply(target, self, args);
     sendLocationChange(false);
     return result;
-  };
-  const replaceState = history.replaceState;
-  history.replaceState = function() {
-    const result = replaceState.apply(this, arguments);
+  });
+  wrapNative(History.prototype, 'replaceState', (target, self, args) => {
+    const result = Reflect.apply(target, self, args);
     sendLocationChange(true);
     return result;
-  };
+  });
   window.addEventListener('popstate', () => { sendLocationChange(true); });
   setTimeout(sendMetadata, 1200);
 
@@ -511,19 +514,10 @@ fn content_initialization_script(
     post({cmd: 'content_fullscreen_change', active: !!document.fullscreenElement || !!document.webkitFullscreenElement});
   };
   const fsNames = ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'msRequestFullscreen'];
-  const fsName = fsNames.find(name => typeof Element.prototype[name] === 'function');
-  const reqFs = fsName ? Element.prototype[fsName] : null;
-  if (reqFs && !Element.prototype.__neuraFs) {
-    Element.prototype.__neuraFs = true;
-    const reqWrap = function() {
-      post({cmd: 'content_fullscreen_change', active: true});
-      const p = reqFs.apply(this, arguments);
-      return p;
-    };
-    fsNames.forEach(name => {
-      if (typeof Element.prototype[name] === 'function') Element.prototype[name] = reqWrap;
-    });
-  }
+  fsNames.forEach(name => wrapNative(Element.prototype, name, (target, self, args) => {
+    post({cmd: 'content_fullscreen_change', active: true});
+    return Reflect.apply(target, self, args);
+  }));
   document.addEventListener('keydown', function(e) {
     if (e.key === 'F11') {
       e.preventDefault();
@@ -781,6 +775,8 @@ fn privacy_initialization_script(
             serde_json::to_string(fingerprint_seed).unwrap_or_else(|_| "\"\"".to_string());
         r#"
 (() => {
+  // Captcha and sign-in iframes read canvas to verify the browser; noise there fails them.
+  try { if (window.top !== window) return; } catch (_) { return; }
   if (window.__neuraPrivacyFp) return;
   window.__neuraPrivacyFp = true;
   const fpCompat = __X_LOGIN_COMPAT__;
@@ -836,13 +832,13 @@ fn privacy_initialization_script(
     }
     return c;
   };
+  // A Proxy keeps the native name, length and toString, so the patch itself is not a tell.
   const patch = (obj, name, fn) => {
     try {
       const orig = obj && obj[name];
-      if (typeof orig !== 'function' || orig.__neuraPatched) return;
+      if (typeof orig !== 'function') return;
       const wrapped = fn(orig);
-      wrapped.__neuraPatched = true;
-      Object.defineProperty(obj, name, {value: wrapped, configurable:true, writable:true});
+      obj[name] = new Proxy(orig, {apply: (_, self, args) => wrapped.apply(self, args)});
     } catch (_) {}
   };
   patch(window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype, 'getImageData', orig => function() {
