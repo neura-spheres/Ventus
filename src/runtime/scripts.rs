@@ -3,7 +3,6 @@ fn content_initialization_script(
     ad_block_script: &str,
     fingerprint: bool,
     fingerprint_seed: &str,
-    x_login_compat: bool,
 ) -> String {
     let ad_prefix = if ad_block_script.is_empty() {
         String::new()
@@ -13,7 +12,6 @@ fn content_initialization_script(
     let privacy_prefix = privacy_initialization_script(
         fingerprint,
         fingerprint_seed,
-        x_login_compat,
     );
     let script = r#"
 (() => {
@@ -768,7 +766,6 @@ fn content_initialization_script(
 fn privacy_initialization_script(
     fingerprint: bool,
     fingerprint_seed: &str,
-    x_login_compat: bool,
 ) -> String {
     if fingerprint {
         let seed_json =
@@ -779,12 +776,6 @@ fn privacy_initialization_script(
   try { if (window.top !== window) return; } catch (_) { return; }
   if (window.__neuraPrivacyFp) return;
   window.__neuraPrivacyFp = true;
-  const fpCompat = __X_LOGIN_COMPAT__;
-  const fpHost = String(location.hostname || '').toLowerCase();
-  const fpAuthHost = fpHost === 'x.com' || fpHost.endsWith('.x.com') || fpHost === 'twitter.com' || fpHost.endsWith('.twitter.com');
-  const fpPath = String(location.pathname || '/').toLowerCase();
-  const fpAuthPath = fpPath === '/' || fpPath === '/login' || fpPath.startsWith('/i/flow/') || fpPath.startsWith('/account/') || fpPath.startsWith('/oauth/') || fpPath.startsWith('/i/oauth');
-  if (fpCompat && fpAuthHost && fpAuthPath && (location.protocol === 'https:' || location.protocol === 'http:')) return;
   const fpProfileSeed = __FINGERPRINT_SEED__;
   const fpHash = value => {
     let h = 2166136261 >>> 0;
@@ -866,10 +857,6 @@ fn privacy_initialization_script(
 })();
 "#
         .replace("__FINGERPRINT_SEED__", &seed_json)
-        .replace(
-            "__X_LOGIN_COMPAT__",
-            if x_login_compat { "true" } else { "false" },
-        )
     } else {
         String::new()
     }
@@ -880,7 +867,7 @@ mod content_menu_tests {
     use super::*;
 
     fn script() -> String {
-        content_initialization_script(1.0, "", false, "test-seed", false)
+        content_initialization_script(1.0, "", false, "test-seed")
     }
 
     #[test]

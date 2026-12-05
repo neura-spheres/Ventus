@@ -542,9 +542,6 @@ fn ubol_sites(state: &AppState) -> Vec<String> {
         .chain(state.session_ad_block_exceptions.iter().cloned())
         .filter(|host| !host.is_empty())
         .collect();
-    if !state.x_login_compat_tabs.is_empty() {
-        sites.extend(["x.com".to_string(), "twitter.com".to_string()]);
-    }
     sites.sort();
     sites.dedup();
     sites

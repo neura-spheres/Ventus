@@ -138,7 +138,6 @@ fn build_content_webview_once(
             state.ad_block_engine.init_script(),
             privacy.fingerprint_protection,
             state.fingerprint_seed(incognito),
-            state.x_login_compat(tab_id, url),
         ));
     #[cfg(windows)]
     let builder = builder

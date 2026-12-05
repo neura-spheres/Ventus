@@ -17,6 +17,9 @@
   const VERIFY_RULES = [
     {urlFilter: '||s-cdn.anthropic.com/s.js', resourceTypes: ['script']},
     {requestDomains: ['a.hcaptcha.com']},
+    // EasyPrivacy's "/referrer.js" also matches X's sign-in referrer.json; its own exception
+    // only covers the old api.twitter.com host.
+    {urlFilter: '||api.x.com/1.1/onboarding/referrer.json', domainType: 'firstParty'},
   ];
   const VENTUS_RULES = FLAG_PATHS.map(path => ({
     urlFilter: `/v1/${path}^`,

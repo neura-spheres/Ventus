@@ -282,7 +282,7 @@ mod webview_arg_tests {
 
     #[test]
     fn content_keeps_native_ua_data() {
-        let script = content_initialization_script(1.0, "", false, "test-seed", false);
+        let script = content_initialization_script(1.0, "", false, "test-seed");
         assert!(!script.contains("userAgentData"));
     }
 
@@ -301,7 +301,7 @@ mod webview_arg_tests {
 
     #[test]
     fn content_zoom_wheel_runs_before_page_handlers() {
-        let script = content_initialization_script(1.0, "", false, "test-seed", false);
+        let script = content_initialization_script(1.0, "", false, "test-seed");
         assert!(script.contains("window.addEventListener('wheel'"));
         assert!(script.contains("e.stopImmediatePropagation()"));
         assert!(!script.contains("document.addEventListener('wheel'"));
@@ -318,25 +318,16 @@ mod webview_arg_tests {
 
     #[test]
     fn fingerprint_noise_is_stable_for_profile_and_site() {
-        let script = privacy_initialization_script(true, "profile-seed", false);
+        let script = privacy_initialization_script(true, "profile-seed");
         assert!(script.contains("const fpProfileSeed = \"profile-seed\""));
         assert!(script.contains("fpHash(fpProfileSeed + '|' + location.origin)"));
         assert!(!script.contains("Math.random() * 0x7fffffff"));
     }
 
     #[test]
-    fn fingerprint_compatibility_is_limited_to_x_auth_paths() {
-        let script = privacy_initialization_script(true, "profile-seed", true);
-        assert!(script.contains("const fpCompat = true"));
-        assert!(script.contains("const fpAuthHost = fpHost === 'x.com'"));
-        assert!(script.contains("fpPath.startsWith('/i/flow/')"));
-        assert!(!script.contains("fpCompat && fpAuthHost && (location.protocol"));
-    }
-
-    #[test]
     fn content_patches_look_native_and_skip_iframes() {
         // Bot checks probe toString and marker properties; captcha iframes must stay untouched.
-        let script = content_initialization_script(1.0, "", true, "test-seed", false);
+        let script = content_initialization_script(1.0, "", true, "test-seed");
         assert!(script.contains("if (!isTop || window.__neuraContentBridgeInstalled) return;"));
         assert!(script.contains("new Proxy(Native, {construct})"));
         assert!(script.contains("wrapNative(History.prototype, 'pushState'"));
@@ -350,7 +341,7 @@ mod webview_arg_tests {
     fn content_script_leaves_permission_apis_native() {
         // Permission blocks run in the native PermissionRequested handler; JS overrides
         // reach captcha iframes and give the page away to bot checks.
-        let script = content_initialization_script(1.0, "", false, "test-seed", false);
+        let script = content_initialization_script(1.0, "", false, "test-seed");
         assert!(!script.contains("navigator.geolocation.getCurrentPosition ="));
         assert!(!script.contains("navigator.clipboard.read"));
         assert!(!script.contains("Notification.requestPermission ="));
