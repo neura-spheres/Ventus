@@ -3248,6 +3248,9 @@
                 // Another window may have changed settings while this one was in the background.
                 let zoom_before = state.settings.appearance.zoom_level;
                 if state.reload_settings() {
+                    // The permission handler reads this process-local copy, not state.settings.
+                    #[cfg(windows)]
+                    set_permission_policy(&state.settings);
                     let zoom = state.settings.appearance.zoom_level;
                     if zoom != zoom_before {
                         // Same as SetDefaultZoom: tabs with their own zoom keep it.

@@ -223,6 +223,11 @@ impl AppState {
             Ok(settings) => {
                 self.settings = settings;
                 self.settings_saved = merged;
+                // uBOL site exceptions come from the engine; a stale list here would overwrite other windows' exceptions.
+                self.ad_block_engine
+                    .set_enabled(self.settings.privacy.ad_blocker_enabled);
+                self.ad_block_engine
+                    .set_exceptions(self.settings.privacy.ad_blocker_exceptions.clone());
             }
             Err(err) => tracing::error!("settings: stored copy unreadable: {}", err),
         }
