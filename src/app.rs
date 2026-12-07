@@ -2632,6 +2632,7 @@ pub(crate) fn same_nav(expected: &str, actual: &str) -> bool {
         return false;
     };
     host_key(a.host_str()) == host_key(b.host_str())
+        && a.port() == b.port()
         && a.path() == b.path()
         && a.query() == b.query()
 }
@@ -2789,6 +2790,15 @@ fn recover_loading_tab(
         in_flight = state.native_nav_ids.contains_key(&tab_id),
         "recover_loading_tab: stall/failure detected"
     );
+
+    if failed && uses_ip_certificate_interstitial(&recover_url, error_code) {
+        // WebView2 shows its TLS warning after NavigationCompleted returns.
+        clear_loading_favicon_if_host_changed(state, &tab_id, &recover_url);
+        state
+            .tab_manager
+            .replace_tab_nav(&tab_id, &recover_url, "Certificate warning");
+        return stop_failed_load(state, chrome, &tab_id, &key);
+    }
 
     // A load that has reported real progress is alive and already painting. Heavy sites
     // (YouTube, GitHub, Gmail) routinely render well before their navigation's final
@@ -3267,6 +3277,15 @@ fn canceled_nav_status(status: i32) -> bool {
         status,
         WEB_ERROR_UNKNOWN | WEB_ERROR_CONNECTION_ABORTED | WEB_ERROR_OPERATION_CANCELED
     )
+}
+
+fn uses_ip_certificate_interstitial(url: &str, status: i32) -> bool {
+    // WebView2 reports certificate failures with statuses 1 through 5.
+    (1..=5).contains(&status)
+        && url::Url::parse(url).is_ok_and(|url| {
+            url.scheme() == "https"
+                && matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+        })
 }
 
 fn web_security_signature(
@@ -5475,6 +5494,44 @@ mod tests {
         should_record_replace_as_visit,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn navigation_matching_distinguishes_ports_on_the_same_host() {
+        assert!(!super::same_nav(
+            "https://192.0.2.1:8443/admin",
+            "https://192.0.2.1:9443/admin"
+        ));
+        assert!(!super::same_nav(
+            "https://[2001:db8::1]:8443/",
+            "https://[2001:db8::1]/"
+        ));
+        assert!(super::same_nav(
+            "https://192.0.2.1:443/admin",
+            "https://192.0.2.1/admin"
+        ));
+        assert!(super::same_nav(
+            "http://www.example.com/admin",
+            "https://example.com/admin"
+        ));
+    }
+
+    #[test]
+    fn ip_certificate_interstitial_covers_ipv4_and_ipv6() {
+        for url in ["https://192.0.2.1/", "https://[2001:db8::1]:8443/admin"] {
+            for status in 1..=5 {
+                assert!(super::uses_ip_certificate_interstitial(url, status));
+            }
+            assert!(!super::uses_ip_certificate_interstitial(url, 12));
+        }
+        assert!(!super::uses_ip_certificate_interstitial(
+            "https://example.com/",
+            5
+        ));
+        assert!(!super::uses_ip_certificate_interstitial(
+            "http://192.0.2.1/",
+            5
+        ));
+    }
 
     #[test]
     fn crash_starved_load_reloads_inside_the_window() {

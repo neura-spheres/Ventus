@@ -10902,7 +10902,14 @@ function siteHostLabel(url) {
   }
 }
 function siteConnection(url) {
-  if (url && url.startsWith('https://')) return {cls:'secure', label:'Connection is secure', sub:'Your data is encrypted on this page'};
+  if (url && url.startsWith('https://')) {
+    const origin = siteOrigin(url);
+    // WebView2 can continue to an IP address after the user accepts its certificate warning.
+    if (/^https:\/\/(?:\[[0-9a-f:]+\]|(?:\d+\.){3}\d+)(?::\d+)?$/i.test(origin)) {
+      return {cls:'info', label:'HTTPS connection'};
+    }
+    return {cls:'secure', label:'Connection is secure', sub:'Your data is encrypted on this page'};
+  }
   if (url && url.startsWith('http://')) return {cls:'warn', label:'Connection is not secure', sub:'This page uses HTTP'};
   if (url && url.startsWith('file://')) return {cls:'info', label:'Local file', sub:'Opened from your device'};
   if (url && url.startsWith('neura://')) return {cls:'info', label:'Ventus page', sub:'Built into the browser'};
@@ -10942,15 +10949,15 @@ function siteInfoSvg(kind) {
 function updateSiteInfoButton(url) {
   const btn = document.getElementById('site-info-btn');
   if (!btn) return;
+  const c = siteConnection(url);
   let cls = 'other';
-  if (url && url.startsWith('https://')) cls = 'secure';
-  else if (url && url.startsWith('http://')) cls = 'insecure';
+  if (c.cls === 'secure') cls = 'secure';
+  else if (c.cls === 'warn') cls = 'insecure';
   else if (url && url.startsWith('neura://')) cls = 'internal';
   btn.className = 'site-info-btn ' + cls;
-  btn.draggable = cls === 'secure' || cls === 'insecure';
+  btn.draggable = !!siteOrigin(url);
   if (btn.draggable) btn.dataset.navUrl = url;
   else delete btn.dataset.navUrl;
-  const c = siteConnection(url);
   btn.title = c.label;
 }
 function toggleSiteInfo() {
@@ -11028,7 +11035,7 @@ function renderSiteInfoPopover() {
   <div class="site-pop-section">
     <div class="site-pop-row">
       <div class="site-pop-icon ${connIcon}">${siteInfoSvg(connIcon)}</div>
-      <div class="site-pop-main"><div class="site-pop-label">${escHtml(c.label)}</div><div class="site-pop-sub">${escHtml(c.sub)}</div></div>
+      <div class="site-pop-main"><div class="site-pop-label">${escHtml(c.label)}</div>${c.sub ? `<div class="site-pop-sub">${escHtml(c.sub)}</div>` : ''}</div>
       <button class="site-pop-action" onclick="closeSiteInfo();openSettings('privacy')">Settings</button>
     </div>
   </div>
