@@ -378,8 +378,8 @@ button,input,select,textarea{font-family:var(--font)}
   display:flex;align-items:flex-end;gap:3px;padding:0 8px;
 }
 #horizontal-tab-list .tab-item{
-  width:var(--horizontal-tab-width,154px);min-width:72px;max-width:154px;height:30px;min-height:30px;margin-bottom:4px;
-  flex:0 0 var(--horizontal-tab-width,154px);padding:0 9px;gap:7px;border-radius:8px;
+  width:var(--horizontal-tab-width,200px);min-width:72px;max-width:200px;height:30px;min-height:30px;margin-bottom:4px;
+  flex:0 0 var(--horizontal-tab-width,200px);padding:0 9px;gap:7px;border-radius:8px;
   border:1px solid transparent;background:transparent;
   transition:transform .18s cubic-bezier(.2,.8,.25,1),opacity .14s ease,width .2s cubic-bezier(.2,.75,.25,1),flex-basis .2s cubic-bezier(.2,.75,.25,1),background var(--transition),border-color var(--transition),box-shadow var(--transition);
 }
@@ -393,7 +393,7 @@ button,input,select,textarea{font-family:var(--font)}
   background:rgba(0,0,0,0.22);
 }
 #horizontal-tab-list .tab-info{display:flex;align-items:center;min-width:0}
-#horizontal-tab-list .tab-title{font-size:12px;line-height:1.2;color:var(--text-muted)}
+#horizontal-tab-list .tab-title{font-size:13px;line-height:1.2;color:var(--text-muted)}
 #horizontal-tab-list .tab-item.active .tab-title{color:var(--text)}
 #horizontal-tab-list .tab-url{display:none}
 #horizontal-tab-list .tab-close{opacity:0}
@@ -449,7 +449,7 @@ button,input,select,textarea{font-family:var(--font)}
   cursor:pointer;flex:0 0 30px;transition:background var(--transition),color var(--transition),transform .2s cubic-bezier(.2,.75,.25,1);
 }
 .horizontal-new-tab:hover{background:var(--soft-btn-bg-hover);color:var(--text)}
-#horizontal-tab-list .tab-item.tab-enter{animation:horizontal-tab-in .24s cubic-bezier(.2,.8,.25,1)}
+#horizontal-tab-list .tab-item.tab-enter{animation:horizontal-tab-in .26s cubic-bezier(.2,.8,.25,1);transform-origin:left center}
 .horizontal-tab-ghost{
   position:absolute;height:32px;min-height:32px;display:flex;align-items:center;gap:7px;
   padding:0 9px;border:1px solid var(--chrome-border);border-radius:9px;
@@ -458,12 +458,12 @@ button,input,select,textarea{font-family:var(--font)}
   transform-origin:center;transition:opacity .18s ease,transform .22s cubic-bezier(.4,0,1,1),width .22s cubic-bezier(.4,0,1,1),padding .22s ease;
 }
 .horizontal-tab-ghost .tab-info{display:flex;align-items:center;min-width:0;flex:1}
-.horizontal-tab-ghost .tab-title{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.horizontal-tab-ghost .tab-title{font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .horizontal-tab-ghost .tab-url,.horizontal-tab-ghost .tab-close{display:none}
 .horizontal-tab-ghost.leaving{width:0!important;padding-left:0;padding-right:0;opacity:0;transform:translateY(-2px) scale(.82)}
 @keyframes horizontal-tab-in{
-  from{opacity:0;transform:translateY(-3px) scale(.84)}
-  to{opacity:1;transform:translateY(0) scale(1)}
+  from{opacity:0;transform:translateX(-70%) scale(.9)}
+  to{opacity:1;transform:translateX(0) scale(1)}
 }
 @media(max-width:760px){
   .horizontal-workspace-name,.horizontal-workspace-chevron{display:none}
@@ -7795,7 +7795,7 @@ function sizeHorizontalTabs() {
   const gaps = tabs.length * 3;
   const available = scroll.clientWidth - 16 - pinned * 34 - 30 - gaps;
   const width = normal > 0
-    ? Math.max(72, Math.min(154, Math.floor(available / normal)))
+    ? Math.max(72, Math.min(200, Math.floor(available / normal)))
     : 72;
   list.style.setProperty('--horizontal-tab-width', width + 'px');
   list.classList.toggle('narrow-tabs', width < 96);
