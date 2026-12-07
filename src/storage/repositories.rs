@@ -1076,6 +1076,22 @@ mod tests {
     use crate::storage::{database, migrations};
 
     #[test]
+    fn save_session_writes_workspace_table_read_at_startup() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut ws = Workspace::default();
+        ws.accent_color = "#3b82f6".to_string();
+        let tab = Tab::new(ws.id.clone(), "https://example.com");
+
+        save_session(&conn, &[ws.clone()], &ws.id, &[tab.clone()], Some(&tab.id)).unwrap();
+
+        let saved = list_workspaces(&conn).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, ws.id);
+        assert_eq!(saved[0].accent_color, "#3b82f6");
+    }
+
+    #[test]
     fn session_round_trips_browser_state() {
         let conn = database::in_memory().unwrap();
         migrations::run(&conn).unwrap();

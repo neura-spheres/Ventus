@@ -45,6 +45,18 @@ impl TabManager {
             .find(|w| w.id == self.active_workspace_id)
     }
 
+    /// Swaps the fresh startup workspace for the saved ones and moves startup tabs into the first.
+    pub fn adopt_workspaces(&mut self, saved: Vec<Workspace>) {
+        let Some(ws_id) = saved.first().map(|ws| ws.id.clone()) else {
+            return;
+        };
+        for tab in &mut self.tabs {
+            tab.workspace_id = ws_id.clone();
+        }
+        self.active_workspace_id = ws_id;
+        self.workspaces = saved;
+    }
+
     pub fn add_workspace(
         &mut self,
         name: impl Into<String>,
@@ -510,6 +522,23 @@ mod tests {
             tab.forward_stack,
             vec!["https://www.youtube.com/watch?v=abc"]
         );
+    }
+
+    #[test]
+    fn adopt_workspaces_keeps_saved_color_and_rehomes_startup_tab() {
+        let mut tabs = TabManager::new();
+        let mut main = Workspace::default();
+        main.accent_color = "#3b82f6".to_string();
+        let main_id = main.id.clone();
+
+        tabs.adopt_workspaces(vec![main, Workspace::new("Work", false, None)]);
+
+        assert_eq!(tabs.active_workspace_id, main_id);
+        assert_eq!(tabs.active_workspace().unwrap().accent_color, "#3b82f6");
+        assert!(tabs.tabs.iter().all(|t| t.workspace_id == main_id));
+
+        tabs.adopt_workspaces(Vec::new());
+        assert_eq!(tabs.workspaces.len(), 2);
     }
 
     #[test]

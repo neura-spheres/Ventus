@@ -590,6 +590,10 @@ pub fn run() {
                 );
             }
         }
+    } else {
+        // Workspaces persist across launches even when tabs do not.
+        let saved = repositories::list_workspaces(&state.conn).unwrap_or_default();
+        state.tab_manager.adopt_workspaces(saved);
     }
 
     if matches!(
