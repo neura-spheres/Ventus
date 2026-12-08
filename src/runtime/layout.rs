@@ -324,6 +324,18 @@ fn arm_cover_watch(
     });
 }
 
+fn arm_newtab_hold_watch(
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    id: u64,
+) {
+    let proxy = proxy.clone();
+    rt.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(NEWTAB_HOLD_MAX_MS)).await;
+        let _ = proxy.send_event(AppEvent::NewtabHoldTimeout { id });
+    });
+}
+
 fn arm_app_panel_sleep(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
@@ -2018,17 +2030,12 @@ fn sync_content_views(
         return;
     }
 
+    let held = state.held_content_id_for_sync();
     for (id, wv) in content_views {
-        if id == active_id {
+        if (id == active_id && !active_is_neura_page) || held == Some(id.as_str()) {
             continue;
         }
         let _ = wv.set_visible(false);
-    }
-
-    if active_is_neura_page {
-        if let Some(wv) = content_views.get(active_id) {
-            let _ = wv.set_visible(false);
-        }
     }
 }
 

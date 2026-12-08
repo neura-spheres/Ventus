@@ -599,6 +599,23 @@
                 );
             }
 
+            Event::UserEvent(
+                AppEvent::Chrome(ChromeCommand::NewtabPainted { id })
+                | AppEvent::NewtabHoldTimeout { id },
+            ) => {
+                if let Some(tab_id) = state.release_held_content(id) {
+                    let still_active_content = state
+                        .tab_manager
+                        .active_tab()
+                        .is_some_and(|tab| tab.id == tab_id && !tab.is_neura_page());
+                    if !still_active_content {
+                        if let Some(wv) = content_views.get(&tab_id) {
+                            let _ = wv.set_visible(false);
+                        }
+                    }
+                }
+            }
+
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowClose)) => {
                 tracing::info!(target: "ventus::window", action = "close", "window action");
                 let _ = window.set_visible(false);
@@ -722,6 +739,7 @@
                         let hwnd = webview_hwnd(&wv);
                         content_views.insert(tab_id.clone(), wv);
                         track_content_hwnd(hwnd, &tab_id, &mut content_hwnds);
+                        state.clear_held_content();
                         state.push_state_to_chrome(&chrome);
                         apply_layout(
                             &chrome,
@@ -880,6 +898,7 @@
                 }
                 if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                     drop_content_view(&mut content_views, &tab_id);
+                    state.clear_held_content_if(&tab_id);
                     content_hwnds.remove(&tab_id);
                     suspended_tabs.remove(&tab_id);
                     clear_load_watches(&mut load_watches, &tab_id);
@@ -887,6 +906,7 @@
                     return;
                 }
                 drop_content_view(&mut content_views, &tab_id);
+                state.clear_held_content_if(&tab_id);
                 content_hwnds.remove(&tab_id);
                 suspended_tabs.remove(&tab_id);
                 clear_load_watches(&mut load_watches, &tab_id);
@@ -1425,7 +1445,22 @@
                 );
                 let cover_before = state.content_cover_open;
                 let app_was_open = state.app_sidebar_open;
+                let shown_before = (!chrome_owns_content(&state))
+                    .then(|| state.tab_manager.active_tab())
+                    .flatten()
+                    .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
+                    .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                let (new_hold, entered_new_tab) = state.update_held_content(shown_before);
+                if entered_new_tab {
+                    let _ = chrome.focus();
+                }
+                if let Some(hold_id) = new_hold {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.ackNewtabHold({hold_id})"
+                    ));
+                    arm_newtab_hold_watch(&rt, &proxy_main, hold_id);
+                }
                 if perf_settings_changed {
                     let enabled = state.settings.performance.memory_saver_enabled;
                     let sites = &state.settings.performance.always_keep_active_sites;
@@ -1774,6 +1809,7 @@
                         }
                         TabAction::Remove(id) => {
                             drop_content_view(&mut content_views, &id);
+                            state.clear_held_content_if(&id);
                             content_hwnds.remove(&id);
                             suspended_tabs.remove(&id);
                             clear_load_watches(&mut load_watches, &id);
@@ -1789,6 +1825,7 @@
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
                                 drop_content_view(&mut content_views, &id);
+                                state.clear_held_content_if(&id);
                                 content_hwnds.remove(&id);
                                 suspended_tabs.remove(&id);
                                 clear_load_watches(&mut load_watches, &id);
@@ -1804,6 +1841,7 @@
                         }
                         TabAction::DropContent { tab_id } => {
                             drop_content_view(&mut content_views, &tab_id);
+                            state.clear_held_content_if(&tab_id);
                             content_hwnds.remove(&tab_id);
                             clear_load_watches(&mut load_watches, &tab_id);
                             apply_layout(
@@ -1945,6 +1983,7 @@
                         }
                         TabAction::ShowErrorPage { tab_id } => {
                             drop_content_view(&mut content_views, &tab_id);
+                            state.clear_held_content_if(&tab_id);
                             content_hwnds.remove(&tab_id);
                             suspended_tabs.remove(&tab_id);
                             clear_load_watches(&mut load_watches, &tab_id);
@@ -2048,7 +2087,9 @@
                         TabAction::ContentNavigate(url) => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 if url.starts_with("neura://") {
-                                    drop_content_view(&mut content_views, id);
+                                    let id = id.clone();
+                                    drop_content_view(&mut content_views, &id);
+                                    state.clear_held_content_if(&id);
                                     apply_layout(
                                         &chrome,
                                         chrome_hwnd,
@@ -2412,6 +2453,7 @@
                                 .pending_nav_urls
                                 .insert(tab_id.clone(), url.clone());
                             drop_content_view(&mut content_views, &tab_id);
+                            state.clear_held_content_if(&tab_id);
                             content_hwnds.remove(&tab_id);
                             suspended_tabs.remove(&tab_id);
                             clear_load_watches(&mut load_watches, &tab_id);
@@ -3238,6 +3280,7 @@
                     hide_popup_shadow();
                     if !state.minimized {
                         state.minimized = true;
+                        state.clear_held_content();
                         let low_mem = state.settings.performance.memory_saver_enabled;
                         suspend_all_for_minimize(
                             &chrome,

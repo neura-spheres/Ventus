@@ -884,6 +884,7 @@ fn trim_tab_memory(
             .iter()
             .filter(|tab| {
                 tab.id != active
+                    && state.held_content.as_ref().map(|h| h.tab_id.as_str()) != Some(tab.id.as_str())
                     && !tab.is_neura_page()
                     && (trim_critical || tab.status != crate::browser::tab::TabStatus::Loading)
                     && !keep_alive(tab)
@@ -960,6 +961,7 @@ fn discard_content_view(
     state: &mut AppState,
 ) {
     content_views.remove(id);
+    state.clear_held_content_if(id);
     content_hwnds.remove(id);
     suspended_tabs.remove(id);
     clear_load_watches(load_watches, id);

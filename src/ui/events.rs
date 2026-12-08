@@ -500,6 +500,9 @@ pub enum ChromeCommand {
     SendReport {
         message: String,
     },
+    NewtabPainted {
+        id: u64,
+    },
 }
 
 impl ChromeCommand {
@@ -514,7 +517,8 @@ impl ChromeCommand {
             | ChromeCommand::SidebarAutoClose
             | ChromeCommand::SidebarClipWidth { .. }
             | ChromeCommand::SuggestionOverlay { .. }
-            | ChromeCommand::ContentPointerDown => None,
+            | ChromeCommand::ContentPointerDown
+            | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
             ChromeCommand::NavigateFromOverlay { .. } => Some("navigate_overlay"),
             ChromeCommand::ContinueHttp { .. } => Some("continue_http"),
@@ -705,6 +709,11 @@ pub enum AppEvent {
     /// arrive. `id` is matched against the latest armed watchdog so stale timers
     /// no-op.
     CoverWatchdog {
+        id: u64,
+    },
+    /// Timer-driven fallback for `held_content` in case `NewtabPainted` never arrives
+    /// (e.g. `rAF` paused while occluded). Stale `id`s no-op.
+    NewtabHoldTimeout {
         id: u64,
     },
     Shortcut {
@@ -1137,6 +1146,7 @@ impl AppEvent {
             AppEvent::SaveSession { .. } => "save_session",
             AppEvent::AppPanelSleep { .. } => "app_panel_sleep",
             AppEvent::CoverWatchdog { .. } => "cover_watchdog",
+            AppEvent::NewtabHoldTimeout { .. } => "newtab_hold_timeout",
             AppEvent::Shortcut { .. } => "shortcut",
             AppEvent::FindResult { .. } => "find_result",
             AppEvent::ContentNav { .. } => "content_nav",

@@ -6629,6 +6629,7 @@ document.getElementById('devtools-divider').addEventListener('keydown', event =>
 let _liveRates = null;   // {USD:1, EUR:0.92, IDR:15700, ...} keyed UPPERCASE
 let _liveRatesTs = 0;    // Date.now() when last fetched
 const _RATES_TTL = 3600_000; // 1 hour
+let newtabHoldId = 0;
 
 window.__neura = {
   setDevtoolsLayout(layout) {
@@ -6805,6 +6806,13 @@ window.__neura = {
   finishLoadProgress() { setAddressLoading(false); },
   showContentLoading() { setContentLoading(true); },
   hideContentLoading() { setContentLoading(false); },
+  ackNewtabHold(id) {
+    newtabHoldId = id;
+    // Rust keeps the previous page visible under us until this frame is on screen; hiding it late is invisible.
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(() => {
+      if (newtabHoldId === id) send('NewtabPainted', { id });
+    }, 100)));
+  },
   setUrl(url, title) {
     if (findOpen && url !== state.active_url) closeFindBar(true, findLastTabId || state.active_tab_id);
     if (url !== state.active_url) translateLang = null;

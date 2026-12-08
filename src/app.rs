@@ -54,6 +54,13 @@ pub struct ChromeClipRect {
     pub flat_top: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldContent {
+    pub tab_id: String,
+    pub is_incognito: bool,
+    pub seq: u64,
+}
+
 pub struct AppState {
     pub tab_manager: TabManager,
     pub downloads: DownloadManager,
@@ -81,6 +88,10 @@ pub struct AppState {
     pub content_cover_open: bool,
     /// When the loading cover last appeared (or a held page was released under it).
     pub content_cover_since: Option<std::time::Instant>,
+    /// Page left visible under the transparent chrome until the new tab has painted
+    /// (`NewtabPainted` or `NewtabHoldTimeout`), so the dark window background never shows in between.
+    pub held_content: Option<HeldContent>,
+    pub held_content_seq: u64,
     pub minimized: bool,
     pub pending_update_url: Option<String>,
     pub pending_update_version: Option<String>,
@@ -327,6 +338,8 @@ impl AppState {
             suggestion_overlay_rects: HashMap::new(),
             content_cover_open: false,
             content_cover_since: None,
+            held_content: None,
+            held_content_seq: 0,
             minimized: false,
             pending_update_url: None,
             update_progress: None,
@@ -551,6 +564,88 @@ impl AppState {
             "window.__neura&&window.__neura.hideContentLoading&&window.__neura.hideContentLoading()"
         };
         let _ = chrome.evaluate_script(js);
+    }
+
+    pub fn active_is_new_tab(&self) -> bool {
+        self.tab_manager
+            .active_tab()
+            .is_some_and(|tab| tab.url == crate::browser::tab::Tab::new_tab_url())
+    }
+
+    pub fn active_is_incognito(&self) -> bool {
+        self.tab_manager
+            .active_workspace()
+            .is_some_and(|w| w.is_incognito)
+    }
+
+    pub fn clear_held_content(&mut self) {
+        self.held_content = None;
+    }
+
+    pub fn clear_held_content_if(&mut self, tab_id: &str) {
+        if self
+            .held_content
+            .as_ref()
+            .is_some_and(|h| h.tab_id == tab_id)
+        {
+            self.held_content = None;
+        }
+    }
+
+    pub fn release_held_content(&mut self, seq: u64) -> Option<String> {
+        if self.held_content.as_ref().is_some_and(|h| h.seq == seq) {
+            self.held_content.take().map(|h| h.tab_id)
+        } else {
+            None
+        }
+    }
+
+    /// An incognito page may only show under an incognito new tab, and the tab must still hold real content.
+    fn can_hold(&self, tab_id: &str, is_incognito: bool) -> bool {
+        (!is_incognito || self.active_is_incognito())
+            && self
+                .tab_manager
+                .get_tab(tab_id)
+                .is_some_and(|t| !t.is_neura_page())
+    }
+
+    pub fn held_content_id_for_sync(&self) -> Option<&str> {
+        let held = self.held_content.as_ref()?;
+        (!self.minimized
+            && self.active_is_new_tab()
+            && self.can_hold(&held.tab_id, held.is_incognito))
+        .then_some(held.tab_id.as_str())
+    }
+
+    /// Updates `held_content` after an event mutates tab/workspace state.
+    /// Returns `(new_hold_seq, entered_new_tab_from_content)`.
+    pub fn update_held_content(
+        &mut self,
+        shown_before: Option<(String, bool)>,
+    ) -> (Option<u64>, bool) {
+        if !self.active_is_new_tab() || self.minimized {
+            self.held_content = None;
+            return (None, false);
+        }
+        if self.held_content_id_for_sync().is_none() {
+            self.held_content = None;
+        }
+        let Some((prev_id, prev_incognito)) = shown_before else {
+            return (None, false);
+        };
+        if self.can_hold(&prev_id, prev_incognito) {
+            self.held_content_seq = self.held_content_seq.wrapping_add(1).max(1);
+            let seq = self.held_content_seq;
+            self.held_content = Some(HeldContent {
+                tab_id: prev_id,
+                is_incognito: prev_incognito,
+                seq,
+            });
+            (Some(seq), true)
+        } else {
+            self.held_content = None;
+            (None, true)
+        }
     }
 
     pub fn push_newtab_wallpaper_to_chrome(&self, chrome: &WebView) {
@@ -6479,5 +6574,172 @@ mod settings_merge_tests {
             merge_setting_changes(&base, &base.clone(), stored.clone()),
             stored
         );
+    }
+}
+
+#[cfg(test)]
+mod held_content_tests {
+    use super::AppState;
+    use crate::config::AppSettings;
+    use rusqlite::Connection;
+
+    fn test_state() -> AppState {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        let _ = crate::storage::migrations::run(&conn);
+        let dir = std::env::temp_dir().join(format!("ventus-hold-test-{}", uuid::Uuid::new_v4()));
+        let state = AppState::new(
+            conn,
+            AppSettings::default(),
+            &dir,
+            "dev".into(),
+            "sess".into(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        state
+    }
+
+    #[test]
+    fn normal_content_to_newtab_holds_and_ignores_stale_release() {
+        let mut state = test_state();
+        let tab_a = state
+            .tab_manager
+            .new_tab(Some("https://example.com"))
+            .id
+            .clone();
+        let _newtab_1 = state.tab_manager.new_tab(None).id.clone();
+
+        let (seq1, entered) = state.update_held_content(Some((tab_a.clone(), false)));
+        let seq1 = seq1.expect("should hold tab A");
+        assert!(entered);
+        assert_eq!(state.held_content_id_for_sync(), Some(tab_a.as_str()));
+
+        // Switch to tab B, then open a second new tab -> seq2 supersedes seq1.
+        let tab_b = state
+            .tab_manager
+            .new_tab(Some("https://rust-lang.org"))
+            .id
+            .clone();
+        let (none, entered) = state.update_held_content(None);
+        assert!(none.is_none() && !entered);
+        assert_eq!(state.held_content_id_for_sync(), None);
+
+        let _newtab_2 = state.tab_manager.new_tab(None).id.clone();
+        let (seq2, entered) = state.update_held_content(Some((tab_b.clone(), false)));
+        let seq2 = seq2.expect("should hold tab B");
+        assert!(entered);
+        assert_ne!(seq1, seq2);
+
+        // Stale ack from seq1 must not hide tab B.
+        assert_eq!(state.release_held_content(seq1), None);
+        assert_eq!(state.held_content_id_for_sync(), Some(tab_b.as_str()));
+
+        // Matching ack releases tab B.
+        assert_eq!(state.release_held_content(seq2), Some(tab_b));
+        assert_eq!(state.held_content_id_for_sync(), None);
+    }
+
+    #[test]
+    fn incognito_isolation_and_deleted_workspace_fail_closed() {
+        let mut state = test_state();
+        let normal_ws = state.tab_manager.active_workspace_id.clone();
+        let incog_ws = state
+            .tab_manager
+            .add_workspace("Private", true, None)
+            .id
+            .clone();
+        assert!(state.tab_manager.switch_workspace(&incog_ws));
+
+        let incog_tab = state
+            .tab_manager
+            .new_tab(Some("https://secret.test"))
+            .id
+            .clone();
+        let _incog_newtab = state.tab_manager.new_tab(None).id.clone();
+
+        // Incognito -> incognito newtab holds.
+        let (seq, entered) = state.update_held_content(Some((incog_tab.clone(), true)));
+        assert!(seq.is_some() && entered);
+        assert_eq!(state.held_content_id_for_sync(), Some(incog_tab.as_str()));
+
+        // Deleting the incognito workspace lands on the normal workspace's newtab;
+        // held_content must fail closed even though tab_is_incognito(incog_tab) is now false.
+        assert!(state.tab_manager.delete_workspace(&incog_ws));
+        assert_eq!(state.tab_manager.active_workspace_id, normal_ws);
+        assert_eq!(state.held_content_id_for_sync(), None);
+        let (seq_after, _) = state.update_held_content(None);
+        assert!(seq_after.is_none());
+        assert!(state.held_content.is_none());
+
+        // Direct switch from incognito content -> normal newtab never holds, still focuses chrome.
+        let incog_ws2 = state
+            .tab_manager
+            .add_workspace("Private 2", true, None)
+            .id
+            .clone();
+        assert!(state.tab_manager.switch_workspace(&incog_ws2));
+        let incog_tab2 = state
+            .tab_manager
+            .new_tab(Some("https://secret2.test"))
+            .id
+            .clone();
+        assert!(state.tab_manager.switch_workspace(&normal_ws));
+        let (seq_cross, entered_cross) = state.update_held_content(Some((incog_tab2, true)));
+        assert!(seq_cross.is_none());
+        assert!(entered_cross);
+        assert_eq!(state.held_content_id_for_sync(), None);
+    }
+
+    #[test]
+    fn closed_or_in_tab_navigated_to_newtab_is_not_held() {
+        let mut state = test_state();
+        let tab_a = state
+            .tab_manager
+            .new_tab(Some("https://example.com"))
+            .id
+            .clone();
+        state.tab_manager.close_tab(&tab_a);
+        let (seq, entered) = state.update_held_content(Some((tab_a, false)));
+        assert!(seq.is_none());
+        assert!(entered);
+        assert!(state.held_content.is_none());
+
+        let tab_b = state
+            .tab_manager
+            .new_tab(Some("https://example.org"))
+            .id
+            .clone();
+        if let Some(t) = state.tab_manager.get_tab_mut(&tab_b) {
+            t.url = crate::browser::tab::Tab::new_tab_url().to_string();
+        }
+        let (seq, entered) = state.update_held_content(Some((tab_b, false)));
+        assert!(seq.is_none());
+        assert!(entered);
+        assert!(state.held_content.is_none());
+    }
+
+    #[test]
+    fn non_newtab_neura_page_and_minimize_clear_hold() {
+        let mut state = test_state();
+        let tab_a = state
+            .tab_manager
+            .new_tab(Some("https://example.com"))
+            .id
+            .clone();
+        let _newtab = state.tab_manager.new_tab(None).id.clone();
+        let (seq, _) = state.update_held_content(Some((tab_a.clone(), false)));
+        assert!(seq.is_some());
+
+        // Minimizing suppresses and clears the hold.
+        state.minimized = true;
+        assert_eq!(state.held_content_id_for_sync(), None);
+        state.update_held_content(None);
+        assert!(state.held_content.is_none());
+
+        // Switching to neura://apps (not neura://newtab) clears any hold.
+        state.minimized = false;
+        let _apps = state.tab_manager.new_tab(Some("neura://apps")).id.clone();
+        let (seq, entered) = state.update_held_content(Some((tab_a, false)));
+        assert!(seq.is_none() && !entered);
+        assert!(state.held_content.is_none());
     }
 }

@@ -67,6 +67,7 @@ const LOAD_STALL_AFTER: u64 = 6;
 const BLACK_PROBE_AFTER: u64 = 3;
 const SPA_STALL_AFTER: u64 = 10;
 const COVER_MAX_MS: u64 = 1000;
+const NEWTAB_HOLD_MAX_MS: u64 = 450;
 const APP_PANEL_SLEEP_AFTER: Duration = Duration::from_secs(30);
 const TAB_SLEEP_CHECK_EVERY: Duration = Duration::from_secs(10);
 const TAB_SLEEP_CHECK_FAST: Duration = Duration::from_secs(5);
