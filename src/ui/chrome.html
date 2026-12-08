@@ -50,6 +50,18 @@
   --primary-btn-bg-active:#ececf0;
   --primary-btn-text:#1d1d1f;
   --primary-btn-border:rgba(255,255,255,0.72);
+  --ctrl-h:36px;
+  --btn-p-bg:linear-gradient(180deg,#ffffff,#e9e9ef);
+  --btn-p-hov:linear-gradient(180deg,#f5f6ff,#e0e4ff);
+  --btn-p-act:linear-gradient(180deg,#e4e7ff,#d5dafc);
+  --btn-p-txt:#141418;
+  --btn-p-bd:rgba(255,255,255,0.18);
+  --btn-s-bg:linear-gradient(180deg,#27272e,#1f1f24);
+  --btn-s-hov:linear-gradient(180deg,#2e2e38,#24242d);
+  --btn-s-act:linear-gradient(180deg,#222229,#1b1b21);
+  --btn-s-bd:rgba(255,255,255,0.11);
+  --btn-s-inset:rgba(255,255,255,0.07);
+  --btn-s-hov-txt:#eef0ff;
   --zoom-reset-bg:#ffffff;
   --zoom-reset-text:#111111;
   --danger-btn-text:#ffffff;
@@ -173,6 +185,17 @@
   --primary-btn-bg-active:#09090b;
   --primary-btn-text:#ffffff;
   --primary-btn-border:rgba(0,0,0,0.12);
+  --btn-p-bg:linear-gradient(180deg,#27272a,#141417);
+  --btn-p-hov:linear-gradient(180deg,#3730a3,#262078);
+  --btn-p-act:linear-gradient(180deg,#2e2689,#1e1863);
+  --btn-p-txt:#ffffff;
+  --btn-p-bd:rgba(0,0,0,0.16);
+  --btn-s-bg:linear-gradient(180deg,#ffffff,#f3f3f7);
+  --btn-s-hov:linear-gradient(180deg,#f8f8ff,#eceeff);
+  --btn-s-act:linear-gradient(180deg,#eceeff,#e1e4ff);
+  --btn-s-bd:#d6d6e0;
+  --btn-s-inset:rgba(255,255,255,0.85);
+  --btn-s-hov-txt:#3730a3;
   --zoom-reset-bg:#18181b;
   --zoom-reset-text:#ffffff;
   --danger-btn-text:#ffffff;
@@ -833,16 +856,7 @@ button,input,select,textarea{font-family:var(--font)}
 .site-pop-label{font-size:12.5px;font-weight:550;letter-spacing:-0.01em;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .site-pop-sub{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .site-pop-divider{height:1px;background:var(--border-subtle);margin:2px 0}
-.site-perm-select{
-  min-width:78px;height:26px;border-radius:6px;
-  border:1px solid var(--border-subtle);
-  background:var(--bg-card);
-  color:var(--text);
-  font-size:11.5px;font-weight:500;
-  outline:none;
-  padding:0 7px;
-}
-.site-perm-select:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-dim)}
+.site-perm-select{min-width:96px}
 .site-pop-action{border:none;background:transparent;color:var(--accent);font-size:12px;font-weight:500;cursor:pointer;padding:5px 8px;border-radius:6px;white-space:nowrap}
 .site-pop-action:hover{background:var(--bg-hover)}
 .default-perms{margin:0 0 12px;padding:10px 12px;background:var(--bg);border-radius:var(--radius-sm);border:1px solid var(--border-subtle)}
@@ -1978,8 +1992,8 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 }
 .ai-attachment-kind{font-size:9px;font-weight:750;letter-spacing:.05em;color:var(--accent);text-transform:uppercase}
 .ai-attachment-name{font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ai-attachment-remove{border:0;background:transparent;color:var(--ai-muted);cursor:pointer;padding:0;font-size:15px;line-height:1}
-.ai-attachment-remove:hover{color:var(--text)}
+.ai-attachment-remove{width:16px;height:16px;flex-shrink:0;display:flex;align-items:center;justify-content:center;border:0;background:transparent;color:var(--ai-muted);cursor:pointer;padding:0}
+.ai-attachment-remove:hover{background:var(--bg-hover);color:var(--text)}
 .ai-msg-attachments{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px}
 .ai-msg-attachment{font-size:10.5px;padding:3px 7px;border:1px solid var(--border);border-radius:7px;color:var(--text-muted);background:var(--bg)}
 .ai-composer:focus-within{
@@ -2233,8 +2247,6 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   background:rgba(255,255,255,0.13);color:var(--text);
   border-color:rgba(255,255,255,0.22);
 }
-[data-theme="light"] .about-card-export-btn{background:rgba(0,0,0,0.04);border-color:rgba(0,0,0,0.10)}
-[data-theme="light"] .about-card-export-btn:hover{background:rgba(0,0,0,0.08)}
 .settings-nav{
   width:192px;background:var(--modal-bg-2);
   border-right:1px solid var(--modal-border);
@@ -2345,8 +2357,10 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .acct-head-info{min-width:0;display:flex;flex-direction:column;align-items:flex-start}
 .acct-head-name{font-size:21px;font-weight:760;color:var(--text);letter-spacing:0;line-height:1.16;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .acct-head-email{font-size:12.5px;color:var(--text-muted);margin-top:5px;overflow:hidden;text-overflow:ellipsis;max-width:100%;white-space:nowrap}
-.acct-status{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;margin-top:12px;border-radius:999px;background:var(--soft-btn-bg);border:1px solid var(--modal-border);color:var(--text-muted);font-size:11.5px;font-weight:600;white-space:nowrap}
-.acct-status-dot{width:6px;height:6px;border-radius:50%;background:var(--success)}
+.acct-status{display:inline-flex;align-items:center;gap:6px;padding:9px 11px;margin-top:12px;border-radius:999px;background:var(--success-dim);border:1px solid color-mix(in srgb,var(--success) 35%,transparent);color:color-mix(in srgb,var(--success) 82%,var(--text));font-size:12px;font-weight:500;line-height:1;white-space:nowrap}
+.acct-status-dot{width:6px;height:6px;border-radius:50%;background:var(--success);flex-shrink:0}
+/* Trim the label to its x-height so lowercase text sits optically centered in the pill. */
+.acct-status-label{text-box:trim-both ex alphabetic}
 .acct-hero-actions{display:flex;align-items:center;justify-content:flex-end}
 .acct-photo-btn{height:32px;display:flex;align-items:center;gap:7px;padding:0 12px;border:1px solid var(--modal-border);border-radius:8px;background:var(--soft-btn-bg);color:var(--text);font-family:var(--font);font-size:12px;font-weight:650;cursor:pointer;white-space:nowrap;transition:background .12s ease,border-color .12s ease}
 .acct-photo-btn:hover{background:var(--soft-btn-bg-hover);border-color:var(--border)}
@@ -2418,14 +2432,30 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   transition:all var(--transition);white-space:nowrap;font-weight:500;
 }
 .settings-btn-sm:hover{border-color:var(--accent);background:var(--accent-dim)}
-.settings-select{
-  background:var(--modal-bg-2);border:1px solid var(--modal-border);
-  color:var(--text);border-radius:10px;
-  padding:9px 12px;font-size:12px;cursor:pointer;font-family:var(--font);
-  appearance:none;-webkit-appearance:none;width:100%;outline:none;
-  transition:border-color var(--transition);
+/* Unified select: one trigger style for every <select>; the popup is the shared menu from openSelectMenu() */
+.settings-select,.site-perm-select,.pwd-fill-select{
+  appearance:none;-webkit-appearance:none;outline:none;cursor:pointer;font-family:var(--font);
+  color:var(--text);background-color:var(--modal-bg-2);border:1px solid var(--modal-border);
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23787886' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'><polyline points='6 9 12 15 18 9'/></svg>");
+  background-repeat:no-repeat;background-position:right 11px center;
+  transition:border-color .14s ease,background-color .14s ease,box-shadow .14s ease;
 }
-.settings-select:focus{border-color:var(--accent)}
+.settings-select{width:100%;border-radius:10px;padding:9px 32px 9px 12px;font-size:12px}
+.site-perm-select,.pwd-fill-select{height:28px;padding:0 28px 0 10px;border-radius:8px;font-size:12px;font-weight:500;background-position:right 9px center}
+.settings-select:hover:not(:disabled),.site-perm-select:hover,.pwd-fill-select:hover{border-color:var(--border)}
+.settings-select:focus,.site-perm-select:focus,.pwd-fill-select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim)}
+.vsel-menu{
+  position:fixed;z-index:99990;max-height:280px;overflow-y:auto;
+  background:var(--bg-elevated);border:1px solid var(--border);border-radius:12px;padding:5px;
+  box-shadow:var(--popover-shadow);animation:vsel-in .14s ease;
+}
+@keyframes vsel-in{from{opacity:0;transform:translateY(-4px) scale(.98)}}
+.vsel-item{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:500;color:var(--text);white-space:nowrap}
+.vsel-item.hl{background:var(--bg-hover)}
+.vsel-item.active{color:var(--accent-text);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.vsel-item svg{margin-left:auto;flex-shrink:0;visibility:hidden}
+.vsel-item.active svg{visibility:visible}
+.vsel-item.disabled{opacity:.45;pointer-events:none}
 .settings-toggle{
   display:flex;align-items:center;justify-content:space-between;
   padding:13px 0;border-bottom:1px solid var(--modal-border);
@@ -2747,8 +2777,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .pwd-save-bar svg{color:var(--accent);flex-shrink:0}
 #pwd-save-text{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #pwd-fill-text{flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pwd-fill-select{flex:1;min-width:0;max-width:280px;padding:4px 8px;border-radius:var(--radius-sm);
-  border:1px solid var(--border);background:var(--bg-hover);color:var(--text);font-size:12px}
+.pwd-fill-select{flex:1;min-width:0;max-width:280px}
 .pwd-save-actions{display:flex;gap:6px;flex-shrink:0}
 .pwd-save-btn{padding:5px 12px;border-radius:var(--radius-sm);border:1px solid var(--border);
   background:var(--bg-hover);color:var(--text);font-size:12px;cursor:pointer}
@@ -2771,8 +2800,8 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .pwd-manager-actions{display:flex;align-items:center;gap:8px}
 .pwd-gen-value{font-family:var(--font-mono, Consolas, monospace);font-size:12px;padding:3px 8px;border-radius:var(--radius-sm);
   background:var(--bg-active);border:1px solid var(--border);user-select:all;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.pwd-manager-close{background:none;border:none;cursor:pointer;color:var(--text-muted);font-size:18px;padding:0 4px}
-.pwd-manager-close:hover{color:var(--text)}
+.pwd-manager-close{width:26px;height:26px;display:flex;align-items:center;justify-content:center;background:none;border:none;cursor:pointer;color:var(--text-muted);padding:0;transition:background var(--transition),color var(--transition)}
+.pwd-manager-close:hover{background:var(--bg-hover);color:var(--text)}
 .pwd-manager-list{overflow-y:auto;flex:1;padding:8px}
 .pwd-row{
   display:flex;align-items:center;gap:8px;padding:8px 6px;
@@ -3076,10 +3105,9 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   width:28px;height:28px;display:flex;align-items:center;justify-content:center;
   background:transparent;color:var(--accent);flex-shrink:0;
 }
-.update-modal-icon svg{width:22px;height:22px;display:block}
+.update-modal-icon svg{width:22px;height:22px;display:block;overflow:hidden}
 .update-modal-icon[data-status="up_to_date"],
 .update-modal-icon[data-status="ready"]{color:var(--success)}
-.update-modal-icon[data-status="installing"]{color:var(--text)}
 .update-modal-icon[data-status="error"]{color:var(--danger)}
 .update-modal-copy{flex:1;min-width:0}
 .update-modal-title{font-size:16px;font-weight:680;letter-spacing:0;color:var(--text)}
@@ -3091,7 +3119,8 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   transition:background var(--transition),color var(--transition);flex-shrink:0;
 }
 .update-modal-close:hover{background:var(--soft-btn-bg-hover);color:var(--text)}
-.update-modal-body{padding:0 18px 16px}
+.update-modal-body{padding:0 18px 18px}
+.update-modal-body:not(:has(.visible)){padding-bottom:0}
 .update-modal-notes{
   display:none;overflow:hidden;margin-top:2px;
 }
@@ -3125,16 +3154,23 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .rn-empty{color:var(--text-dim);font-style:italic;margin:0}
 .update-modal-progress{display:none;margin-top:2px}
 .update-modal-progress.visible{display:block}
-.update-modal-progress-label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;color:var(--text-muted);margin-bottom:8px}
+.update-modal-progress-label{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--text-muted);margin-bottom:7px;font-variant-numeric:tabular-nums}
 .update-modal-progress-pct{font-variant-numeric:tabular-nums;color:var(--text);font-weight:650}
-.update-modal-track{height:6px;background:var(--border-subtle);border-radius:999px;overflow:hidden}
-.update-modal-bar{height:100%;width:0%;background:var(--accent);border-radius:999px;transition:width 0.25s ease}
+.update-modal-track{height:6px;background:var(--border-subtle);border-radius:999px;overflow:hidden;position:relative}
+.update-modal-bar{height:100%;width:0%;background:var(--accent-gradient);border-radius:999px;position:relative;overflow:hidden;transition:width 0.3s ease}
+.update-modal-bar::after{content:'';position:absolute;inset:0;width:45%;background:linear-gradient(90deg,transparent,rgba(255,255,255,.38),transparent);animation:update-sheen 1.5s ease-in-out infinite}
+.update-modal-bar.indet{position:absolute;inset:0;width:36%;transition:none;animation:update-indet 1.25s cubic-bezier(.4,0,.2,1) infinite}
+.update-modal-bar.indet::after{display:none}
 .update-modal-actions{
   display:flex;justify-content:flex-end;gap:8px;padding:0 18px 18px;
 }
 .update-modal-actions .ob-btn-primary{height:32px;padding:0 15px;border-radius:9px;font-size:12px}
 .update-modal-actions .ob-btn-secondary{height:32px;padding:0 8px;font-size:12px}
-.update-spin{animation:spin 1s linear infinite}
+.update-spin{animation:spin 0.95s linear infinite}
+.update-dl-drop{animation:update-dl-drop 1.3s cubic-bezier(.4,0,.2,1) infinite}
+@keyframes update-indet{0%{transform:translateX(-100%)}100%{transform:translateX(320%)}}
+@keyframes update-sheen{0%{transform:translateX(-100%)}100%{transform:translateX(220%)}}
+@keyframes update-dl-drop{0%{transform:translateY(-8px);opacity:0}20%{opacity:1}65%{transform:translateY(1px);opacity:1}88%{transform:translateY(4px);opacity:0}100%{transform:translateY(4px);opacity:0}}
 
 /* tab search modal */
 #tab-search-modal{
@@ -3187,6 +3223,11 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   color:var(--text-muted);font-size:12px;
   font-variant-numeric:tabular-nums;
 }
+/* Close (X) icon: hairline stroke that renders the same thickness at every icon size. */
+.x-ico{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.x-ico path{vector-effect:non-scaling-stroke}
+/* Close buttons hover as a circle; each button keeps its own hover colors. */
+button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .find-btn{
   width:28px;height:28px;border:none;border-radius:8px;
   background:transparent;color:var(--text-muted);
@@ -3302,7 +3343,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .dl-pi-icon-wrap.ft-review::before{display:none}
 .dl-panel-item.review .dl-pi-actions{opacity:1;gap:4px}
 .dl-panel-item.review .dl-pi-btn{height:26px;padding:0 10px;border-radius:8px;border:1px solid transparent;font-weight:600}
-.dl-pi-btn.keep{background:var(--primary-btn-bg);color:var(--primary-btn-text);border-color:var(--primary-btn-border)!important}
+.dl-pi-btn.keep{background:var(--primary-btn-bg);color:var(--primary-btn-text);border-color:var(--primary-btn-border)}
 .dl-pi-btn.keep:hover{background:var(--primary-btn-bg-hover);color:var(--primary-btn-text)}
 .dl-pi-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .dl-pi-sep{width:2px;height:2px;border-radius:50%;background:var(--text-dim);flex-shrink:0}
@@ -4018,6 +4059,21 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   background:var(--warning-dim);border:1px solid color-mix(in srgb,var(--warning) 35%,transparent);border-radius:11px;
 }
 .dev-warn svg{flex-shrink:0;margin-top:1px;color:var(--warning)}
+.restart-note{
+  display:none;align-items:center;gap:9px;
+  margin:0 0 14px;padding:9px 10px 9px 14px;
+  font-size:12px;line-height:1.5;color:var(--accent-text);
+  background:var(--accent-dim);border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);border-radius:11px;
+}
+.restart-note svg{flex-shrink:0;color:var(--accent-text)}
+.restart-note-msg{flex:1}
+.restart-note-btn{
+  padding:5px 12px;font-size:12px;font-weight:600;font-family:var(--font);
+  color:var(--accent-text);background:color-mix(in srgb,var(--accent) 16%,transparent);
+  border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);border-radius:8px;
+  cursor:pointer;white-space:nowrap;transition:background .15s;
+}
+.restart-note-btn:hover{background:color-mix(in srgb,var(--accent) 28%,transparent)}
 .dev-group-title{
   font-size:12px;font-weight:600;color:var(--text-muted);
   text-transform:uppercase;letter-spacing:0.04em;
@@ -4409,6 +4465,41 @@ html.reduce-motion #content-loading .content-spinner{animation:spin 1.4s linear 
 .add-app-btn.save:hover{opacity:.9}
 .add-app-btn.save:disabled{opacity:.45;cursor:default}
 
+/* Unified button system (Obsidian Metallic + Lavender Specular Shift) */
+input.settings-input,.settings-select,.acct-fields input,.acct-field input,.acct-field select{
+  height:var(--ctrl-h);padding-top:0;padding-bottom:0;
+}
+.vbtn,.settings-btn,.settings-btn-sm,.acct-secondary,.dev-action-btn,.nt-link-add-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:var(--ctrl-h);padding:0 14px;border-radius:9px;font-size:12.5px;font-weight:600;
+  font-family:var(--font);white-space:nowrap;cursor:pointer;outline:none;
+}
+.vbtn-sm,.settings-btn-sm{height:28px;padding:0 11px;border-radius:8px;font-size:12px}
+:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-secondary,.acct-google,.acct-photo-btn,.ob-acct-google,.dev-action-btn,.workspace-btn,.delete-btn:not(.delete-btn-danger),.perm-prompt-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn.cancel,.ut-btn-later,.history-confirm-btn,.apps-add-btn,.about-card-export-btn){
+  color:var(--text);background:var(--btn-s-bg);border:1px solid var(--btn-s-bd);
+  box-shadow:inset 0 1px 0 var(--btn-s-inset),0 1px 2px rgba(0,0,0,0.20);
+  transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .1s ease,opacity .15s ease;
+  &:hover:not(:disabled){background:var(--btn-s-hov);border-color:var(--accent);color:var(--btn-s-hov-txt);box-shadow:inset 0 1px 0 var(--btn-s-inset),0 0 0 3px var(--accent-dim)}
+  &:active:not(:disabled){background:var(--btn-s-act);transform:scale(.98)}
+}
+:is(.vbtn-primary,.acct-primary,.ob-btn-primary:not(.ob-btn-danger),.workspace-btn-primary,.perm-prompt-btn.primary,.pwd-save-btn.primary,.error-btn.primary,.add-app-btn.save,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn:not(.accent),.ut-btn-update,.zm-reset,.dl-pi-btn.keep){
+  color:var(--btn-p-txt);background:var(--btn-p-bg);border:1px solid var(--btn-p-bd);
+  box-shadow:0 1px 2px rgba(0,0,0,0.28);
+  transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .1s ease,opacity .15s ease;
+  &:hover:not(:disabled){background:var(--btn-p-hov);border-color:var(--accent);color:var(--btn-p-txt);box-shadow:0 0 0 3px var(--accent-dim);opacity:1}
+  &:active:not(:disabled){background:var(--btn-p-act);transform:scale(.98);opacity:1}
+}
+:is(.vbtn-danger,.acct-signout,.dev-action-danger,.history-clear-btn,.history-confirm-btn.danger,.pwd-row-btn.danger){
+  color:var(--danger);background:transparent;
+  border:1px solid color-mix(in srgb,var(--danger) 35%,transparent);box-shadow:none;
+  transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease;
+  &:hover:not(:disabled){background:var(--danger-dim);border-color:color-mix(in srgb,var(--danger) 55%,transparent);color:var(--danger)}
+  &:active:not(:disabled){transform:scale(.98)}
+}
+:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-primary,.acct-secondary,.acct-google,.acct-photo-btn,.acct-signout,.ob-btn-primary,.ob-acct-google,.dev-action-btn,.workspace-btn,.workspace-btn-primary,.delete-btn,.perm-prompt-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn,.ut-btn-later,.ut-btn-update,.zm-reset,.history-clear-btn,.history-confirm-btn,.apps-add-btn,.about-card-export-btn):focus-visible{
+  border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim);
+}
+
 svg{display:block;flex-shrink:0}
 </style>
 </head>
@@ -4570,7 +4661,7 @@ svg{display:block;flex-shrink:0}
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
   </button>
   <button class="find-btn" onclick="closeFindBar(true)" title="Close">
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    <svg class="x-ico" width="15" height="15" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
   </button>
 </div>
 
@@ -4603,7 +4694,7 @@ svg{display:block;flex-shrink:0}
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
       <input id="hist-panel-search" type="text" placeholder="Search recent history…" autocomplete="off" spellcheck="false" oninput="onHistoryPanelSearch(this.value)">
       <button id="hist-panel-search-clear" type="button" onclick="clearHistoryPanelSearch()" title="Clear search">
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <svg class="x-ico" width="10" height="10" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
     </div>
   </div>
@@ -4826,7 +4917,7 @@ svg{display:block;flex-shrink:0}
     <div class="workspace-dialog-head">
       <div class="workspace-dialog-title" id="ws-switcher-title">Workspaces</div>
       <button class="workspace-dialog-close" onclick="closeWsSwitcher()" title="Close">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <svg class="x-ico" width="15" height="15" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
     </div>
     <div class="ws-switcher-list" id="ws-switcher-list"></div>
@@ -4842,7 +4933,7 @@ svg{display:block;flex-shrink:0}
     <div class="workspace-dialog-head">
       <div class="workspace-dialog-title" id="workspace-modal-title">New workspace</div>
       <button class="workspace-dialog-close" onclick="closeWorkspaceModal()" title="Close">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
     </div>
     <form class="workspace-form" onsubmit="submitWorkspaceModal(event)">
@@ -5047,7 +5138,7 @@ svg{display:block;flex-shrink:0}
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
       </button>
       <button class="ai-icon-btn" onclick="toggleAi()" title="Close AI sidebar">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <svg class="x-ico" width="15" height="15" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
     </div>
   </div>
@@ -5055,7 +5146,7 @@ svg{display:block;flex-shrink:0}
     <div id="ai-history-head">
       <span>Chat history</span>
       <button class="ai-icon-btn" onclick="closeAiHistory()" title="Close">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        <svg class="x-ico" width="15" height="15" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
     </div>
     <div id="ai-history-list"></div>
@@ -5155,7 +5246,7 @@ svg{display:block;flex-shrink:0}
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
       </button>
       <button class="app-rail-ctrl" id="app-close-btn" onclick="closeAppPanel()" title="Close">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <svg class="x-ico" width="15" height="15" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
     </div>
   </div>
@@ -5211,7 +5302,7 @@ svg{display:block;flex-shrink:0}
     </nav>
     <div class="settings-content" style="position:relative">
       <button class="settings-close" onclick="closeSettings()">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        <svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
 
       <div class="settings-section" id="section-account">
@@ -5546,7 +5637,7 @@ svg{display:block;flex-shrink:0}
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
             <input id="history-search" placeholder="Search history" oninput="searchHistory(this.value)">
             <button class="history-icon-btn history-search-clear" id="history-search-clear" onclick="clearHistorySearch()" title="Clear search">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              <svg class="x-ico" width="13" height="13" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
             </button>
           </div>
           <div class="history-actions">
@@ -5689,9 +5780,10 @@ svg{display:block;flex-shrink:0}
       <div class="settings-section" id="section-privacy">
         <h2>Privacy</h2>
         <p class="subtitle">Control what data gets collected and stored</p>
-        <div id="privacy-restart-banner" style="display:none;align-items:center;gap:10px;margin:0 0 14px;padding:11px 13px;background:var(--accent-dim);border:1px solid var(--accent);border-radius:var(--radius-sm)">
-          <div style="flex:1;font-size:12px;color:var(--text);line-height:1.4">Some changes need a restart to take effect.</div>
-          <button onclick="showRestartModal()" style="padding:7px 13px;font-size:12px;font-weight:700;color:var(--primary-btn-text);background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border);border-radius:8px;cursor:pointer;font-family:var(--font);white-space:nowrap">Apply changes</button>
+        <div id="privacy-restart-banner" class="restart-note">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
+          <span class="restart-note-msg">Restart Ventus to apply some changes.</span>
+          <button class="restart-note-btn" onclick="showRestartModal()">Restart</button>
         </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
@@ -5813,7 +5905,7 @@ svg{display:block;flex-shrink:0}
           <textarea class="settings-input" id="report-message" rows="4" placeholder="Type what went wrong..." style="margin-top:8px;resize:vertical;min-height:84px;font-family:inherit"></textarea>
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px">
             <span id="report-status" style="font-size:12px;color:var(--text-muted)"></span>
-            <button class="settings-btn" id="report-send-btn" type="button" onclick="sendBugReport()">Send report</button>
+            <button class="vbtn vbtn-primary" id="report-send-btn" type="button" onclick="sendBugReport()">Send report</button>
           </div>
           <div class="toggle-desc" style="margin-top:10px">Your report includes the last ~400 diagnostic log lines (which can include visited site addresses), your app version, OS, and a small app state snapshot.</div>
         </div>
@@ -6300,7 +6392,7 @@ svg{display:block;flex-shrink:0}
 </div>
 <div id="pwd-manager-overlay" class="pwd-manager-overlay" style="display:none" onclick="if(event.target===this)closePasswordManager()">
   <div class="pwd-manager">
-    <div class="pwd-manager-head"><span>Saved passwords</span><span class="pwd-manager-actions"><button class="pwd-row-btn" onclick="send('PwdImportCsv')" title="Import a password CSV exported from Chrome, Edge, Firefox, Bitwarden, Safari or 1Password">Import CSV</button><button class="pwd-manager-close" onclick="closePasswordManager()">&times;</button></span></div>
+    <div class="pwd-manager-head"><span>Saved passwords</span><span class="pwd-manager-actions"><button class="pwd-row-btn" onclick="send('PwdImportCsv')" title="Import a password CSV exported from Chrome, Edge, Firefox, Bitwarden, Safari or 1Password">Import CSV</button><button class="pwd-manager-close" onclick="closePasswordManager()" title="Close"><svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button></span></div>
     <div id="pwd-manager-list" class="pwd-manager-list"></div>
   </div>
 </div>
@@ -6321,10 +6413,10 @@ svg{display:block;flex-shrink:0}
     <div class="fm-header-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></div>
     <input class="fm-name" id="bm-edit-name" type="text" placeholder="Bookmark name" maxlength="200"
       onkeydown="if(event.key==='Enter')saveBmEdit();else if(event.key==='Escape')closeBmEdit();">
-    <button class="fm-close" onclick="closeBmEdit()"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    <button class="fm-close" onclick="closeBmEdit()"><svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
   </div>
   <div class="fm-footer">
-    <button class="settings-btn-sm" style="width:100%" onclick="saveBmEdit()">Save</button>
+    <button class="vbtn vbtn-sm vbtn-primary" style="width:100%" onclick="saveBmEdit()">Save</button>
   </div>
 </div>
 
@@ -6557,17 +6649,19 @@ function setChromeOverlayForEl(owner, el, opts = {}) {
     return;
   }
   const hasTransform = cs.transform && cs.transform !== 'none';
+  const fixedParent = el.offsetParent && getComputedStyle(el.offsetParent).position === 'fixed';
   let x, y, width, height;
-  if (hasTransform && cs.position === 'fixed' && el.offsetParent === null && el.offsetWidth > 0 && el.offsetHeight > 0) {
+  if (hasTransform && el.offsetWidth > 0 && el.offsetHeight > 0 && ((cs.position === 'fixed' && el.offsetParent === null) || fixedParent)) {
+    const pr = fixedParent ? el.offsetParent.getBoundingClientRect() : { left: 0, top: 0 };
     width = el.offsetWidth;
     height = el.offsetHeight;
-    x = el.id === 'zoom-toast' ? (el.offsetLeft - width / 2) : el.offsetLeft;
-    y = el.offsetTop;
+    x = (el.id === 'zoom-toast' ? (el.offsetLeft - width / 2) : el.offsetLeft) + pr.left;
+    y = el.offsetTop + pr.top;
     if (!el._overlayAnimSync) {
       el._overlayAnimSync = true;
       el.addEventListener('animationend', () => {
         el._overlayAnimSync = false;
-        if (getComputedStyle(el).display !== 'none') setChromeOverlayForEl(owner, el, opts);
+        if (el.offsetWidth > 0 && getComputedStyle(el).display !== 'none') setChromeOverlayForEl(owner, el, opts);
       }, { once: true });
     }
   } else {
@@ -6590,6 +6684,102 @@ function setChromeOverlayForEl(owner, el, opts = {}) {
 function clearChromeOverlay(owner) {
   setChromeOverlay(owner, null);
 }
+
+// ============================================================
+// Unified select menu: replaces the native WebView2 popup for every <select>.
+// The native <select> stays the source of truth (value, onchange, arrow keys).
+// ============================================================
+const SELECT_CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+let _selMenu = null, _selTarget = null;
+
+function closeSelectMenu() {
+  if (!_selMenu) return;
+  _selMenu.remove();
+  _selMenu = _selTarget = null;
+  clearChromeOverlay('select-menu');
+}
+
+function pickSelectOption(index) {
+  const sel = _selTarget;
+  closeSelectMenu();
+  if (!sel || sel.selectedIndex === index) return;
+  sel.selectedIndex = index;
+  sel.dispatchEvent(new Event('change', {bubbles: true}));
+}
+
+function openSelectMenu(sel) {
+  closeSelectMenu();
+  if (sel.disabled || !sel.options.length) return;
+  sel.focus();
+  const menu = document.createElement('div');
+  menu.className = 'vsel-menu';
+  menu.innerHTML = Array.from(sel.options).map((o, i) => o.hidden ? '' :
+    `<div class="vsel-item${i === sel.selectedIndex ? ' active hl' : ''}${o.disabled ? ' disabled' : ''}" data-i="${i}">${escHtml(o.textContent)}${SELECT_CHECK_SVG}</div>`).join('');
+  menu.addEventListener('mousedown', e => e.preventDefault());
+  menu.addEventListener('mouseover', e => {
+    const item = e.target.closest('.vsel-item');
+    if (item) menu.querySelectorAll('.vsel-item').forEach(x => x.classList.toggle('hl', x === item));
+  });
+  menu.addEventListener('click', e => {
+    const item = e.target.closest('.vsel-item');
+    if (item) pickSelectOption(+item.dataset.i);
+  });
+  document.body.appendChild(menu);
+  const r = sel.getBoundingClientRect();
+  menu.style.minWidth = r.width + 'px';
+  const h = menu.offsetHeight, w = menu.offsetWidth;
+  const fitsBelow = window.innerHeight - r.bottom - 8 >= h + 6;
+  menu.style.top = (fitsBelow ? r.bottom + 6 : Math.max(8, r.top - h - 6)) + 'px';
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  _selMenu = menu;
+  _selTarget = sel;
+  const hl = menu.querySelector('.hl');
+  if (hl) hl.scrollIntoView({block: 'nearest'});
+  setChromeOverlayForEl('select-menu', menu);
+}
+
+document.addEventListener('mousedown', e => {
+  const sel = e.target.closest && e.target.closest('select');
+  if (sel) {
+    e.preventDefault();
+    if (_selTarget === sel) closeSelectMenu(); else openSelectMenu(sel);
+  } else if (_selMenu && !_selMenu.contains(e.target)) {
+    closeSelectMenu();
+  }
+}, true);
+
+document.addEventListener('keydown', e => {
+  if (_selMenu) {
+    const items = Array.from(_selMenu.querySelectorAll('.vsel-item:not(.disabled)'));
+    let i = items.findIndex(x => x.classList.contains('hl'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      i = Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+      items.forEach((x, j) => x.classList.toggle('hl', j === i));
+      if (items[i]) items[i].scrollIntoView({block: 'nearest'});
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      if (items[i]) pickSelectOption(+items[i].dataset.i);
+    } else if (e.key === 'Escape') {
+      closeSelectMenu();
+    } else {
+      if (e.key === 'Tab') closeSelectMenu();
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+  const sel = e.target instanceof HTMLSelectElement ? e.target : null;
+  if (sel && (e.key === ' ' || e.key === 'Enter' || e.key === 'F4' || (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')))) {
+    e.preventDefault();
+    openSelectMenu(sel);
+  }
+}, true);
+
+window.addEventListener('resize', closeSelectMenu);
+window.addEventListener('blur', closeSelectMenu);
+document.addEventListener('scroll', e => {
+  if (_selMenu && !_selMenu.contains(e.target)) closeSelectMenu();
+}, true);
 
 function nav(action) { send(action); }
 
@@ -6792,7 +6982,7 @@ window.__neura = {
     const reloadBtn = document.getElementById('btn-reload');
     setAddressLoading(loading);
     if (loading) {
-      reloadBtn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+      reloadBtn.innerHTML = xIcon(16);
       reloadBtn.onclick = () => nav('Stop');
       reloadBtn.title = 'Stop loading';
     } else {
@@ -6945,7 +7135,7 @@ window.__neura = {
       btn.onclick = checkForUpdate;
       btn.textContent = 'Check for updates';
     };
-    if (area) area.innerHTML = '';
+    if (area && status !== 'downloading') area.innerHTML = '';
     if (status === 'checking') {
       if (btn) btn.disabled = true;
       setState('checking', '<svg style="animation:spin 1s linear infinite" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>Checking for updates…');
@@ -6972,9 +7162,17 @@ window.__neura = {
       __updateJob = {status, version, received: received || 0, total: total || 0};
       // Reopen the progress instead of a disabled button, so a minimized download is reachable.
       if (btn) { btn.disabled = false; btn.classList.remove('accent'); btn.onclick = openUpdateProgress; btn.textContent = 'Show progress'; }
-      const pct = total > 0 ? Math.floor((received / total) * 100) : null;
+      const pct = total > 0 ? Math.min(100, Math.floor((received / total) * 100)) : null;
       setState('available', pct !== null ? `Downloading… ${pct}%` : 'Downloading…');
-      if (area && pct !== null) area.innerHTML = `<div style="height:5px;background:var(--border);border-radius:3px;overflow:hidden"><div style="height:100%;background:var(--accent);width:${pct}%;border-radius:3px;transition:width 0.3s ease"></div></div>`;
+      if (area) {
+        let bar = area.querySelector('.update-modal-bar');
+        if (!bar) {
+          area.innerHTML = '<div class="update-modal-track"><div class="update-modal-bar"></div></div>';
+          bar = area.firstChild.firstChild;
+        }
+        bar.classList.toggle('indet', pct === null);
+        bar.style.width = pct !== null ? `${pct}%` : '';
+      }
       if (isUpdateModalOpen()) showUpdateModal(__updateJob);
     } else if (status === 'ready') {
       // Install on its own only when the user watched this download finish. Reopening an
@@ -7656,7 +7854,7 @@ function tabRowHtml(tab, activeId, entering) {
       </div>
       ${tab.discarded ? sleepIcon : audioBtn}
       <button class="tab-close" onclick="closeTab(event,'${tab.id}')" title="Close tab">
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        ${xIcon(12)}
       </button>
     </div>`;
 }
@@ -8435,7 +8633,7 @@ function renderNewtabLinksEditor() {
         <div class="nt-link-row-url">${escHtml(item.url)}</div>
       </div>
       <button class="nt-link-remove" onclick="removeNewtabLink(${i})" title="Remove">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        ${xIcon(14)}
       </button>
     </div>
   `).join('');
@@ -8971,8 +9169,8 @@ function chevronIcon(dir) {
   return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
 }
 
-function xIcon() {
-  return '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+function xIcon(s = 13) {
+  return `<svg class="x-ico" width="${s}" height="${s}" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>`;
 }
 
 let toolbarDragId = '';
@@ -11527,7 +11725,7 @@ function sectionHtml(s) {
 function appTile(it) {
   const letter = escHtml((it.n || '?').trim().charAt(0).toUpperCase());
   const remove = it.custom
-    ? `<button class="app-remove" title="Remove" onclick="event.stopPropagation();removeCustomApp('${escAttr(it.u)}')"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button>`
+    ? `<button class="app-remove" title="Remove" onclick="event.stopPropagation();removeCustomApp('${escAttr(it.u)}')">${xIcon(11)}</button>`
     : '';
   const cands = appIconCandidates(it);
   const primary = cands[0] || '';
@@ -12956,7 +13154,7 @@ function renderAiAttachments() {
     remove.className = 'ai-attachment-remove';
     remove.type = 'button';
     remove.title = 'Remove';
-    remove.textContent = '×';
+    remove.innerHTML = xIcon(11);
     remove.onclick = () => removeAiAttachment(item.id);
     chip.append(kind, name, remove);
     wrap.appendChild(chip);
@@ -13878,7 +14076,7 @@ function renderAccountSignedIn(p) {
       <div class="acct-head-info">
         <div class="acct-head-name">${escHtml(name)}</div>
         <div class="acct-head-email">${escHtml(email)}</div>
-        <div class="acct-status"><span class="acct-status-dot"></span>Cloud sync on</div>
+        <div class="acct-status"><span class="acct-status-dot"></span><span class="acct-status-label">sync on</span></div>
       </div>
       <div class="acct-hero-actions">
         <button class="acct-photo-btn" ${dis} onclick="document.getElementById('acct-photo-input').click()">
@@ -15120,7 +15318,7 @@ let __updateMinimized = false;
 function updateModalCopy(status, data) {
   if (status === 'up_to_date') return {title: 'Ventus is up to date', sub: 'You already have the newest version.'};
   if (status === 'available') return {title: 'Update available', sub: data.version ? `Ventus v${data.version} is ready to install.` : 'A new Ventus update is ready.'};
-  if (status === 'downloading') return {title: 'Downloading update', sub: 'Getting the installer ready.'};
+  if (status === 'downloading') return {title: 'Downloading update', sub: data.version ? `Getting v${data.version} ready.` : 'Getting the installer ready.'};
   if (status === 'ready') return {title: 'Update ready', sub: 'Restart Ventus to install it.'};
   if (status === 'installing') return {title: 'Installing update', sub: 'Ventus will reopen right after this.'};
   if (status === 'error') return {title: 'Could not check updates', sub: data.error || 'Something went wrong.'};
@@ -15129,13 +15327,14 @@ function updateModalCopy(status, data) {
 function setUpdateModalIcon(status) {
   const icon = document.getElementById('update-modal-icon');
   const svg = document.getElementById('update-modal-icon-svg');
-  if (!svg) return;
+  if (!svg || (icon && icon.dataset.status === status)) return;
   let html = '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>';
+  if (status === 'downloading') html = '<g class="update-dl-drop"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/></g><path d="M5 20h14"/>';
   if (status === 'up_to_date' || status === 'ready') html = '<polyline points="20 6 9 17 4 12"/>';
   if (status === 'available') html = '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>';
   if (status === 'error') html = '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/>';
   svg.innerHTML = html;
-  svg.classList.toggle('update-spin', status === 'checking' || status === 'downloading' || status === 'installing');
+  svg.classList.toggle('update-spin', status === 'checking' || status === 'installing');
   if (icon) icon.dataset.status = status;
 }
 function setUpdateModalActions(status) {
@@ -15156,18 +15355,24 @@ function setUpdateModalProgress(status, data) {
   const text = document.getElementById('update-modal-progress-text');
   const pctText = document.getElementById('update-modal-progress-pct');
   if (!box || !bar || !text || !pctText) return;
-  if (status !== 'downloading') {
+  if (status !== 'checking' && status !== 'downloading' && status !== 'installing') {
     box.classList.remove('visible');
+    bar.classList.remove('indet');
     bar.style.width = '0%';
-    text.textContent = 'Downloading';
     pctText.textContent = '';
     return;
   }
-  const pct = data.total > 0 ? Math.floor((data.received / data.total) * 100) : null;
   box.classList.add('visible');
-  bar.style.width = pct !== null ? `${pct}%` : '18%';
-  text.textContent = pct !== null ? 'Downloading' : 'Starting download';
-  pctText.textContent = pct !== null ? `${pct}%` : '';
+  const total = data.total || 0, rec = data.received || 0;
+  const det = status === 'downloading' && total > 0;
+  const pct = det ? Math.min(100, Math.floor((rec / total) * 100)) : null;
+  bar.classList.toggle('indet', !det);
+  bar.style.width = det ? `${pct}%` : '';
+  pctText.textContent = det ? `${pct}%` : '';
+  text.textContent = det
+    ? `${(rec / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB`
+    : status === 'installing' ? 'Applying package…'
+    : (status === 'downloading' && rec > 0) ? `${(rec / 1048576).toFixed(1)} MB` : 'Connecting…';
 }
 // Minimize hides the popup; a running download keeps going in the background and
 // Check for updates opens it again.
@@ -15208,11 +15413,14 @@ function showUpdateModal(data) {
   if (!modal) return;
   const status = (data && data.status) || 'checking';
   const copy = updateModalCopy(status, data || {});
-  const title = document.getElementById('update-modal-title');
+  const wasOpen = modal.classList.contains('open');
   const sub = document.getElementById('update-modal-sub');
+  if (sub) sub.textContent = copy.sub;
+  setUpdateModalProgress(status, data || {});
+  if (wasOpen && status === 'downloading' && document.getElementById('update-modal-icon')?.dataset.status === 'downloading') return;
+  const title = document.getElementById('update-modal-title');
   const notes = document.getElementById('update-modal-notes');
   if (title) title.textContent = copy.title;
-  if (sub) sub.textContent = copy.sub;
   if (notes) {
     const body = document.getElementById('update-modal-notes-body');
     if (body) {
@@ -15230,9 +15438,7 @@ function showUpdateModal(data) {
   if (status === 'up_to_date' || status === 'error') __updateModalVersion = null;
   setUpdateModalIcon(status);
   setUpdateModalActions(status);
-  setUpdateModalProgress(status, data || {});
   modal.classList.add('open');
-  setChromeOverlay('update-modal', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
   syncUpdateModalClip();
 }
 function closeUpdateModal(dismiss) {
@@ -15249,14 +15455,10 @@ function syncUpdateModalClip() {
   const modal = document.getElementById('update-modal');
   const panel = document.getElementById('update-modal-panel');
   if (!modal || !panel || !modal.classList.contains('open')) return;
+  setChromeOverlayForEl('update-modal', panel);
   requestAnimationFrame(() => {
     if (!modal.classList.contains('open')) return;
-    const rect = panel.getBoundingClientRect();
-    // The panel shadow (--modal-shadow) is a 28px blur offset 10px down. Pad the
-    // chrome clip enough to contain the full shadow falloff (less on top, more
-    // below from the offset), otherwise it gets sliced at a hard rectangular edge.
-    const padX = 40, padTop = 30, padBottom = 50;
-    setChromeOverlay('update-modal', {x:rect.left - padX, y:rect.top - padTop, width:rect.width + padX * 2, height:rect.height + padTop + padBottom});
+    setChromeOverlayForEl('update-modal', panel);
   });
 }
 function showUpdateToast(version, notes, ready) {
@@ -15587,7 +15789,7 @@ function renderHistory() {
       </div>
       <span class="hist-item-time">${formatRelativeTime(h.visited_at)}</span>
       <button class="hist-item-del" title="Remove from history" onclick="deleteHistoryItem(event,${h.id})">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        ${xIcon(12)}
       </button>
     </div>`;
   }
@@ -15627,7 +15829,7 @@ function renderDownloads() {
         </button>`
       : '';
     const removeBtn = !isLive
-      ? `<button class="dl-pi-btn icon danger" data-del-dl-id="${escAttr(d.id)}" title="Remove">${DL_SVG_X}</button>`
+      ? `<button class="dl-pi-btn icon danger" data-del-dl-id="${escAttr(d.id)}" title="Remove">${xIcon(12)}</button>`
       : '';
     const actionsHtml = dlControlBtns(d) + revealBtn + removeBtn;
     let subHtml = '';
@@ -15803,6 +16005,7 @@ function isSelectableAiTarget(target) {
 
 function closeChromePopovers(target) {
   const inside = selector => target && target.closest && target.closest(selector);
+  if (inside('.vsel-menu')) return;
   const ctx = document.getElementById('context-menu');
   if (ctx.classList.contains('open') && !inside('#context-menu')) closeContextMenu();
 
@@ -16031,7 +16234,7 @@ function renderDownloadPanel() {
         </button>`
         : '';
       const removeBtn = !isLive
-        ? `<button class="dl-pi-btn icon danger" data-del-dl-id="${escAttr(d.id)}" title="Remove">${DL_SVG_X}</button>`
+        ? `<button class="dl-pi-btn icon danger" data-del-dl-id="${escAttr(d.id)}" title="Remove">${xIcon(12)}</button>`
         : '';
       const actionsHtml = dlControlBtns(d) + revealBtn + removeBtn;
       let subHtml = '';
@@ -16242,7 +16445,7 @@ function renderHistoryPanel() {
           </div>
         </div>
         <button class="hist-panel-del" type="button" data-hist-del-id="${h.id}" title="Remove from history">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          ${xIcon(12)}
         </button>
       </div>`;
     }
@@ -17090,7 +17293,6 @@ function formatBytes(bytes) {
 
 const DL_SVG_PAUSE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
 const DL_SVG_PLAY = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5l12 7-12 7z"/></svg>';
-const DL_SVG_X = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>';
 
 const DL_SVG_WARN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
 
@@ -17151,9 +17353,9 @@ function dlControlBtns(d) {
   if ((d.status === 'failed' || d.status === 'cancelled') && /^https?:/i.test(d.url || ''))
     return `<button class="dl-pi-btn icon" data-dl-retry="${id}" title="Download again"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg></button>`;
   if (d.status === 'paused')
-    return `<button class="dl-pi-btn icon" data-dl-resume="${id}" title="Resume">${DL_SVG_PLAY}</button><button class="dl-pi-btn icon danger" data-dl-cancel="${id}" title="Cancel">${DL_SVG_X}</button>`;
+    return `<button class="dl-pi-btn icon" data-dl-resume="${id}" title="Resume">${DL_SVG_PLAY}</button><button class="dl-pi-btn icon danger" data-dl-cancel="${id}" title="Cancel">${xIcon(12)}</button>`;
   if (dlIsActive(d))
-    return `<button class="dl-pi-btn icon" data-dl-pause="${id}" title="Pause">${DL_SVG_PAUSE}</button><button class="dl-pi-btn icon danger" data-dl-cancel="${id}" title="Cancel">${DL_SVG_X}</button>`;
+    return `<button class="dl-pi-btn icon" data-dl-pause="${id}" title="Pause">${DL_SVG_PAUSE}</button><button class="dl-pi-btn icon danger" data-dl-cancel="${id}" title="Cancel">${xIcon(12)}</button>`;
   return '';
 }
 function patchDownloadProgress(d) {
@@ -17795,8 +17997,8 @@ function showRestartModal() {
     <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:7px">Restart to apply changes</div>
     <div style="font-size:13px;color:var(--text-muted);line-height:1.5;margin-bottom:20px">Your privacy changes are saved, but Ventus needs a quick restart to apply them. Restart now, or keep browsing and apply later.</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button id="restart-later-btn" style="padding:9px 15px;font-size:13px;font-weight:600;color:var(--text);background:var(--soft-btn-bg);border:1px solid var(--modal-border);border-radius:9px;cursor:pointer;font-family:var(--font)">Later</button>
-      <button id="restart-now-btn" style="padding:9px 15px;font-size:13px;font-weight:700;color:var(--primary-btn-text);background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border);border-radius:9px;cursor:pointer;font-family:var(--font)">Restart now</button>
+      <button id="restart-later-btn" class="vbtn">Later</button>
+      <button id="restart-now-btn" class="vbtn vbtn-primary">Restart now</button>
     </div>
   </div>`;
   document.body.appendChild(ov);
@@ -17826,8 +18028,8 @@ function showBetaConfirm(onConfirm) {
     <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:7px">Join the beta channel?</div>
     <div style="font-size:13px;color:var(--text-muted);line-height:1.5;margin-bottom:20px">Beta builds get new features first, but they can be rough and may have bugs. You can switch back to stable updates anytime.</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button id="beta-cancel-btn" style="padding:9px 15px;font-size:13px;font-weight:600;color:var(--text);background:var(--soft-btn-bg);border:1px solid var(--modal-border);border-radius:9px;cursor:pointer;font-family:var(--font)">Not now</button>
-      <button id="beta-join-btn" style="padding:9px 15px;font-size:13px;font-weight:700;color:var(--primary-btn-text);background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border);border-radius:9px;cursor:pointer;font-family:var(--font)">Join beta</button>
+      <button id="beta-cancel-btn" class="vbtn">Not now</button>
+      <button id="beta-join-btn" class="vbtn vbtn-primary">Join beta</button>
     </div>
   </div>`;
   document.body.appendChild(ov);
@@ -17843,15 +18045,12 @@ function devConfirm(opts, onConfirm) {
   const ov = document.createElement('div');
   ov.id = 'dev-confirm-overlay';
   ov.style.cssText = 'position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)';
-  const okColor = opts.danger
-    ? 'color:#fff;background:#ef4444;border:1px solid #ef4444'
-    : 'color:var(--primary-btn-text);background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border)';
   ov.innerHTML = `<div style="width:360px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:var(--modal-shadow)">
     <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:7px">${escHtml(opts.title)}</div>
     <div style="font-size:13px;color:var(--text-muted);line-height:1.5;margin-bottom:20px">${escHtml(opts.body)}</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button id="dev-confirm-cancel" style="padding:9px 15px;font-size:13px;font-weight:600;color:var(--text);background:var(--soft-btn-bg);border:1px solid var(--modal-border);border-radius:9px;cursor:pointer;font-family:var(--font)">${escHtml(opts.cancel || 'Cancel')}</button>
-      <button id="dev-confirm-ok" style="padding:9px 15px;font-size:13px;font-weight:700;${okColor};border-radius:9px;cursor:pointer;font-family:var(--font)">${escHtml(opts.ok || 'Confirm')}</button>
+      <button id="dev-confirm-cancel" class="vbtn">${escHtml(opts.cancel || 'Cancel')}</button>
+      <button id="dev-confirm-ok" class="vbtn ${opts.danger ? 'vbtn-danger' : 'vbtn-primary'}">${escHtml(opts.ok || 'Confirm')}</button>
     </div>
   </div>`;
   document.body.appendChild(ov);
@@ -17934,8 +18133,8 @@ function showDevRestartModal(msg) {
     <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:7px">Restart to apply</div>
     <div style="font-size:13px;color:var(--text-muted);line-height:1.5;margin-bottom:20px">${escHtml(msg)}</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
-      <button id="dev-restart-later" style="padding:9px 15px;font-size:13px;font-weight:600;color:var(--text);background:var(--soft-btn-bg);border:1px solid var(--modal-border);border-radius:9px;cursor:pointer;font-family:var(--font)">Later</button>
-      <button id="dev-restart-now" style="padding:9px 15px;font-size:13px;font-weight:700;color:var(--primary-btn-text);background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border);border-radius:9px;cursor:pointer;font-family:var(--font)">Restart now</button>
+      <button id="dev-restart-later" class="vbtn">Later</button>
+      <button id="dev-restart-now" class="vbtn vbtn-primary">Restart now</button>
     </div>
   </div>`;
   document.body.appendChild(ov);

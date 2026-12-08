@@ -371,4 +371,14 @@ mod tests {
         assert!(html.contains("function handleUrlMouseDown(e)"));
         assert!(html.contains("function handleUrlMouseUp(e)"));
     }
+
+    #[test]
+    fn update_modal_clips_to_rounded_panel_without_square_padding_box() {
+        let html = chrome_html();
+        assert!(html.contains("setChromeOverlayForEl('update-modal', panel)"));
+        assert!(!html.contains("const padX = 40, padTop = 30, padBottom = 50;"));
+        assert!(!html.contains(
+            "setChromeOverlay('update-modal', {x:0, y:0, width:window.innerWidth, height:window.innerHeight})"
+        ));
+    }
 }
