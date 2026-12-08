@@ -165,6 +165,13 @@ mod tests {
     }
 
     #[test]
+    fn context_menu_search_for_uses_clean_closing_quote() {
+        let html = chrome_html();
+        assert!(html.contains("item('search_text', `Search for “${shortText}”`);"));
+        assert!(!html.contains("â€"));
+    }
+
+    #[test]
     fn folder_bookmark_new_tab_closes_the_folder() {
         let html = chrome_html();
         assert!(html.contains(

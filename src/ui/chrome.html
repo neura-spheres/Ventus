@@ -75,8 +75,8 @@
   --warning:#f59e0b;
   --warning-dim:rgba(245,158,11,0.10);
   --warning-glow:rgba(245,158,11,0.18);
-  --shadow:0 4px 24px rgba(0,0,0,0.55);
-  --shadow-sm:0 2px 10px rgba(0,0,0,0.4);
+  --shadow:0 4px 14px rgba(0,0,0,0.24);
+  --shadow-sm:0 2px 6px rgba(0,0,0,0.18);
   /* New-tab */
   --nt-scrim:linear-gradient(rgba(18,18,18,0.10),rgba(18,18,18,0.10));
   --nt-vignette:linear-gradient(transparent,transparent);
@@ -129,10 +129,10 @@
   --modal-border:rgba(255,255,255,0.08);
   --overlay-bg:rgba(0,0,0,0.66);
   --overlay-bg-soft:rgba(0,0,0,0.48);
-  --modal-shadow:0 32px 80px rgba(0,0,0,0.55),0 0 0 0.5px rgba(255,255,255,0.06);
-  --popover-shadow:0 8px 32px rgba(0,0,0,0.5);
+  --modal-shadow:0 10px 28px rgba(0,0,0,0.28),0 0 0 0.5px rgba(255,255,255,0.06);
+  --popover-shadow:0 4px 16px rgba(0,0,0,0.24);
   --sidebar-shadow:2px 0 20px rgba(0,0,0,0.25);
-  --sidebar-float-shadow:4px 0 28px rgba(0,0,0,0.3);
+  --sidebar-float-shadow:4px 0 16px rgba(0,0,0,0.16);
   --ws-glow-rgb:139,92,246;
   --ws-picker-rgb:139,92,246;
   --ws-color:#8b5cf6;
@@ -182,8 +182,8 @@
   --warning:#b45309;
   --warning-dim:rgba(180,83,9,0.10);
   --warning-glow:rgba(180,83,9,0.18);
-  --shadow:0 4px 20px rgba(0,0,0,0.09);
-  --shadow-sm:0 2px 8px rgba(0,0,0,0.06);
+  --shadow:0 3px 12px rgba(0,0,0,0.06);
+  --shadow-sm:0 1px 5px rgba(0,0,0,0.04);
   --ai-bg:var(--chrome-bg);
   --ai-panel:var(--bg-elevated);
   --ai-panel-strong:var(--bg-hover);
@@ -204,10 +204,10 @@
   --modal-border:rgba(0,0,0,0.09);
   --overlay-bg:rgba(15,15,20,0.28);
   --overlay-bg-soft:rgba(15,15,20,0.18);
-  --modal-shadow:0 24px 60px rgba(0,0,0,0.14),0 0 0 1px rgba(0,0,0,0.06);
-  --popover-shadow:0 16px 42px rgba(0,0,0,0.12),0 0 0 1px rgba(0,0,0,0.05);
+  --modal-shadow:0 10px 26px rgba(0,0,0,0.09),0 0 0 1px rgba(0,0,0,0.06);
+  --popover-shadow:0 6px 18px rgba(0,0,0,0.08),0 0 0 1px rgba(0,0,0,0.05);
   --sidebar-shadow:2px 0 18px rgba(0,0,0,0.08);
-  --sidebar-float-shadow:4px 0 28px rgba(0,0,0,0.12);
+  --sidebar-float-shadow:4px 0 16px rgba(0,0,0,0.07);
   --ws-glow-rgb:79,70,229;
   --ws-picker-rgb:79,70,229;
   --ws-color:#4f46e5;
@@ -806,7 +806,7 @@ button,input,select,textarea{font-family:var(--font)}
   background:var(--bg-elevated);
   border:1px solid var(--border);
   border-radius:10px;
-  box-shadow:0 14px 30px rgba(0,0,0,0.36),0 0 0 0.5px rgba(255,255,255,0.04);
+  box-shadow:var(--popover-shadow);
   z-index:295;padding:14px;color:var(--text);
 }
 #perm-prompt.open{display:flex}
@@ -1160,7 +1160,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   position:fixed;z-index:295;
   background:var(--bg-elevated);border:1px solid var(--border);
   border-radius:13px;
-  box-shadow:0 12px 32px rgba(0,0,0,0.30),0 2px 8px rgba(0,0,0,0.16),inset 0 1px 0 rgba(255,255,255,0.05);
+  box-shadow:var(--popover-shadow),inset 0 1px 0 rgba(255,255,255,0.05);
   -webkit-backdrop-filter:blur(22px) saturate(180%);
   backdrop-filter:blur(22px) saturate(180%);
   padding:6px;
@@ -1409,7 +1409,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   position:fixed;width:286px;max-height:calc(100vh - 48px);
   padding:8px;gap:6px;border-radius:13px;
   background:color-mix(in srgb,var(--modal-bg) 94%,transparent);
-  box-shadow:0 18px 48px var(--ai-shadow),0 3px 12px var(--ai-shadow),inset 0 1px 0 var(--soft-btn-bg-hover);
+  box-shadow:var(--popover-shadow),inset 0 1px 0 var(--soft-btn-bg-hover);
   -webkit-backdrop-filter:blur(28px) saturate(180%);backdrop-filter:blur(28px) saturate(180%);
   transform-origin:top left;animation:ws-menu-in .16s cubic-bezier(.2,.9,.25,1);
 }
@@ -2565,12 +2565,9 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 #onboarding-modal{
   background:var(--modal-bg);border:1px solid var(--modal-border);
   border-radius:26px;width:min(440px,calc(100vw - 32px));
-  box-shadow:0 24px 80px rgba(0,0,0,0.45);
+  box-shadow:var(--modal-shadow);
   position:relative;overflow:hidden;
   animation:ventus-scale-in 0.3s cubic-bezier(0.16,1,0.3,1);
-}
-[data-theme="light"] #onboarding-modal{
-  box-shadow:var(--modal-shadow);
 }
 .ob-inner{padding:38px 34px 24px}
 .ob-step{display:none}
@@ -3708,7 +3705,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   background:var(--bg-elevated);
   border:1px solid rgba(255,255,255,0.10);
   border-radius:16px;
-  box-shadow:0 12px 40px rgba(0,0,0,0.5),0 0 0 0.5px rgba(255,255,255,0.05);
+  box-shadow:var(--popover-shadow);
   backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
   transform:translateY(calc(100% + 36px));opacity:0;
   pointer-events:none;transition:none;
@@ -3725,7 +3722,6 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 [data-theme="light"] #update-toast{
   background:rgba(255,255,255,0.92);
   border:1px solid rgba(0,0,0,0.08);
-  box-shadow:0 12px 40px rgba(0,0,0,0.18),0 0 0 0.5px rgba(0,0,0,0.04);
 }
 .ut-icon{
   flex-shrink:0;width:36px;height:36px;border-radius:10px;
@@ -3804,7 +3800,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .bm-bar-overflow-btn{display:none;align-items:center;gap:4px;padding:0 10px;height:100%;border:none;border-left:1px solid var(--border-subtle);background:transparent;color:var(--text);font-size:12px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background var(--transition),color var(--transition)}
 .bm-bar-overflow-btn:hover{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--text)}
 .bm-bar-overflow-btn.active{background:var(--bg-active);color:var(--text)}
-#bm-bar-overflow-panel{position:fixed;z-index:9010;min-width:200px;max-width:280px;max-height:320px;overflow-y:auto;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,0.35);padding:4px;display:none;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+#bm-bar-overflow-panel{position:fixed;z-index:9010;min-width:200px;max-width:280px;max-height:320px;overflow-y:auto;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:10px;box-shadow:var(--popover-shadow);padding:4px;display:none;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
 #bm-bar-overflow-panel.open{display:block}
 .bm-overflow-item{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:7px;cursor:pointer;transition:background var(--transition);white-space:nowrap;overflow:hidden}
 .bm-overflow-item:hover{background:var(--bg-hover)}
@@ -3860,7 +3856,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   -webkit-backdrop-filter:blur(24px) saturate(180%);
   backdrop-filter:blur(24px) saturate(180%);
   border:1px solid var(--border);border-radius:11px;
-  box-shadow:0 8px 28px -8px rgba(0,0,0,.45);
+  box-shadow:var(--shadow);
   z-index:1200;opacity:0;pointer-events:none;
   transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.25,1);
 }
@@ -3928,17 +3924,17 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .bm-item.bm-merge-armed,.bm-bar-item.bm-merge-armed{border-color:var(--accent)!important;background:color-mix(in srgb,var(--accent) 18%,var(--bg))!important;animation:bmMergePulse 0.9s ease-in-out infinite}
 @keyframes bmMergeFill{from{width:0}to{width:100%}}
 @keyframes bmMergePulse{0%,100%{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent)}50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 18%,transparent)}}
-#bm-merge-hint{position:fixed;z-index:9300;pointer-events:none;display:none;align-items:center;gap:6px;padding:5px 11px;border-radius:9px;background:var(--modal-bg);border:1px solid var(--accent);color:var(--text);font-size:11px;font-weight:600;white-space:nowrap;box-shadow:0 10px 28px rgba(0,0,0,0.45);transform:translateX(-50%)}
+#bm-merge-hint{position:fixed;z-index:9300;pointer-events:none;display:none;align-items:center;gap:6px;padding:5px 11px;border-radius:9px;background:var(--modal-bg);border:1px solid var(--accent);color:var(--text);font-size:11px;font-weight:600;white-space:nowrap;box-shadow:var(--shadow);transform:translateX(-50%)}
 #bm-merge-hint.show{display:flex}
 #bm-merge-hint svg{color:var(--accent)}
 /* Folder modal */
 #folder-modal-backdrop{position:fixed;inset:0;z-index:9000;display:none}
-#folder-modal{position:fixed;left:0;top:0;z-index:9011;width:260px;max-width:calc(100vw - 16px);max-height:min(360px,calc(100vh - 16px));display:none;flex-direction:column;border-radius:8px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:0 14px 36px rgba(0,0,0,0.35);overflow:hidden}
+#folder-modal{position:fixed;left:0;top:0;z-index:9011;width:260px;max-width:calc(100vw - 16px);max-height:min(360px,calc(100vh - 16px));display:none;flex-direction:column;border-radius:8px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:var(--popover-shadow);overflow:hidden}
 #folder-modal.open{display:flex}
 /* Rename bookmark modal */
 #bm-edit-backdrop{position:fixed;inset:0;z-index:9100;background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);display:none}
 #bm-edit-backdrop.open{display:block}
-#bm-edit-modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9101;width:340px;border-radius:14px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:0 24px 60px rgba(0,0,0,0.45);overflow:hidden;display:none}
+#bm-edit-modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9101;width:340px;border-radius:14px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:var(--modal-shadow);overflow:hidden;display:none}
 #bm-edit-modal.open{display:block}
 .fm-header{display:flex;align-items:center;gap:10px;padding:14px 14px 12px;border-bottom:1px solid var(--border-subtle)}
 .fm-header-icon{width:34px;height:34px;border-radius:9px;background:color-mix(in srgb,var(--accent) 14%,var(--bg));display:flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0}
@@ -4390,7 +4386,7 @@ html.reduce-motion #content-loading .content-spinner{animation:spin 1.4s linear 
 .apps-empty-sub{font-size:12.5px}
 #add-app-modal{position:fixed;inset:0;z-index:9500;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.42);backdrop-filter:blur(3px);padding:24px}
 #add-app-modal.open{display:flex}
-.add-app-panel{width:100%;max-width:380px;background:var(--bg);border:1px solid var(--border);border-radius:18px;box-shadow:0 30px 70px -20px rgba(0,0,0,.6);padding:20px;box-sizing:border-box;animation:add-app-in .18s ease-out both}
+.add-app-panel{width:100%;max-width:380px;background:var(--bg);border:1px solid var(--border);border-radius:18px;box-shadow:var(--modal-shadow);padding:20px;box-sizing:border-box;animation:add-app-in .18s ease-out both}
 @keyframes add-app-in{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
 .add-app-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
 .add-app-title{font-size:16px;font-weight:700;letter-spacing:-0.01em}
@@ -15248,11 +15244,10 @@ function syncUpdateModalClip() {
   requestAnimationFrame(() => {
     if (!modal.classList.contains('open')) return;
     const rect = panel.getBoundingClientRect();
-    // The panel shadow (--modal-shadow) is an 80px blur offset 32px down, so it
-    // reaches far past the panel edges. Pad the chrome clip enough to contain the
-    // full shadow falloff (less on top, more below from the offset), otherwise it
-    // gets sliced at a hard rectangular edge.
-    const padX = 100, padTop = 72, padBottom = 136;
+    // The panel shadow (--modal-shadow) is a 28px blur offset 10px down. Pad the
+    // chrome clip enough to contain the full shadow falloff (less on top, more
+    // below from the offset), otherwise it gets sliced at a hard rectangular edge.
+    const padX = 40, padTop = 30, padBottom = 50;
     setChromeOverlay('update-modal', {x:rect.left - padX, y:rect.top - padTop, width:rect.width + padX * 2, height:rect.height + padTop + padBottom});
   });
 }
@@ -15755,7 +15750,7 @@ function showBrowserContextMenu(data) {
     const shortText = data.selectedText.length > 25
       ? data.selectedText.slice(0, 25) + '…'
       : data.selectedText;
-    item('search_text', `Search for “${shortText}â€`);
+    item('search_text', `Search for “${shortText}”`);
   }
   if (rows.length > 0) sep();
   if (data.canBack)  item('back', 'Back');
@@ -17788,7 +17783,7 @@ function showRestartModal() {
   const ov = document.createElement('div');
   ov.id = 'restart-modal-overlay';
   ov.style.cssText = 'position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)';
-  ov.innerHTML = `<div style="width:360px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:0 24px 70px rgba(0,0,0,.45)">
+  ov.innerHTML = `<div style="width:360px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:var(--modal-shadow)">
     <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:7px">Restart to apply changes</div>
     <div style="font-size:13px;color:var(--text-muted);line-height:1.5;margin-bottom:20px">Your privacy changes are saved, but Ventus needs a quick restart to apply them. Restart now, or keep browsing and apply later.</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -17816,7 +17811,7 @@ function showBetaConfirm(onConfirm) {
   const ov = document.createElement('div');
   ov.id = 'beta-confirm-overlay';
   ov.style.cssText = 'position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)';
-  ov.innerHTML = `<div style="width:340px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:0 24px 70px rgba(0,0,0,.45)">
+  ov.innerHTML = `<div style="width:340px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:var(--modal-shadow)">
     <div style="width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:var(--accent-dim);margin-bottom:14px">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6.5L5 18a2 2 0 0 0 1.8 3h10.4A2 2 0 0 0 19 18l-5-8.5V3"/></svg>
     </div>
@@ -17843,7 +17838,7 @@ function devConfirm(opts, onConfirm) {
   const okColor = opts.danger
     ? 'color:#fff;background:#ef4444;border:1px solid #ef4444'
     : 'color:var(--primary-btn-text);background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border)';
-  ov.innerHTML = `<div style="width:360px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:0 24px 70px rgba(0,0,0,.45)">
+  ov.innerHTML = `<div style="width:360px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:var(--modal-shadow)">
     <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:7px">${escHtml(opts.title)}</div>
     <div style="font-size:13px;color:var(--text-muted);line-height:1.5;margin-bottom:20px">${escHtml(opts.body)}</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -17927,7 +17922,7 @@ function showDevRestartModal(msg) {
   const ov = document.createElement('div');
   ov.id = 'dev-restart-overlay';
   ov.style.cssText = 'position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)';
-  ov.innerHTML = `<div style="width:360px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:0 24px 70px rgba(0,0,0,.45)">
+  ov.innerHTML = `<div style="width:360px;max-width:90vw;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:14px;padding:22px;box-shadow:var(--modal-shadow)">
     <div style="font-size:15px;font-weight:700;color:var(--text);margin-bottom:7px">Restart to apply</div>
     <div style="font-size:13px;color:var(--text-muted);line-height:1.5;margin-bottom:20px">${escHtml(msg)}</div>
     <div style="display:flex;gap:8px;justify-content:flex-end">

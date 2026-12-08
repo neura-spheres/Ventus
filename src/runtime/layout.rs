@@ -2505,9 +2505,9 @@ fn sync_popup_shadow(
     }
 
     let s = scale_factor.max(1.0) as f32;
-    let pad_side = (26.0 * s).round() as i32;
+    let pad_side = (18.0 * s).round() as i32;
     let pad_top = (14.0 * s).round() as i32;
-    let pad_bottom = (34.0 * s).round() as i32;
+    let pad_bottom = (22.0 * s).round() as i32;
 
     let mut bx0 = i32::MAX;
     let mut by0 = i32::MAX;
@@ -2682,17 +2682,17 @@ fn sync_popup_shadow(
             let pixels =
                 std::slice::from_raw_parts_mut(bits as *mut u32, (bmp_w * bmp_h) as usize);
 
-            let dy_key = 6.0 * s;
-            let inv_sigma_key = 1.0 / (13.0 * s);
-            let dy_amb = 1.5 * s;
-            let inv_sigma_amb = 1.0 / (4.2 * s);
+            let dy_key = 3.5 * s;
+            let inv_sigma_key = 1.0 / (8.5 * s);
+            let dy_amb = 1.0 * s;
+            let inv_sigma_amb = 1.0 / (3.0 * s);
             let pad_side_f = pad_side as f32;
             let pad_top_f = pad_top as f32;
             let pad_bottom_f = pad_bottom as f32;
             let (key_peak, amb_peak, edge_peak) = if is_dark {
-                (0.42_f32, 0.22_f32, 0.14_f32)
+                (0.18_f32, 0.10_f32, 0.06_f32)
             } else {
-                (0.13_f32, 0.075_f32, 0.055_f32)
+                (0.075_f32, 0.045_f32, 0.03_f32)
             };
             let flat_ramp = 4.0 * s;
 
