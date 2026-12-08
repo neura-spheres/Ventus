@@ -109,12 +109,28 @@ fn should_save_session(event: &AppEvent) -> bool {
     )
 }
 
-fn notification_site(origin: &str, fallback: &str) -> String {
-    let site = notification_site_label(origin);
-    if !site.is_empty() {
-        return site;
-    }
-    notification_site_label(fallback)
+fn notification_view<'a>(
+    id: &str,
+    tabs: &'a HashMap<String, WebView>,
+    app_panels: &'a HashMap<String, WebView>,
+) -> Option<&'a WebView> {
+    tabs.get(id)
+        .or_else(|| app_panels.get(id.strip_prefix("__app__:")?))
+}
+
+fn allowed_notification_origin(
+    source: &str,
+    view: Option<&WebView>,
+    settings: &config::AppSettings,
+) -> Option<String> {
+    let origin = notification_origin(source)?;
+    let current = notification_origin(&view?.url().ok()?)?;
+    (current == origin && tab_notifications_allowed(&origin, settings)).then_some(origin)
+}
+
+fn notification_origin(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
 fn notification_site_label(raw: &str) -> String {

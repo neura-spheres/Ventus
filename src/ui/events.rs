@@ -19,6 +19,23 @@ pub struct BarOrderRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextEditContext {
+    pub id: String,
+    pub writable: bool,
+    pub can_copy: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageTextEdit {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ChromeCommand {
     Navigate {
@@ -41,6 +58,11 @@ pub enum ChromeCommand {
     OmniboxPaste,
     WriteClipboard {
         text: String,
+    },
+    EditPageText {
+        tab_id: String,
+        editor_id: String,
+        action: PageTextEdit,
     },
     NewTab,
     CloseTab {
@@ -504,6 +526,7 @@ impl ChromeCommand {
             ChromeCommand::Stop => Some("stop"),
             ChromeCommand::OmniboxPaste => Some("omnibox_paste"),
             ChromeCommand::WriteClipboard { .. } => Some("write_clipboard"),
+            ChromeCommand::EditPageText { .. } => Some("edit_page_text"),
             ChromeCommand::NewTab => Some("new_tab"),
             ChromeCommand::CloseTab { .. } => Some("close_tab"),
             ChromeCommand::SwitchTab { .. } => Some("switch_tab"),
@@ -977,6 +1000,7 @@ pub enum AppEvent {
         selected_text: String,
         page_url: String,
         can_back: bool,
+        editor: Option<TextEditContext>,
     },
     /// Agent loop → main thread: execute JS in the active content WebView, result posted back via IPC
     AiExecutePageJs {
@@ -1069,6 +1093,7 @@ pub enum AppEvent {
         body: String,
         icon: String,
         origin: String,
+        silent: bool,
     },
     WebNotificationReady {
         tab_id: String,
@@ -1077,6 +1102,12 @@ pub enum AppEvent {
         body: String,
         site: String,
         icon: String,
+        origin: String,
+        silent: bool,
+    },
+    ChatGptResponseReady {
+        tab_id: String,
+        origin: String,
     },
     /// The page called notification.close() — dismiss the matching toast.
     WebNotificationClose {
@@ -1186,6 +1217,7 @@ impl AppEvent {
             AppEvent::ReportSent { .. } => "report_sent",
             AppEvent::WebNotification { .. } => "web_notification",
             AppEvent::WebNotificationReady { .. } => "web_notification_ready",
+            AppEvent::ChatGptResponseReady { .. } => "chatgpt_response_ready",
             AppEvent::WebNotificationClose { .. } => "web_notification_close",
             AppEvent::NotificationClicked { .. } => "notification_clicked",
             AppEvent::NotificationClosed { .. } => "notification_closed",

@@ -14,7 +14,7 @@ use crate::config::{
     SecureDnsMode, SecureDnsProvider, SitePermissions,
 };
 use crate::storage::{keychain, passwords, repositories, settings_store};
-use crate::ui::events::{AppEvent, ChromeCommand};
+use crate::ui::events::{AppEvent, ChromeCommand, PageTextEdit};
 
 const WEB_ERROR_UNKNOWN: i32 = 0;
 const WEB_ERROR_CONNECTION_ABORTED: i32 = 9;
@@ -723,6 +723,11 @@ pub enum TabAction {
     ContentGoForward,
     ReadClipboardForOmnibox,
     WriteClipboardText(String),
+    EditPageText {
+        tab_id: String,
+        editor_id: String,
+        action: PageTextEdit,
+    },
     ReloadContent {
         tab_id: String,
         url: String,
@@ -889,6 +894,20 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::OmniboxPaste => Some(TabAction::ReadClipboardForOmnibox),
         ChromeCommand::WriteClipboard { text } => Some(TabAction::WriteClipboardText(text)),
+        ChromeCommand::EditPageText {
+            tab_id,
+            editor_id,
+            action,
+        } => {
+            if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
+                return None;
+            }
+            Some(TabAction::EditPageText {
+                tab_id,
+                editor_id,
+                action,
+            })
+        }
         ChromeCommand::NewTab => {
             let tab_id;
             let url;
@@ -5197,6 +5216,7 @@ pub fn handle_app_event_inner(
             selected_text,
             page_url,
             can_back,
+            editor,
         } => {
             if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                 return None;
@@ -5211,13 +5231,14 @@ pub fn handle_app_event_inner(
             let text_js = serde_json::to_string(&selected_text).unwrap_or_default();
             let page_js = serde_json::to_string(&page_url).unwrap_or_default();
             let tab_js = serde_json::to_string(&tab_id).unwrap_or_default();
+            let editor_js = serde_json::to_string(&editor).unwrap_or_else(|_| "null".into());
             let zoom = tab_zoom(state, &tab_id);
             let (off_x, off_y) = content_css_origin(state);
             let adj_x = off_x + x * zoom;
             let adj_y = off_y + y * zoom;
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{}}})",
-                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd
+                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{},editor:{}}})",
+                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd, editor_js
             ));
             None
         }

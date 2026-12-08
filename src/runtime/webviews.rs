@@ -189,6 +189,9 @@ fn build_content_webview_once(
                         .get("can_back")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
+                    let editor = value
+                        .get("editor")
+                        .and_then(|value| serde::Deserialize::deserialize(value).ok());
                     let _ = proxy_ipc.send_event(AppEvent::ContentContextMenu {
                         tab_id: tab_id_ipc.clone(),
                         x,
@@ -198,6 +201,7 @@ fn build_content_webview_once(
                         selected_text,
                         page_url,
                         can_back,
+                        editor,
                     });
                     return;
                 }
@@ -432,9 +436,17 @@ fn build_content_webview_once(
                             title: get("title"),
                             body: get("body"),
                             icon: get("icon"),
-                            origin: get("origin"),
+                            origin: req.uri().to_string(),
+                            silent: value.get("silent").and_then(|v| v.as_bool()).unwrap_or(false),
                         });
                     }
+                    return;
+                }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("chatgpt_response_ready") {
+                    let _ = proxy_ipc.send_event(AppEvent::ChatGptResponseReady {
+                        tab_id: tab_id_ipc.clone(),
+                        origin: req.uri().to_string(),
+                    });
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("web_notification_close") {
@@ -1001,11 +1013,16 @@ fn sync_app_panel_views(
                     resume_content_webview(wv);
                 }
             }
-        } else if allow_panel_sleep {
+        } else if allow_panel_sleep
+            && !wv.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
+        {
             if !suspended.contains(url) && sleep_content_webview(wv) {
                 suspended.insert(url.clone());
             }
         } else {
+            if suspended.remove(url) {
+                resume_content_webview(wv);
+            }
             let _ = wv.set_visible(false);
         }
     }

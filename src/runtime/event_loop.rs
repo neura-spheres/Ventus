@@ -781,9 +781,11 @@
                     app_panel_sleep_id = 0;
                     app_panel_sleep_task = None;
                     let count = app_panel_views.len();
-                    app_panel_views.clear();
-                    app_panel_suspended.clear();
-                    tracing::debug!("app_panel_sleep: released {} view(s)", count);
+                    app_panel_views.retain(|_, view| {
+                        view.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
+                    });
+                    app_panel_suspended.retain(|url| app_panel_views.contains_key(url));
+                    tracing::debug!("app_panel_sleep: released {} view(s)", count - app_panel_views.len());
                 }
             }
 
@@ -1046,7 +1048,13 @@
                 body,
                 icon,
                 origin,
+                silent,
             }) => {
+                let view = notification_view(&tab_id, &content_views, &app_panel_views);
+                let Some(origin) = allowed_notification_origin(&origin, view, &state.settings) else {
+                    return;
+                };
+                taskbar_attention.request(&window, silent);
                 tracing::info!(
                     target: "ventus::notifications",
                     tab = %tab_id,
@@ -1056,7 +1064,7 @@
                     "web notification requested"
                 );
                 let tab = state.tab_manager.get_tab(&tab_id);
-                let site = notification_site(&origin, tab.map(|t| t.url.as_str()).unwrap_or(""));
+                let site = notification_site_label(&origin);
                 let icons =
                     notification_icons(&icon, &origin, tab.and_then(|t| t.favicon.as_deref()));
                 let proxy_ready = proxy_main.clone();
@@ -1069,8 +1077,18 @@
                         body,
                         site,
                         icon,
+                        origin,
+                        silent,
                     });
                 });
+            }
+            Event::UserEvent(AppEvent::ChatGptResponseReady { tab_id, origin }) => {
+                let view = notification_view(&tab_id, &content_views, &app_panel_views);
+                if allowed_notification_origin(&origin, view, &state.settings).as_deref()
+                    == Some("https://chatgpt.com")
+                {
+                    taskbar_attention.request(&window, false);
+                }
             }
             Event::UserEvent(AppEvent::WebNotificationReady {
                 tab_id,
@@ -1079,7 +1097,13 @@
                 body,
                 site,
                 icon,
+                origin,
+                silent,
             }) => {
+                let view = notification_view(&tab_id, &content_views, &app_panel_views);
+                if allowed_notification_origin(&origin, view, &state.settings).is_none() {
+                    return;
+                }
                 tracing::info!(
                     target: "ventus::notifications",
                     tab = %tab_id,
@@ -1097,6 +1121,7 @@
                     &body,
                     &site,
                     &icon,
+                    silent,
                     Box::new(move || {
                         let _ = proxy_click.send_event(AppEvent::NotificationClicked {
                             tab_id: tc.clone(),
@@ -1124,14 +1149,27 @@
                 );
                 window.set_minimized(false);
                 window.set_focus();
-                if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str())
-                    && state.tab_manager.get_tab(&tab_id).is_some()
+                taskbar_attention.clear(&window);
+                if let Some(url) = tab_id.strip_prefix("__app__:") {
+                    if app_panel_views.contains_key(url) {
+                        let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::AppPanelSelect {
+                            url: url.to_string(),
+                        }));
+                    }
+                } else if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str())
                 {
-                    let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SwitchTab {
-                        id: tab_id.clone(),
-                    }));
+                    if let Some(tab) = state.tab_manager.get_tab(&tab_id) {
+                        if tab.workspace_id != state.tab_manager.active_workspace_id {
+                            let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SwitchWorkspace {
+                                id: tab.workspace_id.clone(),
+                            }));
+                        }
+                        let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SwitchTab {
+                            id: tab_id.clone(),
+                        }));
+                    }
                 }
-                if let Some(wv) = content_views.get(&tab_id) {
+                if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
                     let _ = wv.evaluate_script(&format!(
                         "window.__neuraNotifClick&&window.__neuraNotifClick({})",
                         serde_json::to_string(&id).unwrap_or_default()
@@ -1145,7 +1183,7 @@
                     id = %id,
                     "web notification dismissed"
                 );
-                if let Some(wv) = content_views.get(&tab_id) {
+                if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
                     let _ = wv.evaluate_script(&format!(
                         "window.__neuraNotifClose&&window.__neuraNotifClose({})",
                         serde_json::to_string(&id).unwrap_or_default()
@@ -1946,6 +1984,11 @@
                         }
                         TabAction::WriteClipboardText(text) => {
                             let _ = write_clipboard_text(&text, clipboard_owner);
+                        }
+                        TabAction::EditPageText { tab_id, editor_id, action } => {
+                            if let Some(wv) = content_views.get(&tab_id) {
+                                edit_page_text(wv, &editor_id, action);
+                            }
                         }
                         TabAction::FindInPage {
                             tab_id,
@@ -3243,8 +3286,10 @@
 
             Event::WindowEvent {
                 event: WindowEvent::Focused(true),
+                window_id,
                 ..
-            } => {
+            } if window_id == window.id() => {
+                taskbar_attention.clear(&window);
                 // Another window may have changed settings while this one was in the background.
                 let zoom_before = state.settings.appearance.zoom_level;
                 if state.reload_settings() {

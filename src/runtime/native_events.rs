@@ -307,6 +307,55 @@ fn reload_webview(_wv: &WebView, _url: &str, _bypass_cache: bool) -> bool {
     false
 }
 
+#[cfg(windows)]
+fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdit) {
+    use ui::events::PageTextEdit;
+    use webview2_com::{
+        CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler,
+    };
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let source = unsafe { webview_source(&core) };
+    let script = format!(
+        "window.__neuraPrepareTextEdit?.({},{}) === true",
+        serde_json::json!(editor_id),
+        serde_json::json!(action),
+    );
+    let command = match action {
+        PageTextEdit::Cut => "Cut",
+        PageTextEdit::Copy => "Copy",
+        PageTextEdit::Paste => "Paste",
+        PageTextEdit::SelectAll => "SelectAll",
+    };
+    let callback_core = core.clone();
+    let prepared = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
+        status?;
+        if result != "true" || unsafe { webview_source(&callback_core) } != source {
+            return Ok(());
+        }
+        let (method, _method_wide) = pcwstr("Input.dispatchKeyEvent");
+        let params = serde_json::json!({"type": "rawKeyDown", "commands": [command]}).to_string();
+        let (params, _params_wide) = pcwstr(&params);
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|status, _| {
+            if let Err(error) = status {
+                tracing::warn!(target: "ventus::context", %error, "text edit command failed");
+            }
+            Ok(())
+        }));
+        unsafe { callback_core.CallDevToolsProtocolMethod(method, params, &done) }
+    }));
+    let _ = wv.focus();
+    let (script, _script_wide) = pcwstr(&script);
+    if let Err(error) = unsafe { core.ExecuteScript(script, &prepared) } {
+        tracing::warn!(target: "ventus::context", %error, "could not prepare text field");
+    }
+}
+
+#[cfg(not(windows))]
+fn edit_page_text(_wv: &WebView, _editor_id: &str, _action: ui::events::PageTextEdit) {}
+
 /// Deletes what the current site stored in the browser (local storage, IndexedDB, service
 /// workers, Cache Storage), then hard reloads it. Cookies stay, so the user stays signed in.
 /// Fixes sites stuck on old saved state, which a reload alone never clears.

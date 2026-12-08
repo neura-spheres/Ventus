@@ -15697,6 +15697,12 @@ function ctxAction(action) {
     case 'copy_image_url':  copyToClipboard(d.imageSrc); break;
     case 'save_image':      send('ContextMenuSaveImage', {url: d.imageSrc}); break;
     case 'copy_text':       copyToClipboard(d.selectedText); break;
+    case 'cut':
+    case 'copy':
+    case 'paste':
+    case 'select_all':
+      if (d.editor) send('EditPageText', {tab_id: d.tabId, editor_id: d.editor.id, action});
+      break;
     case 'search_text': {
       const q = 'https://www.google.com/search?q=' + encodeURIComponent(d.selectedText);
       send('OpenInNewTab', {url: q});
@@ -15719,8 +15725,17 @@ function showBrowserContextMenu(data) {
   // Build sections
   const rows = [];
   const sep = () => rows.push('<div class="ctx-sep"></div>');
-  const item = (action, label, cls) =>
-    rows.push(`<div class="ctx-item${cls ? ' '+cls : ''}" onclick="ctxAction('${action}')">${escHtml(label)}</div>`);
+  const item = (action, label, enabled = true) => rows.push(enabled
+    ? `<div class="ctx-item" onclick="ctxAction('${action}')">${escHtml(label)}</div>`
+    : `<div class="ctx-item ctx-disabled" aria-disabled="true">${escHtml(label)}</div>`);
+
+  if (data.editor) {
+    item('cut', 'Cut', data.editor.writable && data.editor.canCopy);
+    item('copy', 'Copy', data.editor.canCopy);
+    item('paste', 'Paste', data.editor.writable);
+    item('select_all', 'Select all');
+    if (data.linkUrl || data.imageSrc) sep();
+  }
 
   if (data.linkUrl) {
     item('open_link_tab', 'Open link in new tab');
@@ -15734,7 +15749,7 @@ function showBrowserContextMenu(data) {
     item('copy_image_url', 'Copy image address');
     item('save_image',     'Save image as…');
   }
-  if (data.selectedText) {
+  if (!data.editor && data.selectedText) {
     if (data.linkUrl || data.imageSrc) sep();
     item('copy_text', 'Copy');
     const shortText = data.selectedText.length > 25
@@ -15743,8 +15758,8 @@ function showBrowserContextMenu(data) {
     item('search_text', `Search for “${shortText}â€`);
   }
   if (rows.length > 0) sep();
-  if (data.canBack)  item('back',    'Back',    data.canBack  ? '' : 'ctx-disabled');
-  if (data.canFwd)   item('forward', 'Forward', data.canFwd   ? '' : 'ctx-disabled');
+  if (data.canBack)  item('back', 'Back');
+  if (data.canFwd)   item('forward', 'Forward');
   item('reload', 'Reload');
   sep();
   item('copy_page_url', 'Copy page URL');

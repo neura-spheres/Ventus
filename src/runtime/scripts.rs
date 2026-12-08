@@ -62,6 +62,7 @@ fn content_initialization_script(
       this.body = opts.body || '';
       this.icon = opts.icon || '';
       this.tag = opts.tag || '';
+      this.silent = Boolean(opts.silent);
       this.data = opts.data;
       this.dir = opts.dir || 'auto';
       this.lang = opts.lang || '';
@@ -79,7 +80,7 @@ fn content_initialization_script(
       live[id] = this;
       let icon = '';
       try { if (this.icon) icon = new URL(this.icon, location.href).href; } catch (_) {}
-      post({cmd: 'web_notification', id, title: this.title, body: this.body, icon, origin: location.origin});
+      post({cmd: 'web_notification', id, title: this.title, body: this.body, icon, silent: this.silent});
       setTimeout(() => this._fire('show'), 0);
     }
     window.__neuraNotifClick = (id) => { const n = live[id]; if (n) { n._fire('click'); try { window.focus(); } catch (_) {} } };
@@ -87,6 +88,61 @@ fn content_initialization_script(
     // permission, requestPermission and maxActions fall through to the native constructor.
     const construct = (_, args) => Object.setPrototypeOf(new VN(...args), Native.prototype);
     try { window.Notification = new Proxy(Native, {construct}); } catch (_) {}
+  })();
+  (() => {
+    if (location.origin !== 'https://chatgpt.com') return;
+    const stopButton = 'button[data-testid="stop-button"], form[data-chatgpt-composer] button[aria-label="Stop"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"]';
+    const copyButton = 'button[data-testid="copy-turn-action-button"], button[aria-label="Copy response"]';
+    const assistantTurn = '[data-turn="assistant"], [data-testid^="conversation-turn-"]';
+    const latestCompletedReply = () => {
+      const copies = document.querySelectorAll(copyButton);
+      for (let i = copies.length - 1; i >= 0; i--) {
+        const turn = copies[i].closest(assistantTurn);
+        const message = turn?.querySelector('[data-message-author-role="assistant"]');
+        if (message && copies[i].getClientRects().length) {
+          return message.getAttribute('data-message-id') || turn;
+        }
+      }
+      return null;
+    };
+
+    let reply = null;
+    let checkQueued = false;
+    const checkReply = () => {
+      checkQueued = false;
+      const conversation = location.pathname.match(/\/c\/[^/]+/)?.[0] || '';
+      const generating = document.querySelector(stopButton);
+      if (reply && reply.conversation !== conversation && (reply.conversation || !generating)) {
+        reply = null;
+        return;
+      }
+      if (generating) {
+        // A new conversation gets its permanent URL after generation starts.
+        reply ||= { conversation, previous: latestCompletedReply(), cancelled: false, endedAt: 0 };
+        reply.conversation ||= conversation;
+        reply.endedAt = 0;
+        return;
+      }
+      if (!reply) return;
+      reply.endedAt ||= Date.now();
+      const completed = latestCompletedReply();
+      if (reply.cancelled || Date.now() - reply.endedAt > 8000) {
+        reply = null;
+      } else if (completed && completed !== reply.previous) {
+        reply = null;
+        post({cmd: 'chatgpt_response_ready'});
+      }
+    };
+    document.addEventListener('click', e => {
+      if (reply && e.target?.closest?.(stopButton)) reply.cancelled = true;
+    }, true);
+    // Observe the controls only. The notification does not read or transfer conversation text.
+    new MutationObserver(() => {
+      if (checkQueued) return;
+      checkQueued = true;
+      setTimeout(checkReply, 150);
+    }).observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid', 'aria-label', 'data-message-id']});
+    checkReply();
   })();
   const findApi = (() => {
     let q = '';
@@ -593,8 +649,56 @@ fn content_initialization_script(
     try { post({cmd: 'content_pointer_down'}); } catch(_) {}
   }, {capture: true});
 
-  const __neuraPostContextMenu = function(e) {
-    const target = (e.composedPath && e.composedPath()[0]) || e.target;
+  const contextTextField = el => {
+    const field = el?.closest?.('input,textarea');
+    if (field) {
+      const acceptsText = field.selectionStart !== null || ['email', 'number'].includes(field.type);
+      return acceptsText && !field.matches(':disabled') ? field : null;
+    }
+    if (!el?.isContentEditable) return null;
+    while (el.parentElement?.isContentEditable) el = el.parentElement;
+    return el;
+  };
+
+  let contextTextEdit = null;
+  window.__neuraPrepareTextEdit = (id, action) => {
+    const edit = contextTextEdit;
+    if (!edit || edit.id !== id) return false;
+    contextTextEdit = null;
+    const {field, start, end, direction, selection, range} = edit;
+    if (!field.isConnected || contextTextField(field) !== field) return false;
+    if (field.readOnly && (action === 'cut' || action === 'paste')) return false;
+    if ((action === 'cut' || action === 'copy') && (field.type === 'password' || !edit.canCopy)) return false;
+    field.focus({preventScroll: true});
+    if (field.getRootNode().activeElement !== field) return false;
+    if (range && field.contains(range.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else if (start != null && field.selectionStart != null) {
+      field.setSelectionRange(start, end, direction);
+    }
+    return true;
+  };
+
+  const captureContextTextEdit = (field, e) => {
+    if (!field) return null;
+    const {selectionStart: start, selectionEnd: end, selectionDirection: direction} = field;
+    const root = field.getRootNode();
+    const selection = field.isContentEditable ? root.getSelection?.() || window.getSelection() : null;
+    const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const inField = selectedRange && field.contains(selectedRange.commonAncestorContainer);
+    const caret = selection && !inField ? document.caretRangeFromPoint?.(e.clientX, e.clientY) : null;
+    const range = inField ? selectedRange.cloneRange() :
+      caret && field.contains(caret.commonAncestorContainer) ? caret : null;
+    const hasSelection = selection ? inField && !selectedRange.collapsed :
+      start != null ? end > start : root.activeElement === field && document.queryCommandEnabled('copy');
+    return {
+      id: crypto.getRandomValues(new Uint32Array(4)).join('-'), field, start, end, direction,
+      selection, range, writable: !field.readOnly, canCopy: field.type !== 'password' && !!hasSelection,
+    };
+  };
+
+  const __neuraPostContextMenu = function(e, target) {
     const el = target && target.nodeType === 1 ? target : (target && target.parentElement ? target.parentElement : null);
     window.__ventusInspectTarget = el;
     const linkEl = el && el.closest ? el.closest('a[href]') : null;
@@ -606,7 +710,11 @@ fn content_initialization_script(
     } else if (tag === 'VIDEO' || tag === 'AUDIO') {
       imageSrc = el.src || el.currentSrc || '';
     }
-    const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+    contextTextEdit = captureContextTextEdit(contextTextField(el), e);
+    const editor = contextTextEdit && {
+      id: contextTextEdit.id, writable: contextTextEdit.writable, canCopy: contextTextEdit.canCopy,
+    };
+    const sel = !editor && window.getSelection ? window.getSelection().toString().trim() : '';
     post({
       cmd: 'context_menu',
       x: e.clientX,
@@ -614,16 +722,20 @@ fn content_initialization_script(
       link_url: linkUrl,
       image_src: imageSrc,
       selected_text: sel.length > 300 ? sel.slice(0, 300) : sel,
+      editor,
       page_url: location.href,
       can_back: history.length > 1
     });
   };
-  document.addEventListener('contextmenu', function(e) {
+  // A site that stops the event before it reaches window owns this menu.
+  window.addEventListener('contextmenu', function(e) {
+    if (e.defaultPrevented || e.cancelBubble) return;
+    const target = (e.composedPath && e.composedPath()[0]) || e.target;
     setTimeout(function() {
       if (e.defaultPrevented) return;
-      __neuraPostContextMenu(e);
+      __neuraPostContextMenu(e, target);
     }, 0);
-  }, true);
+  });
 
   // Relay native fullscreen changes (e.g. YouTube player fullscreen button)
   // so Rust can resize the content WebView to fill the entire window.
@@ -873,12 +985,9 @@ mod content_menu_tests {
     #[test]
     fn content_context_menu_respects_page_prevent_default() {
         let script = script();
-        assert!(script.contains("setTimeout(function() {"));
+        assert!(script.contains("window.addEventListener('contextmenu'"));
+        assert!(script.contains("if (e.defaultPrevented || e.cancelBubble) return;"));
         assert!(script.contains("if (e.defaultPrevented) return;"));
-        assert!(script.contains("__neuraPostContextMenu(e);"));
-        assert!(!script.contains("__neuraSiteCtx"));
-        assert!(!script.contains("e.stopImmediatePropagation();\n      __neuraPostContextMenu(e);"));
-        assert!(!script.contains("e.preventDefault();\n    e.stopPropagation();\n    const target = e.target;"));
     }
 
     #[test]

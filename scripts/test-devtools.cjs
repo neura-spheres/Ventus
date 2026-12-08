@@ -2,8 +2,106 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
 const { test } = require('node:test');
 const html = fs.readFileSync(path.join(__dirname, '../src/ui/chrome.html'), 'utf8');
+const contentScript = fs.readFileSync(path.join(__dirname, '../src/runtime/scripts.rs'), 'utf8');
+
+function pageContextMenu() {
+  const messages = [];
+  const pending = [];
+  const window = new EventTarget();
+  const document = new EventTarget();
+  const start = contentScript.indexOf('  const contextTextField =');
+  const end = contentScript.indexOf('  // Relay native fullscreen changes', start);
+  assert(start >= 0 && end > start);
+  vm.runInNewContext(contentScript.slice(start, end), {
+    window, document, crypto: webcrypto,
+    location: { href: 'https://example.test/' },
+    history: { length: 1 },
+    post: message => messages.push(message),
+    setTimeout: callback => pending.push(callback),
+  });
+  return { window, document, messages, flush: () => pending.splice(0).forEach(callback => callback()) };
+}
+
+function rightClick(page, target) {
+  const event = new Event('contextmenu', { cancelable: true });
+  event.composedPath = () => event.eventPhase === Event.NONE ? [] : [target];
+  page.window.dispatchEvent(event);
+}
+
+test('a context menu that never bubbles to the window stays with the page', () => {
+  const menu = pageContextMenu();
+  menu.document.addEventListener('contextmenu', event => event.stopPropagation());
+  menu.document.dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true }));
+  menu.flush();
+  assert.deepEqual(menu.messages, []);
+});
+
+test('the context menu waits for later page listeners to cancel it', () => {
+  const menu = pageContextMenu();
+  menu.window.addEventListener('contextmenu', event => event.preventDefault());
+  menu.window.dispatchEvent(new Event('contextmenu', { cancelable: true }));
+  menu.flush();
+  assert.deepEqual(menu.messages, []);
+});
+
+test('the window-level fallback keeps the clicked image after the event ends', () => {
+  const menu = pageContextMenu();
+  const image = { nodeType: 1, tagName: 'IMG', src: 'https://example.test/image.png' };
+  rightClick(menu, image);
+  assert.deepEqual(menu.messages, []);
+  menu.flush();
+  assert.equal(menu.messages.length, 1);
+  assert.equal(menu.messages[0].image_src, image.src);
+  assert.equal(menu.window.__ventusInspectTarget, image);
+});
+
+function textField(type, readOnly = false) {
+  const root = { activeElement: null };
+  return {
+    nodeType: 1, type, readOnly, isConnected: true,
+    selectionStart: 2, selectionEnd: 7, selectionDirection: 'backward',
+    closest(selector) { return selector === 'input,textarea' ? this : null; },
+    matches: () => false,
+    getRootNode: () => root,
+    focus() { root.activeElement = this; },
+    setSelectionRange(start, end, direction) {
+      Object.assign(this, { selectionStart: start, selectionEnd: end, selectionDirection: direction });
+    },
+  };
+}
+
+test('text edit restores the clicked field selection and consumes its menu ID', () => {
+  const page = pageContextMenu();
+  const field = textField('text');
+  rightClick(page, field);
+  page.flush();
+  const { editor, selected_text } = page.messages[0];
+  assert(editor.writable && editor.canCopy);
+  assert.equal(selected_text, '');
+  const other = textField('text');
+  field.getRootNode().activeElement = other;
+  field.setSelectionRange(0, 0, 'none');
+  assert(!page.window.__neuraPrepareTextEdit('stale-id', 'paste'));
+  assert.equal(field.getRootNode().activeElement, other);
+  assert(page.window.__neuraPrepareTextEdit(editor.id, 'paste'));
+  assert.equal(field.getRootNode().activeElement, field);
+  assert.deepEqual([field.selectionStart, field.selectionEnd, field.selectionDirection], [2, 7, 'backward']);
+  assert(!page.window.__neuraPrepareTextEdit(editor.id, 'paste'));
+});
+
+test('password selections are hidden and read-only fields cannot be edited', () => {
+  const page = pageContextMenu();
+  rightClick(page, textField('password'));
+  rightClick(page, textField('text', true));
+  page.flush();
+  const [password, readOnly] = page.messages.map(message => message.editor);
+  assert(password.writable && !password.canCopy);
+  assert(!readOnly.writable && readOnly.canCopy);
+  assert(!page.window.__neuraPrepareTextEdit(readOnly.id, 'paste'));
+});
 
 function menu() {
   let open = true;
@@ -46,6 +144,14 @@ test('Copy image retains the captured image URL after dismissing the menu', () =
   assert.equal(m.messages.length, 1);
   assert.equal(m.messages[0].command, 'CopyImage');
   assert.equal(m.messages[0].data.url, 'blob:https://example.test/image');
+});
+
+test('Paste uses the field and tab captured by the context menu', () => {
+  const m = menu();
+  m.run('__ctxData.editor = { id: "clicked-field" }; ctxAction("paste");');
+  assert.equal(m.isOpen(), false);
+  assert.equal(m.messages[0].command, 'EditPageText');
+  assert.deepEqual({ ...m.messages[0].data }, { tab_id: 'clicked-tab', editor_id: 'clicked-field', action: 'paste' });
 });
 
 test('dismissal closes the menu without sending page commands', () => {
