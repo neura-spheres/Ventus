@@ -681,6 +681,212 @@ fn copy_image_fetch_script(url: &str) -> String {
     )
 }
 
+/// Windows shell icons for `ChromeCommand::GetFileIcons` keys, as PNG data URLs. A key
+/// Windows has no icon for gets an empty URL, so the UI stops asking for it.
+#[cfg(windows)]
+fn load_file_icons(keys: &[String]) -> Vec<(String, String)> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    // Icon handlers are COM objects, so this thread needs COM before asking the shell.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let icons = keys
+        .iter()
+        .map(|key| (key.clone(), file_icon_data_url(key).unwrap_or_default()))
+        .collect();
+    if com {
+        unsafe { CoUninitialize() };
+    }
+    icons
+}
+
+#[cfg(not(windows))]
+fn load_file_icons(keys: &[String]) -> Vec<(String, String)> {
+    keys.iter().map(|key| (key.clone(), String::new())).collect()
+}
+
+/// What to ask the shell for, and whether it is a real file. A file that still exists gives
+/// its own icon (an app's icon for an .exe); otherwise the type (".pdf") gives the icon of the
+/// app that opens it, which needs no file on disk. `None` for keys that are neither.
+fn file_icon_query(key: &str) -> Option<(String, bool)> {
+    let type_ok = |ext: &str| {
+        !ext.is_empty()
+            && ext.len() <= 16
+            && ext.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    if let Some(ext) = key.strip_prefix('.') {
+        return type_ok(ext).then(|| (key.to_string(), false));
+    }
+    let path = std::path::Path::new(key);
+    if !path.is_absolute() {
+        return None;
+    }
+    if path.is_file() {
+        return Some((key.to_string(), true));
+    }
+    let ext = path.extension()?.to_str()?;
+    type_ok(ext).then(|| (format!(".{ext}"), false))
+}
+
+#[cfg(windows)]
+fn file_icon_data_url(key: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use image::ImageEncoder;
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+    use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+    use windows::Win32::UI::Shell::{
+        SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_SYSICONINDEX,
+        SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
+
+    let (target, real_file) = file_icon_query(key)?;
+    let flags = if real_file {
+        SHGFI_SYSICONINDEX
+    } else {
+        SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES
+    };
+    let mut info = SHFILEINFOW::default();
+    let found = unsafe {
+        SHGetFileInfoW(
+            &HSTRING::from(target.as_str()),
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+    if found == 0 {
+        return None;
+    }
+    // The 48px list, so the icon stays sharp when the UI is scaled up.
+    let list: IImageList = unsafe { SHGetImageList(SHIL_EXTRALARGE as i32) }.ok()?;
+    let icon = unsafe { list.GetIcon(info.iIcon, ILD_TRANSPARENT.0) }.ok()?;
+    let pixels = icon_rgba(icon);
+    let _ = unsafe { DestroyIcon(icon) };
+    let (width, height, rgba) = pixels?;
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+        .ok()?;
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(png)))
+}
+
+/// An icon's pixels as top-down RGBA. Old icons without an alpha channel take it from
+/// their mask. `None` for monochrome icons, which have no color bitmap.
+#[cfg(windows)]
+fn icon_rgba(
+    icon: windows::Win32::UI::WindowsAndMessaging::HICON,
+) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+
+    let mut info = ICONINFO::default();
+    unsafe { GetIconInfo(icon, &mut info) }.ok()?;
+    let read = |hdc: HDC, bitmap: HBITMAP, width: i32, height: i32| -> Option<Vec<u8>> {
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut buf = vec![0u8; (width * height * 4) as usize];
+        let lines = unsafe {
+            GetDIBits(
+                hdc,
+                bitmap,
+                0,
+                height as u32,
+                Some(buf.as_mut_ptr().cast()),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            )
+        };
+        (lines == height).then_some(buf)
+    };
+
+    let mut result = None;
+    let mut bitmap = BITMAP::default();
+    let sized = !info.hbmColor.is_invalid()
+        && unsafe {
+            GetObjectW(
+                info.hbmColor,
+                std::mem::size_of::<BITMAP>() as i32,
+                Some((&mut bitmap as *mut BITMAP).cast()),
+            )
+        } != 0;
+    if sized && bitmap.bmWidth > 0 && bitmap.bmHeight > 0 {
+        let (width, height) = (bitmap.bmWidth, bitmap.bmHeight);
+        let hdc = unsafe { GetDC(HWND::default()) };
+        if let Some(mut px) = read(hdc, info.hbmColor, width, height) {
+            if px.chunks_exact(4).all(|p| p[3] == 0) {
+                // A set mask bit means transparent.
+                match read(hdc, info.hbmMask, width, height) {
+                    Some(mask) => {
+                        for (p, m) in px.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                            p[3] = if m[0] == 0 { 255 } else { 0 };
+                        }
+                    }
+                    None => px.chunks_exact_mut(4).for_each(|p| p[3] = 255),
+                }
+            }
+            px.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            result = Some((width as u32, height as u32, px));
+        }
+        unsafe { ReleaseDC(HWND::default(), hdc) };
+    }
+    unsafe {
+        if !info.hbmColor.is_invalid() {
+            let _ = DeleteObject(info.hbmColor);
+        }
+        if !info.hbmMask.is_invalid() {
+            let _ = DeleteObject(info.hbmMask);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod file_icon_tests {
+    use super::*;
+
+    #[test]
+    fn file_icon_query_uses_the_file_only_when_it_exists() {
+        assert_eq!(file_icon_query(".pdf"), Some((".pdf".into(), false)));
+        assert_eq!(file_icon_query("pdf"), None);
+        assert_eq!(file_icon_query(".p df"), None);
+        assert_eq!(file_icon_query("."), None);
+        assert_eq!(file_icon_query("setup.exe"), None);
+        let gone = std::env::temp_dir().join("ventus-no-such-file-7f3a.exe");
+        assert_eq!(
+            file_icon_query(gone.to_str().unwrap()),
+            Some((".exe".into(), false))
+        );
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.to_str().unwrap();
+        assert_eq!(file_icon_query(exe), Some((exe.to_string(), true)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_gives_png_icons_for_types_and_files() {
+        let exe = std::env::current_exe().unwrap().to_string_lossy().to_string();
+        let icons = load_file_icons(&[".txt".into(), exe, ".p df".into()]);
+        assert!(icons[0].1.starts_with("data:image/png;base64,"));
+        assert!(icons[1].1.starts_with("data:image/png;base64,"));
+        assert_eq!(icons[2].1, "");
+    }
+}
+
 #[cfg(all(test, windows))]
 mod clipboard_tests {
     use super::*;

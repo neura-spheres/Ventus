@@ -1602,6 +1602,19 @@
                     refresh_nav_buttons(&chrome, &content_views, &mut state);
                 }
                 if let Some(action) = action_opt {
+                    if let TabAction::LoadFileIcons(keys) = &action {
+                        let keys = keys.clone();
+                        let proxy = proxy_main.clone();
+                        // Shell icon handlers can be slow (or load third-party DLLs), so they
+                        // never run on the event loop thread.
+                        let _ = std::thread::Builder::new()
+                            .name("file-icons".into())
+                            .spawn(move || {
+                                let icons = load_file_icons(&keys);
+                                let _ = proxy.send_event(AppEvent::FileIconsLoaded { icons });
+                            });
+                        return;
+                    }
                     if let TabAction::FetchSearchSuggestions {
                         q,
                         id,
@@ -1710,7 +1723,7 @@
                     let focus_spotlight = matches!(action, TabAction::FocusSpotlight);
                     match action {
                         TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth => unreachable!(),
-                        TabAction::FetchSearchSuggestions { .. } => unreachable!(),
+                        TabAction::FetchSearchSuggestions { .. } | TabAction::LoadFileIcons(_) => unreachable!(),
                         TabAction::UserReload { .. } => unreachable!(),
                         TabAction::CacheFavicon {
                             domain,

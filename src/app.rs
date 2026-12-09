@@ -898,6 +898,8 @@ pub enum TabAction {
         engine: String,
         region: String,
     },
+    /// Read Windows shell icons off the event loop thread (see `ChromeCommand::GetFileIcons`).
+    LoadFileIcons(Vec<String>),
     CacheFavicon {
         domain: String,
         favicon_url: String,
@@ -1935,6 +1937,13 @@ pub fn handle_chrome_command(
                 engine,
                 region: state.settings.region.clone(),
             })
+        }
+        ChromeCommand::GetFileIcons { mut keys } => {
+            keys.retain(|k| !k.trim().is_empty());
+            keys.sort();
+            keys.dedup();
+            keys.truncate(64);
+            (!keys.is_empty()).then_some(TabAction::LoadFileIcons(keys))
         }
         ChromeCommand::OmniboxPick { q, url, shown } => {
             crate::browser::omnibox::learn(&state.conn, &mut state.omnibox, &q, &url, &shown);
@@ -5277,6 +5286,17 @@ pub fn handle_app_event_inner(
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura && window.__neura.setSearchSuggestions({})",
                 payload
+            ));
+            None
+        }
+        AppEvent::FileIconsLoaded { icons } => {
+            let map: serde_json::Map<String, serde_json::Value> = icons
+                .into_iter()
+                .map(|(key, url)| (key, serde_json::Value::String(url)))
+                .collect();
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura && window.__neura.setFileIcons({})",
+                serde_json::Value::Object(map)
             ));
             None
         }

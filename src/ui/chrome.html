@@ -3413,6 +3413,9 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .dl-pi-icon-wrap.ft-active{background:var(--accent-dim);border-color:var(--accent);color:var(--accent)}
 .dl-pi-icon-wrap.ft-active::before{display:none}
 .dl-pi-ext{position:relative;z-index:1;max-width:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:uppercase}
+.dl-pi-icon-wrap.has-icon{border-color:transparent;background:none}
+.dl-pi-icon-wrap.has-icon::before{display:none}
+.dl-pi-icon-wrap.has-icon img{width:24px;height:24px;object-fit:contain}
 .dl-pi-body{flex:1;min-width:0}
 .dl-pi-name{font-size:12px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.32}
 .dl-pi-sub{display:flex;align-items:center;gap:5px;margin-top:3px;min-width:0;font-size:11px;color:var(--text-muted);line-height:1.25}
@@ -7366,6 +7369,9 @@ window.__neura = {
   },
   setSearchSuggestions(payload) {
     applySearchSuggestions(payload || {});
+  },
+  setFileIcons(icons) {
+    applyFileIcons(icons || {});
   },
   refreshOmnibox() {
     refreshOmnibox();
@@ -16129,10 +16135,6 @@ function renderDownloads() {
     const isLive = dlIsActive(d) || isPaused || isReview;
     const isPdf = isPdfFile(d.local_path || d.filename);
     const metaText = dlMeta(d);
-    const ftClass = isReview ? 'ft-review' : dlIsActive(d) ? 'ft-active' : '';
-    const iconContent = dlIsActive(d)
-      ? `<span class="dl-spin"></span>`
-      : isReview ? DL_SVG_WARN : `<span class="dl-pi-ext">${escHtml(dlFileExt(d.filename))}</span>`;
     const revealBtn = isDone && d.local_path
       ? `<button class="dl-pi-btn icon" data-reveal-file-path="${escAttr(d.local_path)}" title="Show in folder">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -16161,7 +16163,7 @@ function renderDownloads() {
     }
     const filePath = isDone && d.local_path ? ` data-dl-file-path="${escAttr(d.local_path)}"` : '';
     return `<div class="dl-panel-item${isReview ? ' review' : ''}" data-dl-id="${escAttr(d.id)}"${filePath}>
-      <div class="dl-pi-icon-wrap ${ftClass}">${iconContent}</div>
+      ${dlIconWrapHtml(d)}
       <div class="dl-pi-body">
         <div class="dl-pi-name">${escHtml(d.filename)}</div>
         <div class="dl-pi-sub">${subHtml}</div>
@@ -16170,6 +16172,7 @@ function renderDownloads() {
       <div class="dl-pi-actions">${actionsHtml}</div>
     </div>`;
   }).join('');
+  requestFileIcons();
 }
 
 // ============================================================
@@ -16512,6 +16515,47 @@ function dlFileExt(filename) {
   if (parts.length < 2) return 'file';
   return (parts.pop() || 'file').slice(0, 4).toLowerCase();
 }
+// Windows shell icons for download rows: the icon of the app that opens the file type
+// (Edge or Chrome for a PDF), or the file's own icon for apps and shortcuts. Each key is
+// fetched once; '' means Windows had none, so the row keeps its type label.
+const fileIcons = {};
+const fileIconsWanted = new Set();
+const OWN_ICON_TYPES = new Set(['exe', 'lnk', 'url', 'ico', 'scr', 'cpl']);
+function dlIconKey(d) {
+  const name = String(d.filename || '').split(/[?#]/)[0].split(/[\\/]/).pop() || '';
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot === name.length - 1) return '';
+  const ext = name.slice(dot + 1).toLowerCase();
+  return d.status === 'complete' && d.local_path && OWN_ICON_TYPES.has(ext) ? d.local_path : '.' + ext;
+}
+function dlIconWrapHtml(d) {
+  if (dlIsActive(d)) return '<div class="dl-pi-icon-wrap ft-active"><span class="dl-spin"></span></div>';
+  if (d.status === 'review') return `<div class="dl-pi-icon-wrap ft-review">${DL_SVG_WARN}</div>`;
+  const key = dlIconKey(d);
+  const url = key ? fileIcons[key] : '';
+  if (url) return `<div class="dl-pi-icon-wrap has-icon"><img src="${escAttr(url)}" alt=""></div>`;
+  if (key && !(key in fileIcons)) fileIconsWanted.add(key);
+  const keyAttr = key ? ` data-icon-key="${escAttr(key)}"` : '';
+  return `<div class="dl-pi-icon-wrap"${keyAttr}><span class="dl-pi-ext">${escHtml(dlFileExt(d.filename))}</span></div>`;
+}
+const fileIconsAsked = new Set();
+function requestFileIcons() {
+  const keys = [...fileIconsWanted].filter(k => !fileIconsAsked.has(k));
+  fileIconsWanted.clear();
+  keys.forEach(k => fileIconsAsked.add(k));
+  for (let i = 0; i < keys.length; i += 64) send('GetFileIcons', {keys: keys.slice(i, i + 64)});
+}
+function applyFileIcons(icons) {
+  Object.assign(fileIcons, icons);
+  // Swap the type labels in place, so open lists don't re-render under the cursor.
+  document.querySelectorAll('.dl-pi-icon-wrap[data-icon-key]').forEach(wrap => {
+    const url = fileIcons[wrap.dataset.iconKey];
+    if (!url) return;
+    wrap.removeAttribute('data-icon-key');
+    wrap.classList.add('has-icon');
+    wrap.innerHTML = `<img src="${escAttr(url)}" alt="">`;
+  });
+}
 function renderDownloadPanel() {
   const list = document.getElementById('dl-panel-list');
   // Files waiting for an answer come first so newer downloads cannot push them out.
@@ -16534,10 +16578,6 @@ function renderDownloadPanel() {
       const isLive = dlIsActive(d) || isPaused || isReview;
       const isPdf = isPdfFile(d.local_path || d.filename);
       const metaText = dlMeta(d);
-      const ftClass = isReview ? 'ft-review' : dlIsActive(d) ? 'ft-active' : '';
-      const iconContent = dlIsActive(d)
-        ? `<span class="dl-spin"></span>`
-        : isReview ? DL_SVG_WARN : `<span class="dl-pi-ext">${escHtml(dlFileExt(d.filename))}</span>`;
       const revealBtn = isDone && d.local_path
         ? `<button class="dl-pi-btn icon" data-reveal-file-path="${escAttr(d.local_path)}" title="Show in folder">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -16566,7 +16606,7 @@ function renderDownloadPanel() {
       }
       const filePath = isDone && d.local_path ? ` data-dl-file-path="${escAttr(d.local_path)}"` : '';
       return `<div class="dl-panel-item${isReview ? ' review' : ''}" data-dl-id="${escAttr(d.id)}"${filePath}>
-      <div class="dl-pi-icon-wrap ${ftClass}">${iconContent}</div>
+      ${dlIconWrapHtml(d)}
       <div class="dl-pi-body">
         <div class="dl-pi-name">${escHtml(d.filename)}</div>
         <div class="dl-pi-sub">${subHtml}</div>
@@ -16575,6 +16615,7 @@ function renderDownloadPanel() {
       <div class="dl-pi-actions">${actionsHtml}</div>
     </div>`;
     }).join('');
+    requestFileIcons();
   }
   const panel = document.getElementById('download-panel');
   if (panel && panel.classList.contains('open')) _syncDownloadOverlay();

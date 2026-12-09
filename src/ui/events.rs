@@ -298,6 +298,11 @@ pub enum ChromeCommand {
         q: String,
         id: u64,
     },
+    /// Ask for the Windows shell icons of download rows. A key is either a file type
+    /// (".pdf") or the full path of a file whose icon is its own (an .exe or a shortcut).
+    GetFileIcons {
+        keys: Vec<String>,
+    },
     OmniboxPick {
         q: String,
         url: String,
@@ -511,6 +516,7 @@ impl ChromeCommand {
             ChromeCommand::GetHistory { .. }
             | ChromeCommand::OmniboxSuggest { .. }
             | ChromeCommand::FetchSearchSuggestions { .. }
+            | ChromeCommand::GetFileIcons { .. }
             | ChromeCommand::SearchTabs { .. }
             | ChromeCommand::FindInPage { .. }
             | ChromeCommand::SidebarPeek { .. }
@@ -977,6 +983,11 @@ pub enum AppEvent {
         id: u64,
         items: Vec<String>,
     },
+    /// Shell icons for `GetFileIcons` keys, as PNG data URLs. An empty URL means
+    /// Windows had none, so the row keeps its file type label.
+    FileIconsLoaded {
+        icons: Vec<(String, String)>,
+    },
     UpdateDownloadProgress {
         received: u64,
         total: u64,
@@ -1206,6 +1217,7 @@ impl AppEvent {
             AppEvent::TrendsLoaded { .. } => "trends_loaded",
             AppEvent::TrendsFailed { .. } => "trends_failed",
             AppEvent::SearchSuggestionsLoaded { .. } => "search_suggestions_loaded",
+            AppEvent::FileIconsLoaded { .. } => "file_icons_loaded",
             AppEvent::UpdateDownloadProgress { .. } => "update_download_progress",
             AppEvent::UpdateDownloaded { .. } => "update_downloaded",
             AppEvent::UpdateDownloadFailed { .. } => "update_download_failed",
