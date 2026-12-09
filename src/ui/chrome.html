@@ -2456,6 +2456,79 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .vsel-item svg{margin-left:auto;flex-shrink:0;visibility:hidden}
 .vsel-item.active svg{visibility:visible}
 .vsel-item.disabled{opacity:.45;pointer-events:none}
+/* Unified date picker: matches .vsel-menu and replaces the native WebView2 calendar popup */
+input[type="date"]{
+  padding-right:34px;cursor:pointer;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23787886' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='4' width='18' height='18' rx='3'/><path d='M16 2v4M8 2v4M3 10h18'/></svg>");
+  background-repeat:no-repeat;background-position:right 11px center;
+}
+input[type="date"]::-webkit-calendar-picker-indicator{display:none}
+input[type="date"]::-webkit-datetime-edit-fields-wrapper{padding:0}
+input[type="date"]::-webkit-datetime-edit-month-field:focus,
+input[type="date"]::-webkit-datetime-edit-day-field:focus,
+input[type="date"]::-webkit-datetime-edit-year-field:focus{
+  background:var(--accent-dim);color:var(--accent-text);border-radius:4px;outline:none;
+}
+.vcal-menu{
+  position:fixed;z-index:99990;width:272px;padding:12px;
+  background:var(--bg-elevated);border:1px solid var(--border);border-radius:14px;
+  box-shadow:var(--popover-shadow);animation:vsel-in .14s ease;
+  user-select:none;-webkit-user-select:none;font-family:var(--font);color:var(--text);
+}
+.vcal-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px}
+.vcal-title{
+  display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;
+  border:none;border-radius:8px;background:transparent;color:var(--text);
+  font-family:var(--font);font-size:13px;font-weight:650;letter-spacing:-0.01em;
+  cursor:pointer;transition:background .12s ease,color .12s ease;
+  &:hover{background:var(--bg-hover)}
+}
+.vcal-title svg{color:var(--text-muted);transition:transform .14s ease}
+.vcal-title[aria-expanded="true"] svg{transform:rotate(180deg)}
+.vcal-nav{display:flex;align-items:center;gap:2px}
+.vcal-nav-btn{
+  width:28px;height:28px;border:none;border-radius:8px;background:transparent;
+  color:var(--text-muted);display:flex;align-items:center;justify-content:center;
+  cursor:pointer;transition:background .12s ease,color .12s ease;
+  &:hover{background:var(--bg-hover);color:var(--text)}
+}
+.vcal-wds{display:grid;grid-template-columns:repeat(7,1fr);margin-bottom:4px}
+.vcal-wd{height:22px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;color:var(--text-dim)}
+.vcal-days{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.vcal-day{
+  height:32px;border:none;border-radius:9px;background:transparent;color:var(--text);
+  font-family:var(--font);font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums;
+  display:flex;align-items:center;justify-content:center;cursor:pointer;
+  transition:background .12s ease,color .12s ease,box-shadow .12s ease;
+  &:hover:not(:disabled){background:var(--bg-hover)}
+  &.out{color:var(--text-dim);opacity:.45}
+  &.out:hover:not(:disabled){opacity:.85}
+  &.today{color:var(--accent-text);font-weight:650;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 55%,transparent)}
+  &.sel{background:var(--accent);color:#fff;font-weight:650;opacity:1;box-shadow:0 2px 8px var(--accent-glow)}
+  &:disabled{opacity:.28;cursor:default;pointer-events:none}
+}
+.vcal-ym{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:4px 0}
+.vcal-ym-btn{
+  height:42px;border:none;border-radius:9px;background:transparent;color:var(--text);
+  font-family:var(--font);font-size:12.5px;font-weight:550;font-variant-numeric:tabular-nums;
+  cursor:pointer;transition:background .12s ease,color .12s ease;
+  &:hover{background:var(--bg-hover)}
+  &.now{color:var(--accent-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
+  &.sel{background:var(--accent);color:#fff;font-weight:650;box-shadow:0 2px 8px var(--accent-glow)}
+}
+.vcal-foot{
+  display:flex;align-items:center;justify-content:space-between;
+  margin-top:10px;padding-top:8px;border-top:1px solid var(--border-subtle);
+}
+.vcal-foot-btn{
+  height:26px;padding:0 9px;border:none;border-radius:7px;background:transparent;
+  font-family:var(--font);font-size:12px;font-weight:600;color:var(--text-muted);
+  cursor:pointer;transition:background .12s ease,color .12s ease;
+  &:hover:not(:disabled){background:var(--bg-hover);color:var(--text)}
+  &.today{color:var(--accent-text)}
+  &.today:hover:not(:disabled){background:var(--accent-dim);color:var(--accent-text)}
+  &:disabled{opacity:.38;cursor:default;pointer-events:none}
+}
 .settings-toggle{
   display:flex;align-items:center;justify-content:space-between;
   padding:13px 0;border-bottom:1px solid var(--modal-border);
@@ -6709,6 +6782,7 @@ function pickSelectOption(index) {
 
 function openSelectMenu(sel) {
   closeSelectMenu();
+  closeDateMenu();
   if (sel.disabled || !sel.options.length) return;
   sel.focus();
   const menu = document.createElement('div');
@@ -6779,6 +6853,224 @@ window.addEventListener('resize', closeSelectMenu);
 window.addEventListener('blur', closeSelectMenu);
 document.addEventListener('scroll', e => {
   if (_selMenu && !_selMenu.contains(e.target)) closeSelectMenu();
+}, true);
+
+// ============================================================
+// Unified calendar popup: replaces the native WebView2 picker for every <input type="date">.
+// The native <input type="date"> stays the source of truth (value, keyboard typing, change).
+// ============================================================
+const CAL_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const CAL_MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const CAL_WDS = ['Su','Mo','Tu','We','Th','Fr','Sa'];
+const CAL_PREV_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>';
+const CAL_NEXT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+const CAL_CHEV_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+let _calMenu = null, _calTarget = null, _calState = null;
+
+function parseIsoDate(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || '').trim());
+  if (!m) return null;
+  const y = +m[1], mo = +m[2] - 1, d = +m[3];
+  const dt = new Date(y, mo, d);
+  return (dt.getFullYear() === y && dt.getMonth() === mo && dt.getDate() === d) ? {y, m: mo, d} : null;
+}
+
+function formatIsoDate(y, m, d) {
+  return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+function closeDateMenu() {
+  if (!_calMenu) return;
+  if (_calTarget) _calTarget.removeEventListener('input', onDateInputSync);
+  _calMenu.remove();
+  _calMenu = _calTarget = _calState = null;
+  clearChromeOverlay('date-menu');
+}
+
+function onDateInputSync() {
+  if (!_calMenu || !_calTarget || !_calState) return;
+  const parsed = parseIsoDate(_calTarget.value);
+  if (parsed) {
+    _calState.y = parsed.y;
+    _calState.m = parsed.m;
+    _calState.mode = 'days';
+  }
+  renderDateMenu();
+}
+
+function pickDateValue(iso) {
+  const inp = _calTarget;
+  closeDateMenu();
+  if (!inp || inp.value === iso) return;
+  inp.value = iso;
+  inp.dispatchEvent(new Event('input', {bubbles: true}));
+  inp.dispatchEvent(new Event('change', {bubbles: true}));
+}
+
+function positionDateMenu() {
+  if (!_calMenu || !_calTarget) return;
+  const r = _calTarget.getBoundingClientRect();
+  const h = _calMenu.offsetHeight, w = _calMenu.offsetWidth;
+  const fitsBelow = window.innerHeight - r.bottom - 8 >= h + 6;
+  _calMenu.style.top = (fitsBelow ? r.bottom + 6 : Math.max(8, r.top - h - 6)) + 'px';
+  _calMenu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + 'px';
+  setChromeOverlayForEl('date-menu', _calMenu);
+}
+
+function renderDateMenu() {
+  if (!_calMenu || !_calTarget || !_calState) return;
+  const {y, m, mode, yearStart} = _calState;
+  const now = new Date();
+  const today = {y: now.getFullYear(), m: now.getMonth(), d: now.getDate()};
+  const todayIso = formatIsoDate(today.y, today.m, today.d);
+  const sel = parseIsoDate(_calTarget.value);
+  const selIso = sel ? formatIsoDate(sel.y, sel.m, sel.d) : '';
+  const minIso = _calTarget.min || '', maxIso = _calTarget.max || '';
+  const outOfRange = iso => (minIso && iso < minIso) || (maxIso && iso > maxIso);
+
+  const title = mode === 'days'
+    ? `${CAL_MONTHS[m]} ${y}`
+    : mode === 'months' ? String(y) : `${yearStart} – ${yearStart + 11}`;
+
+  let bodyHtml = '';
+  if (mode === 'days') {
+    const firstDow = new Date(y, m, 1).getDay();
+    const cells = [];
+    for (let i = 0; i < 42; i++) {
+      const dt = new Date(y, m, 1 - firstDow + i);
+      const cy = dt.getFullYear(), cm = dt.getMonth(), cd = dt.getDate();
+      const iso = formatIsoDate(cy, cm, cd);
+      const cls = ['vcal-day'];
+      if (cm !== m) cls.push('out');
+      if (iso === todayIso) cls.push('today');
+      if (iso === selIso) cls.push('sel');
+      cells.push(`<button type="button" class="${cls.join(' ')}" data-act="day" data-v="${iso}"${outOfRange(iso) ? ' disabled' : ''}>${cd}</button>`);
+    }
+    bodyHtml = `<div class="vcal-wds">${CAL_WDS.map(w => `<div class="vcal-wd">${w}</div>`).join('')}</div><div class="vcal-days">${cells.join('')}</div>`;
+  } else if (mode === 'months') {
+    bodyHtml = `<div class="vcal-ym">${CAL_MONTHS_SHORT.map((lbl, idx) => {
+      const cls = ['vcal-ym-btn'];
+      if (y === today.y && idx === today.m) cls.push('now');
+      if (sel && y === sel.y && idx === sel.m) cls.push('sel');
+      return `<button type="button" class="${cls.join(' ')}" data-act="month" data-v="${idx}">${lbl}</button>`;
+    }).join('')}</div>`;
+  } else {
+    const yrs = [];
+    for (let yr = yearStart; yr < yearStart + 12; yr++) {
+      const cls = ['vcal-ym-btn'];
+      if (yr === today.y) cls.push('now');
+      if (sel && yr === sel.y) cls.push('sel');
+      yrs.push(`<button type="button" class="${cls.join(' ')}" data-act="year" data-v="${yr}">${yr}</button>`);
+    }
+    bodyHtml = `<div class="vcal-ym">${yrs.join('')}</div>`;
+  }
+
+  _calMenu.innerHTML =
+    `<div class="vcal-head">` +
+      `<button type="button" class="vcal-title" data-act="mode" aria-expanded="${mode !== 'days'}">${title}${CAL_CHEV_SVG}</button>` +
+      `<div class="vcal-nav">` +
+        `<button type="button" class="vcal-nav-btn" data-act="prev" title="Previous">${CAL_PREV_SVG}</button>` +
+        `<button type="button" class="vcal-nav-btn" data-act="next" title="Next">${CAL_NEXT_SVG}</button>` +
+      `</div>` +
+    `</div>` +
+    bodyHtml +
+    `<div class="vcal-foot">` +
+      `<button type="button" class="vcal-foot-btn" data-act="clear"${selIso ? '' : ' disabled'}>Clear</button>` +
+      `<button type="button" class="vcal-foot-btn today" data-act="today"${outOfRange(todayIso) ? ' disabled' : ''}>Today</button>` +
+    `</div>`;
+  positionDateMenu();
+}
+
+function openDateMenu(inp) {
+  closeDateMenu();
+  closeSelectMenu();
+  if (!inp || inp.disabled || inp.readOnly) return;
+  const base = parseIsoDate(inp.value) || (() => { const d = new Date(); return {y: d.getFullYear(), m: d.getMonth()}; })();
+  _calState = {y: base.y, m: base.m, mode: 'days', yearStart: Math.floor(base.y / 12) * 12};
+  const menu = document.createElement('div');
+  menu.className = 'vcal-menu';
+  menu.addEventListener('mousedown', e => e.preventDefault());
+  menu.addEventListener('click', e => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn || btn.disabled || !_calState) return;
+    const act = btn.dataset.act;
+    if (act === 'day') { pickDateValue(btn.dataset.v); return; }
+    if (act === 'clear') { pickDateValue(''); return; }
+    if (act === 'today') {
+      const d = new Date();
+      pickDateValue(formatIsoDate(d.getFullYear(), d.getMonth(), d.getDate()));
+      return;
+    }
+    if (act === 'mode') {
+      if (_calState.mode === 'years') {
+        _calState.mode = 'days';
+      } else {
+        _calState.yearStart = Math.floor(_calState.y / 12) * 12;
+        _calState.mode = 'years';
+      }
+    } else if (act === 'prev' || act === 'next') {
+      const dir = act === 'next' ? 1 : -1;
+      if (_calState.mode === 'days') {
+        const dt = new Date(_calState.y, _calState.m + dir, 1);
+        _calState.y = dt.getFullYear();
+        _calState.m = dt.getMonth();
+      } else if (_calState.mode === 'months') {
+        _calState.y += dir;
+      } else {
+        _calState.yearStart += dir * 12;
+      }
+    } else if (act === 'year') {
+      _calState.y = +btn.dataset.v;
+      _calState.mode = 'months';
+    } else if (act === 'month') {
+      _calState.m = +btn.dataset.v;
+      _calState.mode = 'days';
+    }
+    renderDateMenu();
+  });
+  document.body.appendChild(menu);
+  _calMenu = menu;
+  _calTarget = inp;
+  inp.addEventListener('input', onDateInputSync);
+  renderDateMenu();
+}
+
+document.addEventListener('mousedown', e => {
+  const inp = e.target && e.target.closest && e.target.closest('input[type="date"]');
+  if (inp) {
+    const r = inp.getBoundingClientRect();
+    if (e.clientX >= r.right - 34) {
+      e.preventDefault();
+      if (_calTarget === inp) closeDateMenu(); else { inp.focus(); openDateMenu(inp); }
+    } else if (_calTarget !== inp) {
+      openDateMenu(inp);
+    }
+  } else if (_calMenu && !_calMenu.contains(e.target)) {
+    closeDateMenu();
+  }
+}, true);
+
+document.addEventListener('keydown', e => {
+  if (_calMenu) {
+    if (e.key === 'Escape') {
+      closeDateMenu();
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (e.key === 'Tab' || e.key === 'Enter') closeDateMenu();
+  }
+  const inp = e.target instanceof HTMLInputElement && e.target.type === 'date' ? e.target : null;
+  if (inp && (e.key === ' ' || e.key === 'F4' || (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')))) {
+    e.preventDefault();
+    openDateMenu(inp);
+  }
+}, true);
+
+window.addEventListener('resize', closeDateMenu);
+window.addEventListener('blur', closeDateMenu);
+document.addEventListener('scroll', e => {
+  if (_calMenu && !_calMenu.contains(e.target)) closeDateMenu();
 }, true);
 
 function nav(action) { send(action); }
@@ -13958,6 +14250,8 @@ function openSettings(section='general') {
   switchSettings(section);
 }
 function closeSettings() {
+  closeSelectMenu();
+  closeDateMenu();
   send('CloseSettings');
   closeHistoryClearConfirm();
   document.getElementById('settings-overlay').classList.remove('open');
@@ -13967,6 +14261,8 @@ function handleSettingsOverlayClick(e) {
   if (e.target.id === 'settings-overlay') closeSettings();
 }
 function switchSettings(sec) {
+  closeSelectMenu();
+  closeDateMenu();
   document.querySelectorAll('.settings-section').forEach(el => el.classList.remove('active'));
   document.querySelectorAll('.settings-nav-item').forEach(el => el.classList.remove('active'));
   const s = document.getElementById('section-' + sec);
@@ -16005,7 +16301,7 @@ function isSelectableAiTarget(target) {
 
 function closeChromePopovers(target) {
   const inside = selector => target && target.closest && target.closest(selector);
-  if (inside('.vsel-menu')) return;
+  if (inside('.vsel-menu') || inside('.vcal-menu')) return;
   const ctx = document.getElementById('context-menu');
   if (ctx.classList.contains('open') && !inside('#context-menu')) closeContextMenu();
 

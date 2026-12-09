@@ -381,4 +381,21 @@ mod tests {
             "setChromeOverlay('update-modal', {x:0, y:0, width:window.innerWidth, height:window.innerHeight})"
         ));
     }
+
+    #[test]
+    fn calendar_popup_replaces_native_date_picker_with_themed_overlay() {
+        let html = chrome_html();
+        for expected in [
+            "input[type=\"date\"]::-webkit-calendar-picker-indicator{display:none}",
+            ".vcal-menu{",
+            "function openDateMenu(inp)",
+            "setChromeOverlayForEl('date-menu', _calMenu)",
+            "if (inside('.vsel-menu') || inside('.vcal-menu')) return;",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing custom calendar popup piece: {expected}"
+            );
+        }
+    }
 }
