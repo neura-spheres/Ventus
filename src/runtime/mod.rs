@@ -3,7 +3,7 @@ use std::{
     hash::{Hash, Hasher},
     io::Cursor,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -1015,6 +1015,9 @@ pub fn run() {
     #[cfg(not(windows))]
     let clipboard_owner = 0isize;
     let proxy_main = proxy.clone();
+    let edge_watch = Arc::new(EdgeWatch::default());
+    #[cfg(windows)]
+    spawn_edge_watch(window.hwnd() as isize, edge_watch.clone(), proxy.clone());
     let ai_generation = Arc::new(AtomicUsize::new(0));
     let mut chrome_shown = true;
     keep_frameless(&window);

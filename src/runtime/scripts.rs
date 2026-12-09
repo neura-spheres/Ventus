@@ -436,11 +436,19 @@ fn content_initialization_script(
   sendProgress(0.12);
   const sendFirstPaint = () => {
     if (!isTop || isErrorDoc()) return;
+    const send = () => post({cmd:'content_first_paint', url: location.href});
     try {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        post({cmd:'content_first_paint', url: location.href});
-      }));
-    } catch (_) {}
+      // Wait for the first contentful paint: the first frame of a document that builds
+      // itself with script (Google Meet, Gmail) is still empty, and lifting the loading
+      // cover then shows a blank page.
+      new PerformanceObserver((list, obs) => {
+        if (!list.getEntriesByName('first-contentful-paint').length) return;
+        obs.disconnect();
+        send();
+      }).observe({type: 'paint', buffered: true});
+    } catch (_) {
+      try { requestAnimationFrame(() => requestAnimationFrame(send)); } catch (_) {}
+    }
   };
   sendFirstPaint();
   document.addEventListener('readystatechange', () => {
@@ -623,23 +631,16 @@ fn content_initialization_script(
     post({cmd:'zoom_delta', delta});
   }, {capture:true, passive:false});
 
-  // Signal Rust when cursor enters the content area so the auto-hide sidebar can close
-  // or open at the left window edge. Chrome's SetWindowRgn clip means WM_MOUSELEAVE never
-  // fires when cursor moves between sidebar and content area.
-  const __isContentFullscreen = function() {
-    return !!(window.__neuraContentFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
-  };
+  // Signal Rust when cursor enters the content area so the auto-hide sidebar can close.
+  // Chrome's SetWindowRgn clip means WM_MOUSELEAVE never fires when cursor moves between
+  // sidebar and content area. Opening at the left edge is watched natively (edge watch).
   let __sbThrottle = false;
-  let atSidebarEdge = false;
   document.addEventListener('mousemove', function(e) {
-    const nearEdge = !__isContentFullscreen() && window.__vLeftEdge === 0 && e.clientX < 5;
-    if (nearEdge && !atSidebarEdge) post({cmd:'drag_edge_peek'});
-    atSidebarEdge = nearEdge;
-    if (!nearEdge && !__sbThrottle) {
-      __sbThrottle = true;
-      try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
-      setTimeout(function() { __sbThrottle = false; }, 300);
-    }
+    // The left edge is where the sidebar opens, so it must not close it again.
+    if (e.clientX < 5 || __sbThrottle) return;
+    __sbThrottle = true;
+    try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
+    setTimeout(function() { __sbThrottle = false; }, 300);
   }, {passive: true, capture: true});
 
   document.addEventListener('mousedown', function() {

@@ -641,17 +641,6 @@ fn active_navigation_held_for_ubol(state: &AppState, normal: &UbolGate, private:
 
 /// A new tab shows nothing until its first response arrives (WebView2's Source stays
 /// about:blank until commit), so dropping the cover early only reveals an empty page.
-fn active_view_still_blank(state: &AppState, views: &HashMap<String, WebView>) -> bool {
-    let Some(tab) = state.tab_manager.active_tab() else {
-        return false;
-    };
-    active_tab_loading(state)
-        && views
-            .get(&tab.id)
-            .and_then(|wv| wv.url().ok())
-            .is_some_and(|url| url.is_empty() || url == "about:blank")
-}
-
 fn build_ubol_probe(
     window: &tao::window::Window,
     context: &mut wry::WebContext,
@@ -1347,6 +1336,57 @@ mod layout_shortcut_tests {
     use super::*;
 
     #[test]
+    fn edge_watch_only_arms_for_auto_hide_sidebar_at_window_edge() {
+        let root = std::env::temp_dir().join(format!("ventus-edge-{}", uuid::Uuid::new_v4()));
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        let config = LayoutConfig {
+            sidebar_expanded_w: 240,
+            sidebar_collapsed_w: 52,
+            ai_sidebar_w: 340,
+            min_content_w: 320,
+            min_ai_sidebar_w: 280,
+            app_sidebar_w: 380,
+            app_header_h: 46,
+        };
+        let size = PhysicalSize::new(1500, 900);
+        let watch = EdgeWatch::default();
+        let armed = |state: &AppState| {
+            sync_edge_watch(&watch, state, AppLayout::calculate(size, 1.5, state, &config));
+            watch.enabled.load(Ordering::Relaxed)
+        };
+
+        state.settings.appearance.sidebar_mode = config::SidebarMode::Expanded;
+        assert!(!armed(&state), "expanded sidebar already shows the tabs");
+
+        state.settings.appearance.sidebar_mode = config::SidebarMode::AutoHide;
+        assert!(armed(&state));
+        let layout = AppLayout::calculate(size, 1.5, &state, &config);
+        assert_eq!(watch.top.load(Ordering::Relaxed), layout.content.y);
+        assert_eq!(watch.width.load(Ordering::Relaxed), 8); // 5 css px at 150%
+
+        state.sidebar_auto_hide_open = true;
+        state.sidebar_pinned = true;
+        assert!(!armed(&state), "pinned sidebar pushes content off the edge");
+        state.sidebar_auto_hide_open = false;
+        state.sidebar_pinned = false;
+
+        state.content_fullscreen = true;
+        assert!(!armed(&state));
+        state.content_fullscreen = false;
+
+        state.settings.appearance.tab_layout = config::TabLayout::Horizontal;
+        assert!(!armed(&state));
+    }
+
+    #[test]
     fn dock_layout_preserves_page_space_and_restores_fullscreen() {
         let root = std::env::temp_dir().join(format!("ventus-dock-{}", uuid::Uuid::new_v4()));
         let conn = database::in_memory().unwrap();
@@ -2012,15 +2052,11 @@ fn sync_content_views(
         if let Some(wv) = content_views.get(active_id) {
             set_content_bounds(wv, layout.content);
             if !resize_only {
-                // content_x is the WebView's left offset in window coordinates. Push it so the
-                // init script knows whether the WebView sits at the window's left edge (content_x == 0,
-                // auto-hide mode) for drag_edge_peek.
-                let content_left = layout.content.x.max(0);
                 set_content_memory_normal(wv);
                 let _ = wv.set_visible(true);
                 let _ = wv.evaluate_script(&format!(
-                    "window.__neuraContentFullscreen={};window.__vLeftEdge={}",
-                    state.content_fullscreen, content_left
+                    "window.__neuraContentFullscreen={}",
+                    state.content_fullscreen
                 ));
             }
         }
@@ -2297,6 +2333,124 @@ fn content_cut_w(state: &AppState, layout: AppLayout) -> u32 {
         .clip_sidebar_w
         .saturating_sub(left)
         .min(layout.content.width)
+}
+
+/// The auto-hide sidebar's left-edge hot zone, shared with the edge watch thread.
+#[derive(Default)]
+struct EdgeWatch {
+    enabled: AtomicBool,
+    /// Top of the zone (the content top), in physical pixels from the window's client top.
+    top: AtomicI32,
+    /// Width of the zone, in physical pixels.
+    width: AtomicI32,
+    /// The watch thread, parked while the zone is off.
+    thread: std::sync::OnceLock<std::thread::Thread>,
+}
+
+fn sync_edge_watch(watch: &EdgeWatch, state: &AppState, layout: AppLayout) {
+    let enabled = !state.minimized
+        && !state.content_fullscreen
+        && !state.sidebar_pinned
+        && matches!(
+            state.settings.appearance.sidebar_mode,
+            crate::config::SidebarMode::AutoHide
+        )
+        && matches!(
+            state.settings.appearance.tab_layout,
+            crate::config::TabLayout::Vertical
+        )
+        && layout.content.x <= 0;
+    watch.top.store(layout.content.y, Ordering::Relaxed);
+    watch
+        .width
+        .store((5.0 * layout.scale_factor).round() as i32, Ordering::Relaxed);
+    let was_enabled = watch.enabled.swap(enabled, Ordering::Relaxed);
+    if enabled && !was_enabled {
+        if let Some(thread) = watch.thread.get() {
+            thread.unpark();
+        }
+    }
+}
+
+/// Opens the auto-hide sidebar when the cursor reaches the window's left edge. Web pages run
+/// in WebView2's own process, so no mouse message for them reaches this one, and a page
+/// script can't help while the page is blank, loading or crashed. So the cursor is polled.
+#[cfg(windows)]
+fn spawn_edge_watch(
+    hwnd: isize,
+    watch: Arc<EdgeWatch>,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("edge-watch".into())
+        .spawn(move || {
+            use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
+            let _ = watch.thread.set(std::thread::current());
+            let mut inside = false;
+            loop {
+                if !watch.enabled.load(Ordering::Relaxed) {
+                    // Off (other sidebar mode, pinned, fullscreen, minimized): sleep until
+                    // sync_edge_watch turns it back on. Unpark wakes this even if it lands
+                    // before park, and a spurious wake just loops back here.
+                    inside = false;
+                    std::thread::park();
+                    continue;
+                }
+                let now_inside = cursor_in_edge_zone(hwnd, &watch);
+                if now_inside && !inside && proxy.send_event(AppEvent::WindowEdgePeek).is_err() {
+                    return; // event loop is gone
+                }
+                inside = now_inside;
+                // ponytail: cursor poll, a few syscalls per tick. A global mouse hook would be
+                // event-driven but routes every mouse move on the PC through Ventus. Behind
+                // other apps the edge still works on hover, just checked less often.
+                let foreground = unsafe { GetForegroundWindow() } == HWND(hwnd);
+                std::thread::sleep(Duration::from_millis(if foreground { 40 } else { 150 }));
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::error!("edge watch thread: {}", e);
+    }
+}
+
+#[cfg(windows)]
+fn cursor_in_edge_zone(hwnd: isize, watch: &EdgeWatch) -> bool {
+    use windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Gdi::ScreenToClient,
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            WindowsAndMessaging::{
+                GetAncestor, GetClientRect, GetCursorPos, WindowFromPoint, GA_ROOT,
+            },
+        },
+    };
+    let hwnd = HWND(hwnd);
+    unsafe {
+        // A held button is a text selection or a drag. Link drags have their own
+        // dwell-to-open in the page script.
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
+        {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        // Another window on top of Ventus at that point owns the cursor.
+        if GetAncestor(WindowFromPoint(pt), GA_ROOT) != hwnd {
+            return false;
+        }
+        let mut client = RECT::default();
+        if !ScreenToClient(hwnd, &mut pt).as_bool() || GetClientRect(hwnd, &mut client).is_err()
+        {
+            return false;
+        }
+        pt.x >= 0
+            && pt.x < watch.width.load(Ordering::Relaxed)
+            && pt.y >= watch.top.load(Ordering::Relaxed)
+            && pt.y < client.bottom
+    }
 }
 
 #[cfg(windows)]

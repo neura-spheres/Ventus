@@ -525,6 +525,11 @@ button,input,select,textarea{font-family:var(--font)}
   pointer-events:none;
   z-index:1;
 }
+/* Vertical tabs: the address bar is centered on the window by balanceToolbarUrl(), which
+   pads the URL area on the narrower button group's side. The pill itself is what reads as
+   the address bar, so the site-info button on its left (24px + 7px gap) is balanced by the
+   same space on its right, and the group is that much wider so the pill keeps its 560px. */
+#app:not(.tabs-horizontal) #url-group{width:min(100%,622px);padding-right:31px}
 #app.tabs-horizontal #toolbar-url-area{padding:0}
 #app.tabs-horizontal #url-group{width:100%;max-width:none;min-width:0;margin:0}
 #app.tabs-horizontal #address-bar{width:auto;min-width:0;flex:1 1 auto}
@@ -2944,9 +2949,17 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 .newtab-settings-btn:focus-visible{outline:2px solid var(--nt-focus-ring);outline-offset:2px}
 .newtab-date{height:36px;display:flex;align-items:center;font-size:14px;font-weight:700;color:var(--nt-hero-text);text-shadow:none;white-space:nowrap;padding:0 14px 0 10px;margin-right:2px;border-right:1px solid var(--nt-top-readable-divider)}
 .newtab-hero{display:flex;flex-direction:column;align-items:center;gap:14px;padding-top:clamp(18px,8vh,98px);filter:drop-shadow(var(--nt-hero-shadow))}
+/* The filter makes the hero a stacking context too; on a short window the open suggestion
+   list reaches down over the feed, whose card text (z-index:1) would otherwise show through. */
+.newtab-hero{position:relative;z-index:2}
 .newtab-search-wrap{
   width:min(650px,100%);
   position:relative;
+  /* The open state's drop-shadow filter makes this wrap a stacking context, so the
+     suggestion list's own z-index only counts inside it. Lift the whole wrap above the
+     shortcut tiles below it: the Add tile's opacity and a hovered tile's transform give
+     them their own layer, which otherwise paints over the list. */
+  z-index:2;
 }
 .newtab-search-wrap.suggestions-open{filter:drop-shadow(0 24px 66px rgba(0,0,0,0.28))}
 #newtab-placeholder .newtab-search{
@@ -9243,6 +9256,7 @@ function applySidebarMode() {
   app.classList.toggle('hide-tab-url', !(s.appearance && s.appearance.show_tab_url !== false));
   app.classList.toggle('compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
   app.classList.toggle('show-bookmarks-bar', bookmarksBarVisible());
+  balanceToolbarUrl();
   if ((!isAutoHide || horizontal) && sidebarPeeking) {
     cancelSidebarHide();
     sidebarPeeking = false;
@@ -19155,6 +19169,45 @@ function openReleaseLink(e) {
   const url = el && el.dataset ? el.dataset.rnUrl : '';
   if (url) send('OpenInNewTab', {url});
 }
+
+// ============================================================
+// ADDRESS BAR CENTERING (vertical tabs)
+// ============================================================
+// The URL area sits between the nav buttons and the (wider) action buttons, so on its own
+// it centers on the gap between them, left of the window's center. Pad it on the narrower
+// group's side by the difference so it is symmetric about the window center. The pad comes
+// out of the bar's width; once the bar is down to minWidth the pad stops growing and the
+// bar drifts instead of getting unusably small.
+function balanceToolbarUrl() {
+  const minWidth = 360; // URL area width (CSS px), padding included
+  const toolbar = document.getElementById('toolbar');
+  const nav = document.getElementById('toolbar-nav');
+  const actions = document.getElementById('toolbar-actions');
+  const area = document.getElementById('toolbar-url-area');
+  if (!toolbar || !nav || !actions || !area) return;
+  let left = 0, right = 0;
+  if (!horizontalTabs()) {
+    const bar = toolbar.getBoundingClientRect();
+    const leftUsed = nav.getBoundingClientRect().right - bar.left;
+    const rightUsed = bar.right - actions.getBoundingClientRect().left;
+    const pads = (parseFloat(area.style.marginLeft) || 0) + (parseFloat(area.style.marginRight) || 0);
+    const room = Math.max(0, area.getBoundingClientRect().width + pads - minWidth);
+    const shift = Math.min(Math.abs(rightUsed - leftUsed), room);
+    if (rightUsed > leftUsed) left = shift; else right = shift;
+  }
+  const px = v => (v ? Math.round(v) + 'px' : '');
+  if (area.style.marginLeft !== px(left)) area.style.marginLeft = px(left);
+  if (area.style.marginRight !== px(right)) area.style.marginRight = px(right);
+}
+// The window resizing, or buttons showing/hiding in either group, changes the balance.
+// The URL area itself is not observed: its size is the output.
+(function() {
+  const ro = new ResizeObserver(balanceToolbarUrl);
+  ['toolbar', 'toolbar-nav', 'toolbar-actions'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) ro.observe(el);
+  });
+})();
 
 // ============================================================
 // AUTO-HIDE SIDEBAR TRIGGERS

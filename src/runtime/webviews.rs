@@ -442,6 +442,12 @@ fn build_content_webview_once(
                     }
                     return;
                 }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("drag_edge_peek") {
+                    let _ = proxy_ipc.send_event(AppEvent::ContentEdgePeek {
+                        tab_id: tab_id_ipc.clone(),
+                    });
+                    return;
+                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("chatgpt_response_ready") {
                     let _ = proxy_ipc.send_event(AppEvent::ChatGptResponseReady {
                         tab_id: tab_id_ipc.clone(),
@@ -513,8 +519,7 @@ fn build_content_webview_once(
                         | ChromeCommand::SwitchTabOffset { .. }
                         | ChromeCommand::OpenHistoryPanel            // Ctrl+H
                         | ChromeCommand::OpenDownloadsPanel          // Ctrl+J
-                        | ChromeCommand::ZoomDelta { .. }            // Ctrl+wheel zoom
-                        | ChromeCommand::DragEdgePeek // left-edge dwell while dragging
+                        | ChromeCommand::ZoomDelta { .. } // Ctrl+wheel zoom
                 );
                 if allowed {
                     let _ = proxy_ipc.send_event(AppEvent::Chrome(cmd));

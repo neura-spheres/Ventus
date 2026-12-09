@@ -981,9 +981,11 @@
             Event::UserEvent(AppEvent::CoverWatchdog { id }) => {
                 if id == cover_watch_id && state.content_cover_open {
                     let blank_for = state.content_cover_since.map(|since| since.elapsed()).unwrap_or_default();
+                    // ContentFirstPaint lifts the cover once the page draws something. Until
+                    // then a loading page is still blank, so keep the spinner up to the stall cap.
                     if active_navigation_held_for_ubol(&state, &normal_ubol, &incognito_ubol)
                         || (blank_for < Duration::from_secs(LOAD_STALL_AFTER)
-                            && active_view_still_blank(&state, &content_views))
+                            && active_tab_loading(&state))
                     {
                         arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
                         return;
@@ -1101,6 +1103,34 @@
                         silent,
                     });
                 });
+            }
+            Event::UserEvent(
+                edge @ (AppEvent::ContentEdgePeek { .. } | AppEvent::WindowEdgePeek),
+            ) => {
+                // Pages can't know where they sit in the window, so the edge check lives here:
+                // only the active tab, flush with the window's left edge, may open the sidebar.
+                let is_active = match &edge {
+                    AppEvent::ContentEdgePeek { tab_id } => {
+                        state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str())
+                    }
+                    _ => true,
+                };
+                let at_window_edge = AppLayout::calculate(
+                    layout_size(&window, &state),
+                    window.scale_factor(),
+                    &state,
+                    &layout_config,
+                )
+                .content
+                .x
+                    <= 0;
+                if is_active && at_window_edge {
+                    let _ = handle_app_event_inner(
+                        AppEvent::Chrome(ChromeCommand::DragEdgePeek),
+                        &mut state,
+                        &chrome,
+                    );
+                }
             }
             Event::UserEvent(AppEvent::ChatGptResponseReady { tab_id, origin }) => {
                 let view = notification_view(&tab_id, &content_views, &app_panel_views);
@@ -1340,21 +1370,6 @@
                         if let Some(wv) = content_views.get(tab_id.as_str()) {
                             browser::cookie_manager::trigger_save(wv, cookie_tx.clone());
                         }
-                    }
-                    // Page navigation creates a new window context, resetting any JS
-                    // globals we injected via evaluate_script (including __vLeftEdge).
-                    // Re-inject it so the auto-hide sidebar edge peek stays accurate after load.
-                    let nav_layout = AppLayout::calculate(
-                        layout_size(&window, &state),
-                        window.scale_factor(),
-                        &state,
-                        &layout_config,
-                    );
-                    if let Some(wv) = content_views.get(tab_id.as_str()) {
-                        let _ = wv.evaluate_script(&format!(
-                            "window.__vLeftEdge={}",
-                            nav_layout.content.x.max(0)
-                        ));
                     }
                 }
                 if let AppEvent::ContentNavigationFailed { tab_id, url, .. } = &app_event {
@@ -3030,6 +3045,16 @@
                     }
                 }
                 cover_was_open = state.content_cover_open;
+                sync_edge_watch(
+                    &edge_watch,
+                    &state,
+                    AppLayout::calculate(
+                        layout_size(&window, &state),
+                        window.scale_factor(),
+                        &state,
+                        &layout_config,
+                    ),
+                );
 
                 let code = shortcut_msg.swap(SC_NONE, Ordering::SeqCst);
                 if code != SC_NONE {

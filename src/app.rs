@@ -2093,7 +2093,10 @@ pub fn handle_chrome_command(
                 state.settings.appearance.tab_layout,
                 crate::config::TabLayout::Vertical
             );
-            if is_auto_hide && !state.sidebar_auto_hide_open {
+            // No `!sidebar_auto_hide_open` check: if that flag ever goes stale, the edge would
+            // stop working for good. Opening an already-open sidebar does nothing in JS, and a
+            // pinned sidebar pushes content off the edge, so this event can't arrive then.
+            if is_auto_hide && !state.sidebar_pinned {
                 let _ = chrome.evaluate_script(
                     "window.__neura&&window.__neura.openSidebar&&window.__neura.openSidebar()",
                 );

@@ -1118,6 +1118,13 @@ pub enum AppEvent {
         tab_id: String,
         origin: String,
     },
+    /// The cursor (or a link drag) reached the left edge of a content page. The runtime
+    /// opens the auto-hide sidebar only if that page is the active tab at the window edge.
+    ContentEdgePeek {
+        tab_id: String,
+    },
+    /// The edge watch saw the cursor arrive at the window's left edge, below the toolbar.
+    WindowEdgePeek,
     /// The page called notification.close() — dismiss the matching toast.
     WebNotificationClose {
         tab_id: String,
@@ -1228,6 +1235,8 @@ impl AppEvent {
             AppEvent::WebNotification { .. } => "web_notification",
             AppEvent::WebNotificationReady { .. } => "web_notification_ready",
             AppEvent::ChatGptResponseReady { .. } => "chatgpt_response_ready",
+            AppEvent::ContentEdgePeek { .. } => "content_edge_peek",
+            AppEvent::WindowEdgePeek => "window_edge_peek",
             AppEvent::WebNotificationClose { .. } => "web_notification_close",
             AppEvent::NotificationClicked { .. } => "notification_clicked",
             AppEvent::NotificationClosed { .. } => "notification_closed",
