@@ -158,8 +158,11 @@ fn attach_csp_translate_check(
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_2};
-    use webview2_com::{NavigationStartingEventHandler, WebResourceResponseReceivedEventHandler};
-    use wv2core::{Interface, PCWSTR, PWSTR};
+    use webview2_com::{
+        NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        WebResourceResponseReceivedEventHandler,
+    };
+    use wv2core::{Interface, PWSTR};
 
     let controller = wv.controller();
     let webview: ICoreWebView2 = match unsafe { controller.CoreWebView2() } {
@@ -172,6 +175,8 @@ fn attach_csp_translate_check(
 
     let nav_url = Arc::new(Mutex::new(String::new()));
     let nav_url_start = Arc::clone(&nav_url);
+    let checked = Arc::new(AtomicBool::new(true));
+    let checked_start = Arc::clone(&checked);
     let start_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
         let Some(args) = args else {
             return Ok(());
@@ -184,6 +189,12 @@ fn attach_csp_translate_check(
                 if let Ok(mut current) = nav_url_start.lock() {
                     *current = key;
                 }
+                checked_start.store(false, Ordering::Release);
+            } else {
+                if let Ok(mut current) = nav_url_start.lock() {
+                    current.clear();
+                }
+                checked_start.store(true, Ordering::Release);
             }
         }
         Ok(())
@@ -193,28 +204,25 @@ fn attach_csp_translate_check(
         let _ = webview.add_NavigationStarting(&start_handler, &mut start_token);
     }
 
-    let last_checked = Arc::new(Mutex::new(String::new()));
+    let checked_done = Arc::clone(&checked);
+    let done_handler = NavigationCompletedEventHandler::create(Box::new(move |_sender, _args| {
+        checked_done.store(true, Ordering::Release);
+        Ok(())
+    }));
+    let mut done_token = Default::default();
+    unsafe {
+        let _ = webview.add_NavigationCompleted(&done_handler, &mut done_token);
+    }
+
     let nav_url_response = Arc::clone(&nav_url);
     let handler = WebResourceResponseReceivedEventHandler::create(Box::new(move |_sender, args| {
+        if checked.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let Some(args) = args else {
             return Ok(());
         };
         unsafe {
-            let Ok(response) = args.Response() else {
-                return Ok(());
-            };
-            let Ok(headers) = response.Headers() else {
-                return Ok(());
-            };
-            let name: Vec<u16> = "Content-Security-Policy"
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            let name_ptr = PCWSTR(name.as_ptr());
-            let mut has = wv2win::Win32::Foundation::BOOL::default();
-            if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
-                return Ok(());
-            }
             let Ok(request) = args.Request() else {
                 return Ok(());
             };
@@ -237,14 +245,31 @@ fn attach_csp_translate_check(
             if current != key {
                 return Ok(());
             }
-            {
-                let Ok(mut last) = last_checked.lock() else {
-                    return Ok(());
-                };
-                if *last == key {
+            let mut mptr = PWSTR::null();
+            if request.Method(&mut mptr).is_ok() {
+                let method = take_pwstr(mptr);
+                if method.eq_ignore_ascii_case("OPTIONS") || method.eq_ignore_ascii_case("HEAD") {
                     return Ok(());
                 }
-                *last = key;
+            }
+            let Ok(response) = args.Response() else {
+                return Ok(());
+            };
+            let mut status = 0i32;
+            if response.StatusCode(&mut status).is_ok()
+                && matches!(status, 300..=399 | 401 | 407)
+            {
+                return Ok(());
+            }
+            checked.store(true, Ordering::Release);
+
+            let Ok(headers) = response.Headers() else {
+                return Ok(());
+            };
+            let name_ptr = wv2core::w!("Content-Security-Policy");
+            let mut has = wv2win::Win32::Foundation::BOOL::default();
+            if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
+                return Ok(());
             }
             let mut vptr = PWSTR::null();
             if headers.GetHeader(name_ptr, &mut vptr).is_err() {

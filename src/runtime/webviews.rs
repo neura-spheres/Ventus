@@ -1343,7 +1343,6 @@ fn webview_args(settings: &config::AppSettings) -> String {
         "msWebOOUI".to_string(),
         "SleepingTabs".to_string(),
         "AutoDiscardTabs".to_string(),
-        "CalculateNativeWinOcclusion".to_string(),
         "DeviceBoundSessions".to_string(),
         "EnableBoundSessionCredentials".to_string(),
         "HardwareMediaKeyHandling".to_string(),

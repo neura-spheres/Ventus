@@ -173,7 +173,8 @@ fn content_initialization_script(
     new MutationObserver(() => {
       if (checkQueued) return;
       checkQueued = true;
-      setTimeout(checkReply, 150);
+      if (document.hidden) queueMicrotask(checkReply);
+      else setTimeout(checkReply, 150);
     }).observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid', 'aria-label', 'data-message-id']});
     checkReply();
   })();
@@ -767,7 +768,7 @@ fn content_initialization_script(
   document.addEventListener('webkitfullscreenchange', fsChange);
 
   // Audio/video playback detection — reports tab_audio_state to Rust via IPC so the
-  // sidebar can show an animated speaker indicator and allow mute from the tab list.
+  // sidebar can show a speaker indicator and allow mute from the tab list.
   if (isTop) {
     let __audioPlaying = false;
     let __mediaActive = false;
@@ -881,12 +882,11 @@ fn content_initialization_script(
     const __checkAudio = function() {
       const all = __collectMedia();
       const audible = all.some(function(m) { return !m.paused && !m.muted && !m.ended && m.readyState > 2; });
-      const watching = all.some(function(m) {
+      const active = audible || all.some(function(m) {
         if (m.tagName !== 'VIDEO' || m.paused || m.ended || m.readyState < 3) return false;
         const r = m.getBoundingClientRect();
         return (r.width * r.height) >= 30000;
       });
-      const active = audible || watching;
       if (audible !== __audioPlaying || active !== __mediaActive) {
         __audioPlaying = audible;
         __mediaActive = active;
@@ -894,7 +894,19 @@ fn content_initialization_script(
       }
       __syncMediaSession(all);
     };
+    let __audioTimer = 0;
+    const __scheduleAudio = () => {
+      if (__audioTimer) return;
+      if (document.hidden) {
+        __audioTimer = -1;
+        queueMicrotask(() => { if (__audioTimer === -1) { __audioTimer = 0; __checkAudio(); } });
+      } else {
+        __audioTimer = setTimeout(() => { __audioTimer = 0; __checkAudio(); }, 150);
+      }
+    };
     window.addEventListener('pagehide', () => {
+      if (__audioTimer > 0) clearTimeout(__audioTimer);
+      __audioTimer = 0;
       __hadMediaPlayback = false;
       if (__lastMediaKey) {
         __lastMediaKey = '';
@@ -905,8 +917,8 @@ fn content_initialization_script(
     // 'waiting' then 'playing' (not 'play') when it resumes, so without these the keep-alive
     // state could stay stale across a stall.
     ['play','playing','pause','ended','waiting','volumechange','ratechange','loadeddata','emptied','seeked']
-      .forEach(function(ev){ document.addEventListener(ev, __checkAudio, true); });
-    setInterval(__checkAudio, 1500);
+      .forEach(function(ev){ document.addEventListener(ev, __scheduleAudio, true); });
+    setInterval(__checkAudio, 3000);
   }
 })();
 (() => {
