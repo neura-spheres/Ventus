@@ -1605,6 +1605,64 @@ fn restore_window(window: &tao::window::Window) {
 #[cfg(not(windows))]
 fn restore_window(_window: &tao::window::Window) {}
 
+/// Bring the main Ventus window to the foreground without un-maximizing it,
+/// even when another application currently owns focus.
+#[cfg(windows)]
+fn bring_window_to_foreground(window: &tao::window::Window) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
+        IsIconic, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+    };
+
+    let hwnd = HWND(window.hwnd());
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+
+        let fg = GetForegroundWindow();
+        if fg != hwnd {
+            let fg_tid = if fg.0 != 0 && !IsHungAppWindow(fg).as_bool() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let cur_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != cur_tid {
+                let attached = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+                if attached {
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetActiveWindow(hwnd);
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
+            }
+        }
+
+        if GetForegroundWindow() != hwnd {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = BringWindowToTop(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn bring_window_to_foreground(window: &tao::window::Window) {
+    window.set_minimized(false);
+    window.set_focus();
+}
+
 /// Initiate a native Windows resize drag from a JS-side resize handle mousedown.
 /// ReleaseCapture() frees any mouse capture (e.g. from the WebView child), then
 /// SendMessage(WM_NCLBUTTONDOWN) hands control to the system's resize loop, which

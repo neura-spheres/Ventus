@@ -771,8 +771,115 @@ fn content_initialization_script(
   if (isTop) {
     let __audioPlaying = false;
     let __mediaActive = false;
+    let __hadMediaPlayback = false;
+    let __lastMediaKey = '';
+    const __mediaActions = new Map();
+    const __trackedMedia = new Set();
+    try {
+      if (window.HTMLMediaElement && HTMLMediaElement.prototype) {
+        wrapNative(HTMLMediaElement.prototype, 'play', (orig, self, args) => {
+          if (self) {
+            if (__trackedMedia.size > 32) {
+              for (const el of __trackedMedia) {
+                if (!el.isConnected && (el.paused || el.ended)) __trackedMedia.delete(el);
+              }
+            }
+            __trackedMedia.add(self);
+          }
+          return orig.apply(self, args);
+        });
+      }
+      if (navigator.mediaSession) {
+        wrapNative(navigator.mediaSession, 'setActionHandler', (orig, self, args) => {
+          const action = args && args[0];
+          const handler = args && args[1];
+          if (action) {
+            if (typeof handler === 'function') __mediaActions.set(action, handler);
+            else __mediaActions.delete(action);
+          }
+          try { return orig.apply(self, args); } catch (_) { return undefined; }
+        });
+      }
+    } catch (_) {}
+    const __collectMedia = () => {
+      const seen = new Set(document.querySelectorAll('audio,video'));
+      for (const el of __trackedMedia) {
+        if (el.isConnected || (!el.paused && !el.ended)) seen.add(el);
+        else __trackedMedia.delete(el);
+      }
+      return Array.from(seen);
+    };
+    const __pickArtwork = (list) => {
+      if (!list || !list.length) return '';
+      const best = Array.from(list).reduce((acc, item) => {
+        const src = item && item.src ? String(item.src).trim() : '';
+        if (!src) return acc;
+        let href = '';
+        try {
+          const u = new URL(src, location.href);
+          if (!/^https?:$/i.test(u.protocol)) return acc;
+          href = u.href;
+        } catch (_) { return acc; }
+        const m = (item.sizes ? String(item.sizes) : '').match(/(\d+)\s*[xX]\s*(\d+)/);
+        const score = m ? Number(m[1]) * Number(m[2]) : 0;
+        return score >= acc.score ? { score, href } : acc;
+      }, { score: -1, href: '' });
+      return best.href;
+    };
+    const __cleanDocTitle = () => (document.title || '').replace(/^[\u25B6\u23F8]\s*/, '').trim();
+    const __syncMediaSession = function(all) {
+      const playingEl = all.find(m => !m.paused && !m.ended && m.readyState > 1);
+      const pausedEl = !playingEl && all.find(m => m.paused && !m.ended && m.currentTime > 0 && m.readyState > 1);
+      if (playingEl) __hadMediaPlayback = true;
+      const ms = navigator.mediaSession;
+      const msState = ms && ms.playbackState ? ms.playbackState : 'none';
+      const meta = ms && ms.metadata ? ms.metadata : null;
+      if (!all.length && msState === 'none') __hadMediaPlayback = false;
+      let state = 'none';
+      if (playingEl || msState === 'playing') {
+        __hadMediaPlayback = true;
+        state = 'playing';
+      } else if ((msState === 'paused' && (meta || __hadMediaPlayback)) || (__hadMediaPlayback && pausedEl)) {
+        state = 'paused';
+      }
+      const title = state === 'none' ? '' : ((meta && meta.title ? String(meta.title).trim() : '') || __cleanDocTitle() || location.hostname.replace(/^www\./, '') || 'Ventus');
+      const artist = state === 'none' ? '' : ((meta && meta.artist ? String(meta.artist).trim() : '') || location.hostname.replace(/^www\./, ''));
+      const album = state === 'none' ? '' : (meta && meta.album ? String(meta.album).trim() : '');
+      const artwork = state === 'none' ? '' : __pickArtwork(meta && meta.artwork);
+      const can_next = __mediaActions.has('nexttrack');
+      const can_prev = __mediaActions.has('previoustrack');
+      const key = [state, title, artist, album, artwork, can_next ? 1 : 0, can_prev ? 1 : 0].join('\n');
+      if (key !== __lastMediaKey) {
+        __lastMediaKey = key;
+        post({cmd:'media_session_update', state, title, artist, album, artwork, can_next, can_prev});
+      }
+    };
+    window.__neuraMediaAction = (action) => {
+      try {
+        const fn = __mediaActions.get(action);
+        if (typeof fn === 'function') {
+          fn({action});
+          setTimeout(() => __syncMediaSession(__collectMedia()), 120);
+          return;
+        }
+        const all = __collectMedia();
+        if (action === 'play') {
+          const target = all.find(m => m.paused && !m.ended && m.currentTime > 0) || all.find(m => m.paused && !m.ended);
+          if (target && typeof target.play === 'function') target.play().catch(() => {});
+        } else if (action === 'pause') {
+          all.forEach(m => { if (!m.paused && typeof m.pause === 'function') m.pause(); });
+        } else if (action === 'stop') {
+          all.forEach(m => { if (!m.paused && typeof m.pause === 'function') m.pause(); });
+          __hadMediaPlayback = false;
+          __lastMediaKey = '';
+          post({cmd:'media_session_update', state:'none', title:'', artist:'', album:'', artwork:'', can_next:false, can_prev:false});
+          return;
+        }
+        setTimeout(() => __syncMediaSession(__collectMedia()), 120);
+      } catch (_) {}
+    };
     const __checkAudio = function() {
-      const all = Array.from(document.querySelectorAll('audio,video'));
+      const all = __collectMedia();
       const audible = all.some(function(m) { return !m.paused && !m.muted && !m.ended && m.readyState > 2; });
       const watching = all.some(function(m) {
         if (m.tagName !== 'VIDEO' || m.paused || m.ended || m.readyState < 3) return false;
@@ -785,13 +892,21 @@ fn content_initialization_script(
         __mediaActive = active;
         post({cmd:'tab_audio_state', playing: audible, active: active});
       }
+      __syncMediaSession(all);
     };
+    window.addEventListener('pagehide', () => {
+      __hadMediaPlayback = false;
+      if (__lastMediaKey) {
+        __lastMediaKey = '';
+        post({cmd:'media_session_update', state:'none', title:'', artist:'', album:'', artwork:'', can_next:false, can_prev:false});
+      }
+    });
     // 'playing'/'waiting'/'loadeddata' matter for livestreams: a stream that rebuffers fires
     // 'waiting' then 'playing' (not 'play') when it resumes, so without these the keep-alive
     // state could stay stale across a stall.
     ['play','playing','pause','ended','waiting','volumechange','ratechange','loadeddata','emptied','seeked']
       .forEach(function(ev){ document.addEventListener(ev, __checkAudio, true); });
-    setInterval(__checkAudio, 3000);
+    setInterval(__checkAudio, 1500);
   }
 })();
 (() => {

@@ -1,3 +1,5 @@
+pub(crate) const APP_ID: &str = "NeuraSpheres.Ventus";
+
 #[derive(Default)]
 pub struct TaskbarAttention {
     flashing: bool,
@@ -54,8 +56,6 @@ mod imp {
         ToastDismissedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
     };
 
-    const AUMID: &str = "NeuraSpheres.Ventus";
-
     static TOASTS: OnceLock<Mutex<HashMap<String, ToastNotification>>> = OnceLock::new();
     static NOTIFIER: OnceLock<ToastNotifier> = OnceLock::new();
 
@@ -87,7 +87,7 @@ mod imp {
     fn notifier() -> Option<&'static ToastNotifier> {
         if NOTIFIER.get().is_none() {
             if let Ok(n) =
-                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))
+                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(super::APP_ID))
             {
                 let _ = NOTIFIER.set(n);
             }
@@ -100,7 +100,10 @@ mod imp {
             RegCloseKey, RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
             REG_OPTION_NON_VOLATILE,
         };
-        let subkey = wide("Software\\Classes\\AppUserModelId\\NeuraSpheres.Ventus");
+        let subkey = wide(&format!(
+            "Software\\Classes\\AppUserModelId\\{}",
+            super::APP_ID
+        ));
         let icon_path = ensure_toast_icon(data_dir);
         unsafe {
             let mut hkey = HKEY::default();

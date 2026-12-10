@@ -482,6 +482,36 @@ fn build_content_webview_once(
                     }));
                     return;
                 }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("media_session_update") {
+                    let get = |k: &str| {
+                        value
+                            .get(k)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    if let Some(state) = crate::smtc::MediaPlaybackState::parse(&get("state")) {
+                        let _ = proxy_ipc.send_event(AppEvent::MediaSessionUpdate(
+                            crate::smtc::MediaSessionUpdate {
+                                tab_id: tab_id_ipc.clone(),
+                                state,
+                                title: get("title"),
+                                artist: get("artist"),
+                                album: get("album"),
+                                artwork: get("artwork"),
+                                can_next: value
+                                    .get("can_next")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                                can_prev: value
+                                    .get("can_prev")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                            },
+                        ));
+                    }
+                    return;
+                }
             }
             // SECURITY: content WebViews host untrusted web pages, and every page has
             // window.ipc.postMessage. This fallthrough must NOT forward commands blindly —
@@ -1029,6 +1059,78 @@ fn discard_content_view(
     state.tab_manager.discard_tab(id);
 }
 
+fn spawn_smtc_artwork(
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    https_only: bool,
+    req: Option<(String, String)>,
+) {
+    let Some((tab_id, url)) = req else {
+        return;
+    };
+    let proxy = proxy.clone();
+    let ua = browser_user_agent();
+    rt.spawn(async move {
+        let png = crate::smtc::fetch_artwork_png(&url, https_only, &ua).await;
+        let _ = proxy.send_event(AppEvent::MediaArtworkReady { tab_id, url, png });
+    });
+}
+
+fn reconcile_media_controls(
+    media_controls: &mut Option<crate::smtc::MediaControls>,
+    content_views: &HashMap<String, WebView>,
+    suspended_tabs: &HashSet<String>,
+    app_panel_views: &HashMap<String, WebView>,
+    app_panel_suspended: &HashSet<String>,
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    https_only: bool,
+) {
+    let Some(mc) = media_controls.as_mut() else {
+        return;
+    };
+    while let Some(active) = mc.active_tab().map(str::to_string) {
+        let alive = if let Some(panel) = active.strip_prefix("__app__:") {
+            app_panel_views.contains_key(panel) && !app_panel_suspended.contains(panel)
+        } else {
+            content_views.contains_key(&active) && !suspended_tabs.contains(&active)
+        };
+        if alive {
+            break;
+        }
+        let req = mc.clear_tab(&active);
+        spawn_smtc_artwork(rt, proxy, https_only, req);
+    }
+}
+
+fn clear_media_controls(media_controls: &mut Option<crate::smtc::MediaControls>) {
+    if let Some(mc) = media_controls.as_mut() {
+        mc.clear();
+    }
+}
+
+fn teardown_content_view(
+    id: &str,
+    content_views: &mut HashMap<String, WebView>,
+    content_hwnds: &mut HashMap<String, isize>,
+    suspended_tabs: &mut HashSet<String>,
+    load_watches: &mut HashMap<String, u64>,
+    state: &mut AppState,
+    media_controls: &mut Option<crate::smtc::MediaControls>,
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    if let Some(mc) = media_controls.as_mut() {
+        let req = mc.clear_tab(id);
+        spawn_smtc_artwork(rt, proxy, state.settings.privacy.https_only, req);
+    }
+    drop_content_view(content_views, id);
+    state.clear_held_content_if(id);
+    content_hwnds.remove(id);
+    suspended_tabs.remove(id);
+    clear_load_watches(load_watches, id);
+}
+
 fn app_panel_id(url: &str) -> String {
     format!("__app__:{}", url)
 }
@@ -1244,6 +1346,7 @@ fn webview_args(settings: &config::AppSettings) -> String {
         "CalculateNativeWinOcclusion".to_string(),
         "DeviceBoundSessions".to_string(),
         "EnableBoundSessionCredentials".to_string(),
+        "HardwareMediaKeyHandling".to_string(),
     ];
     let mut enable_features = vec!["ParallelDownloading".to_string()];
     let total_mb = crate::utils::sysinfo::total_memory_mb();

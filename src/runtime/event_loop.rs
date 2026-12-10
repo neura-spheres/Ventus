@@ -665,6 +665,7 @@
                     &mut incognito_web_context,
                 );
                 trash_incognito_dir(&incognito_data_dir);
+                clear_media_controls(&mut media_controls);
                 exit_now();
             }
 
@@ -824,6 +825,16 @@
                         view.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
                     });
                     app_panel_suspended.retain(|url| app_panel_views.contains_key(url));
+                    reconcile_media_controls(
+                        &mut media_controls,
+                        &content_views,
+                        &suspended_tabs,
+                        &app_panel_views,
+                        &app_panel_suspended,
+                        &rt,
+                        &proxy_main,
+                        state.settings.privacy.https_only,
+                    );
                     tracing::debug!("app_panel_sleep: released {} view(s)", count - app_panel_views.len());
                 }
             }
@@ -871,6 +882,16 @@
                             &mut state,
                         );
                     }
+                    reconcile_media_controls(
+                        &mut media_controls,
+                        &content_views,
+                        &suspended_tabs,
+                        &app_panel_views,
+                        &app_panel_suspended,
+                        &rt,
+                        &proxy_main,
+                        state.settings.privacy.https_only,
+                    );
                     incognito_ubol = UbolGate::default();
                     drop(incognito_web_context.take());
                     trash_incognito_dir(&incognito_data_dir);
@@ -1009,6 +1030,7 @@
                         );
                     }
                 }
+                clear_media_controls(&mut media_controls);
                 exit_now();
             }
 
@@ -1107,19 +1129,31 @@
                     }
                 }
                 if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
-                    drop_content_view(&mut content_views, &tab_id);
-                    state.clear_held_content_if(&tab_id);
-                    content_hwnds.remove(&tab_id);
-                    suspended_tabs.remove(&tab_id);
-                    clear_load_watches(&mut load_watches, &tab_id);
+                    teardown_content_view(
+                        &tab_id,
+                        &mut content_views,
+                        &mut content_hwnds,
+                        &mut suspended_tabs,
+                        &mut load_watches,
+                        &mut state,
+                        &mut media_controls,
+                        &rt,
+                        &proxy_main,
+                    );
                     state.load_progress.remove(&tab_id);
                     return;
                 }
-                drop_content_view(&mut content_views, &tab_id);
-                state.clear_held_content_if(&tab_id);
-                content_hwnds.remove(&tab_id);
-                suspended_tabs.remove(&tab_id);
-                clear_load_watches(&mut load_watches, &tab_id);
+                teardown_content_view(
+                    &tab_id,
+                    &mut content_views,
+                    &mut content_hwnds,
+                    &mut suspended_tabs,
+                    &mut load_watches,
+                    &mut state,
+                    &mut media_controls,
+                    &rt,
+                    &proxy_main,
+                );
                 let layout = AppLayout::calculate(
                     layout_size(&window, &state),
                     window.scale_factor(),
@@ -1401,8 +1435,57 @@
                 notify::hide(&id);
             }
             Event::UserEvent(AppEvent::ShowWindow) => {
-                window.set_minimized(false);
-                window.set_focus();
+                bring_window_to_foreground(&window);
+                let (lock, cv) = &*show_ack;
+                if let Ok(mut v) = lock.lock() {
+                    *v = v.wrapping_add(1);
+                    cv.notify_all();
+                }
+            }
+            Event::UserEvent(AppEvent::MediaSessionUpdate(mut update)) => {
+                let Some(wv) = notification_view(&update.tab_id, &content_views, &app_panel_views) else {
+                    return;
+                };
+                if update.state == smtc::MediaPlaybackState::Playing
+                    && !update.tab_id.starts_with("__app__:")
+                {
+                    let tab_playing = state
+                        .tab_manager
+                        .get_tab(&update.tab_id)
+                        .is_some_and(|t| t.native_audio || t.is_media_active);
+                    if !tab_playing && webview_is_playing_audio(wv) == Some(false) {
+                        return;
+                    }
+                }
+                if state.tab_manager.tab_is_incognito(&update.tab_id) {
+                    update.title = "Ventus".to_string();
+                    update.artist.clear();
+                    update.album.clear();
+                    update.artwork.clear();
+                }
+                if let Some(mc) = media_controls.as_mut() {
+                    let req = mc.update(update);
+                    spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
+                }
+            }
+            Event::UserEvent(AppEvent::MediaArtworkReady { tab_id, url, png }) => {
+                if let Some(mc) = media_controls.as_mut() {
+                    mc.apply_artwork(&tab_id, &url, png.as_deref());
+                }
+            }
+            Event::UserEvent(AppEvent::MediaKeyAction { action }) => {
+                if let Some(tab_id) = media_controls
+                    .as_ref()
+                    .and_then(|mc| mc.active_tab())
+                    .map(str::to_string)
+                {
+                    if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
+                        let _ = wv.evaluate_script(&format!(
+                            "window.__neuraMediaAction&&window.__neuraMediaAction({})",
+                            serde_json::to_string(&action).unwrap_or_default()
+                        ));
+                    }
+                }
             }
             Event::UserEvent(AppEvent::NotificationClicked { tab_id, id }) => {
                 tracing::info!(
@@ -1411,8 +1494,7 @@
                     id = %id,
                     "web notification clicked"
                 );
-                window.set_minimized(false);
-                window.set_focus();
+                bring_window_to_foreground(&window);
                 taskbar_attention.clear(&window);
                 if let Some(url) = tab_id.strip_prefix("__app__:") {
                     if app_panel_views.contains_key(url) {
@@ -2042,11 +2124,17 @@
                             }
                         }
                         TabAction::Remove(id) => {
-                            drop_content_view(&mut content_views, &id);
-                            state.clear_held_content_if(&id);
-                            content_hwnds.remove(&id);
-                            suspended_tabs.remove(&id);
-                            clear_load_watches(&mut load_watches, &id);
+                            teardown_content_view(
+                                &id,
+                                &mut content_views,
+                                &mut content_hwnds,
+                                &mut suspended_tabs,
+                                &mut load_watches,
+                                &mut state,
+                                &mut media_controls,
+                                &rt,
+                                &proxy_main,
+                            );
                             apply_layout(
                                 &chrome,
                                 chrome_hwnd,
@@ -2058,11 +2146,17 @@
                         }
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
-                                drop_content_view(&mut content_views, &id);
-                                state.clear_held_content_if(&id);
-                                content_hwnds.remove(&id);
-                                suspended_tabs.remove(&id);
-                                clear_load_watches(&mut load_watches, &id);
+                                teardown_content_view(
+                                    &id,
+                                    &mut content_views,
+                                    &mut content_hwnds,
+                                    &mut suspended_tabs,
+                                    &mut load_watches,
+                                    &mut state,
+                                    &mut media_controls,
+                                    &rt,
+                                    &proxy_main,
+                                );
                             }
                             apply_layout(
                                 &chrome,
@@ -2074,6 +2168,10 @@
                             );
                         }
                         TabAction::DropContent { tab_id } => {
+                            if let Some(mc) = media_controls.as_mut() {
+                                let req = mc.clear_tab(&tab_id);
+                                spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
+                            }
                             drop_content_view(&mut content_views, &tab_id);
                             state.clear_held_content_if(&tab_id);
                             content_hwnds.remove(&tab_id);
@@ -2216,11 +2314,17 @@
                             state.push_state_to_chrome(&chrome);
                         }
                         TabAction::ShowErrorPage { tab_id } => {
-                            drop_content_view(&mut content_views, &tab_id);
-                            state.clear_held_content_if(&tab_id);
-                            content_hwnds.remove(&tab_id);
-                            suspended_tabs.remove(&tab_id);
-                            clear_load_watches(&mut load_watches, &tab_id);
+                            teardown_content_view(
+                                &tab_id,
+                                &mut content_views,
+                                &mut content_hwnds,
+                                &mut suspended_tabs,
+                                &mut load_watches,
+                                &mut state,
+                                &mut media_controls,
+                                &rt,
+                                &proxy_main,
+                            );
                             apply_layout(
                                 &chrome,
                                 chrome_hwnd,
@@ -2322,6 +2426,10 @@
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 if url.starts_with("neura://") {
                                     let id = id.clone();
+                                    if let Some(mc) = media_controls.as_mut() {
+                                        let req = mc.clear_tab(&id);
+                                        spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
+                                    }
                                     drop_content_view(&mut content_views, &id);
                                     state.clear_held_content_if(&id);
                                     apply_layout(
@@ -2696,11 +2804,17 @@
                             state
                                 .pending_nav_urls
                                 .insert(tab_id.clone(), url.clone());
-                            drop_content_view(&mut content_views, &tab_id);
-                            state.clear_held_content_if(&tab_id);
-                            content_hwnds.remove(&tab_id);
-                            suspended_tabs.remove(&tab_id);
-                            clear_load_watches(&mut load_watches, &tab_id);
+                            teardown_content_view(
+                                &tab_id,
+                                &mut content_views,
+                                &mut content_hwnds,
+                                &mut suspended_tabs,
+                                &mut load_watches,
+                                &mut state,
+                                &mut media_controls,
+                                &rt,
+                                &proxy_main,
+                            );
                             let is_incog = state.tab_manager.tab_is_incognito(&tab_id);
                             let ctx = if is_incog {
                                 incognito_web_context.as_mut().unwrap()
@@ -2799,6 +2913,7 @@
                                     &mut incognito_web_context,
                                 );
                                 trash_incognito_dir(&incognito_data_dir);
+                                clear_media_controls(&mut media_controls);
                                 exit_now();
                             }
                         }
@@ -2879,6 +2994,7 @@
                                 &mut incognito_web_context,
                             );
                             trash_incognito_dir(&incognito_data_dir);
+                            clear_media_controls(&mut media_controls);
                             exit_now();
                         }
                         TabAction::SaveImageAs { url } => {
@@ -3129,6 +3245,16 @@
                                 &window,
                                 &layout_config,
                             );
+                            reconcile_media_controls(
+                                &mut media_controls,
+                                &content_views,
+                                &suspended_tabs,
+                                &app_panel_views,
+                                &app_panel_suspended,
+                                &rt,
+                                &proxy_main,
+                                state.settings.privacy.https_only,
+                            );
                         }
                     }
                     let current_active = state.tab_manager.active_tab_id.clone();
@@ -3373,6 +3499,16 @@
                         );
                     }
                     if trim.changed {
+                        reconcile_media_controls(
+                            &mut media_controls,
+                            &content_views,
+                            &suspended_tabs,
+                            &app_panel_views,
+                            &app_panel_suspended,
+                            &rt,
+                            &proxy_main,
+                            state.settings.privacy.https_only,
+                        );
                         state.push_state_to_chrome(&chrome);
                         apply_layout(
                             &chrome,
@@ -3682,6 +3818,7 @@
                     &mut incognito_web_context,
                 );
                 trash_incognito_dir(&incognito_data_dir);
+                clear_media_controls(&mut media_controls);
                 exit_now();
             }
 

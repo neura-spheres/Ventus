@@ -1168,6 +1168,18 @@ pub enum AppEvent {
         tab_id: String,
         id: String,
     },
+    /// Content tab reported updated MediaSession / HTML5 media metadata for Windows SMTC.
+    MediaSessionUpdate(crate::smtc::MediaSessionUpdate),
+    /// Sanitized SMTC artwork bytes fetched asynchronously in Rust.
+    MediaArtworkReady {
+        tab_id: String,
+        url: String,
+        png: Option<Vec<u8>>,
+    },
+    /// User pressed a Windows SMTC media button (play, pause, nexttrack, previoustrack, stop).
+    MediaKeyAction {
+        action: String,
+    },
 }
 
 impl AppEvent {
@@ -1273,6 +1285,9 @@ impl AppEvent {
             AppEvent::ShowWindow => "show_window",
             AppEvent::NotificationClicked { .. } => "notification_clicked",
             AppEvent::NotificationClosed { .. } => "notification_closed",
+            AppEvent::MediaSessionUpdate(_) => "media_session_update",
+            AppEvent::MediaArtworkReady { .. } => "media_artwork_ready",
+            AppEvent::MediaKeyAction { .. } => "media_key_action",
         }
     }
 }

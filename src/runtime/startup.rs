@@ -11,7 +11,10 @@ impl Drop for UrlServer {
 
 #[cfg(windows)]
 fn set_app_id() {
-    let id: Vec<u16> = APP_ID.encode_utf16().chain(std::iter::once(0)).collect();
+    let id: Vec<u16> = notify::APP_ID
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let _ = unsafe {
         windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(windows::core::PCWSTR(
             id.as_ptr(),
@@ -77,6 +80,7 @@ fn url_server_path(data_dir: &std::path::Path) -> std::path::PathBuf {
 fn start_url_server(
     data_dir: &std::path::Path,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    show_ack: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
 ) -> Option<UrlServer> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let addr = listener.local_addr().ok()?;
@@ -84,19 +88,33 @@ fn start_url_server(
     std::fs::write(&path, addr.to_string()).ok()?;
     let thread = std::thread::spawn(move || {
         for stream in listener.incoming() {
-            let Ok(stream) = stream else {
+            let Ok(mut stream) = stream else {
                 continue;
             };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
             let mut s = String::new();
-            let mut stream = std::io::Read::take(stream, 8192);
-            if std::io::Read::read_to_string(&mut stream, &mut s).is_err() {
-                continue;
+            {
+                let mut reader = std::io::Read::take(&mut stream, 8192);
+                if std::io::Read::read_to_string(&mut reader, &mut s).is_err() {
+                    continue;
+                }
             }
             let Some(url) = launch_url(&s) else {
                 continue;
             };
+            let (lock, cv) = &*show_ack;
+            let seq = lock.lock().map(|g| *g).unwrap_or(0);
+            let show_sent = proxy.send_event(AppEvent::ShowWindow).is_ok();
             let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::OpenInNewTab { url }));
-            let _ = proxy.send_event(AppEvent::ShowWindow);
+            if show_sent {
+                if let Ok(guard) = lock.lock() {
+                    let _ =
+                        cv.wait_timeout_while(guard, Duration::from_millis(500), |v| *v == seq);
+                }
+            }
+            let _ = std::io::Write::write_all(&mut stream, b"1");
+            let _ = std::io::Write::flush(&mut stream);
         }
     });
     Some(UrlServer {
@@ -109,6 +127,7 @@ fn start_url_server(
 fn start_url_server(
     _data_dir: &std::path::Path,
     _proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    _show_ack: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
 ) -> Option<UrlServer> {
     None
 }
@@ -167,6 +186,11 @@ fn send_launch_url(data_dir: &std::path::Path, url: &str) -> bool {
                 {
                     if std::io::Write::write_all(&mut stream, url.as_bytes()).is_ok() {
                         let _ = stream.shutdown(std::net::Shutdown::Write);
+                        // Hold the foreground-activation token until the running instance brings
+                        // its window forward and acknowledges.
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+                        let mut ack = [0u8; 1];
+                        let _ = std::io::Read::read(&mut stream, &mut ack);
                         return true;
                     }
                 }

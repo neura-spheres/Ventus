@@ -10,6 +10,7 @@ mod cloud;
 mod config;
 mod notify;
 mod runtime;
+mod smtc;
 mod storage;
 mod ui;
 mod updater;

@@ -715,7 +715,7 @@ button,input,select,textarea{font-family:var(--font)}
   background:var(--address-fill);
   border:1px solid var(--border);
   border-radius:999px;
-  padding:0 10px;
+  padding:0 10px 0 12px;
   height:32px;
   transition:border-color 0.2s ease,box-shadow 0.2s ease,background 0.2s ease,border-radius 0.18s cubic-bezier(0.16,1,0.3,1);
   cursor:text;
@@ -1065,7 +1065,7 @@ button,input,select,textarea{font-family:var(--font)}
 @media (max-width: 500px) {
   #btn-reload{display:none}
   #address-bar #btn-bookmark,#address-bar #btn-adblock{display:none}
-  #address-bar{padding:0 6px;gap:4px}
+  #address-bar{padding:0 6px 0 8px;gap:4px}
 }
 @media (max-width: 420px) {
   #btn-back{display:none}
@@ -1363,7 +1363,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 #toolbar-incognito-label{display:inline-block;max-width:80px;overflow:hidden;white-space:nowrap;opacity:1;transition:max-width .22s cubic-bezier(.4,0,.2,1),opacity .14s ease,margin-left .22s cubic-bezier(.4,0,.2,1)}
 #toolbar-incognito-badge.compact{padding-left:5px;padding-right:5px}
 #toolbar-incognito-badge.compact #toolbar-incognito-label{max-width:0;opacity:0;margin-left:-5px}
-#address-bar:has(#toolbar-incognito-badge.visible){padding-left:5px}
+#address-bar:has(#toolbar-incognito-badge.visible){padding-left:2px}
 
 #ws-switcher-modal{
   display:none;position:fixed;inset:0;z-index:285;
@@ -1614,7 +1614,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 @keyframes tab-spin{to{transform:rotate(360deg)}}
 .tab-info{flex:1;min-width:0}
 .tab-title{
-  font-size:12px;font-weight:500;color:var(--text);
+  font-size:12px;font-weight:400;color:var(--text);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   line-height:1.3;
 }
@@ -3671,8 +3671,8 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   animation:spin 0.7s linear infinite;display:inline-block;
 }
 @keyframes spin{to{transform:rotate(360deg)}}
-@keyframes utSlideIn{from{transform:translateY(calc(100% + 36px));opacity:0}to{transform:translateY(0);opacity:1}}
-@keyframes utSlideOut{from{transform:translateY(0);opacity:1}to{transform:translateY(calc(100% + 36px));opacity:0}}
+@keyframes utSlideIn{from{transform:translateY(8px) scale(0.98);opacity:0}to{transform:none;opacity:1}}
+@keyframes utSlideOut{from{transform:translateY(0) scale(1);opacity:1}to{transform:translateY(6px) scale(0.98);opacity:0}}
 @keyframes tspIn{from{opacity:0}to{opacity:1}}
 @keyframes tspCardIn{from{transform:scale(0.96) translateY(-10px);opacity:0}to{transform:scale(1) translateY(0);opacity:1}}
 
@@ -3832,52 +3832,51 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 
 #update-toast{
   position:fixed;bottom:24px;right:24px;z-index:2000;
-  display:flex;align-items:center;gap:12px;
-  width:340px;padding:14px 16px 14px 16px;
+  display:flex;flex-direction:column;
+  width:336px;max-width:calc(100vw - 48px);padding:14px 16px;
   background:var(--bg-elevated);
-  border:1px solid rgba(255,255,255,0.10);
-  border-radius:16px;
+  border:1px solid var(--border);
+  border-radius:14px;
   box-shadow:var(--popover-shadow);
-  backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
-  transform:translateY(calc(100% + 36px));opacity:0;
+  transform:translateY(8px) scale(0.98);opacity:0;
   pointer-events:none;transition:none;
   user-select:none;-webkit-user-select:none;
 }
 #update-toast.visible{
-  animation:utSlideIn 0.44s cubic-bezier(0.16,1,0.3,1) forwards;
+  animation:utSlideIn 0.28s cubic-bezier(0.16,1,0.3,1) forwards;
   pointer-events:auto;
 }
 #update-toast.hiding{
-  animation:utSlideOut 0.3s cubic-bezier(0.4,0,1,1) forwards;
+  animation:utSlideOut 0.2s cubic-bezier(0.4,0,1,1) forwards;
   pointer-events:none;
 }
-[data-theme="light"] #update-toast{
-  background:rgba(255,255,255,0.92);
-  border:1px solid rgba(0,0,0,0.08);
-}
+.ut-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ut-head-left{display:flex;align-items:center;gap:8px;min-width:0}
 .ut-icon{
-  flex-shrink:0;width:36px;height:36px;border-radius:10px;
-  background:var(--accent-dim);color:var(--accent);
+  flex-shrink:0;width:22px;height:22px;
+  color:var(--accent);
   display:flex;align-items:center;justify-content:center;
 }
-.ut-body{flex:1;min-width:0}
 .ut-title{font-size:13px;font-weight:600;color:var(--text);line-height:1.3}
-.ut-version{font-size:11px;color:var(--text-muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ut-buttons{display:flex;gap:6px;flex-shrink:0;align-items:center}
+.ut-badge{
+  font-size:11px;color:var(--text-muted);flex-shrink:0;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.ut-version{font-size:12px;color:var(--text-muted);margin-top:5px;line-height:1.4}
+.ut-buttons{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.ut-buttons button{
+  width:100%;height:30px;padding:0 12px;font-size:12px;border-radius:8px;
+  cursor:pointer;font-family:var(--font);white-space:nowrap;
+  display:inline-flex;align-items:center;justify-content:center;
+}
 .ut-btn-later{
-  padding:5px 12px;font-size:12px;font-weight:500;
-  background:transparent;border:1px solid var(--border);
-  border-radius:8px;color:var(--text-muted);cursor:pointer;
-  transition:background var(--transition),color var(--transition);
-  font-family:var(--font);
+  font-weight:500;background:transparent;border:1px solid var(--border);
+  color:var(--text-muted);transition:background var(--transition),color var(--transition);
 }
 .ut-btn-later:hover{background:var(--bg-hover);color:var(--text)}
 .ut-btn-update{
-  padding:5px 14px;font-size:12px;font-weight:600;
-  background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border);
-  border-radius:8px;color:var(--primary-btn-text);cursor:pointer;
-  transition:background var(--transition),border-color var(--transition);
-  font-family:var(--font);
+  font-weight:600;background:var(--primary-btn-bg);border:1px solid var(--primary-btn-border);
+  color:var(--primary-btn-text);transition:background var(--transition),border-color var(--transition);
   box-shadow:none;
 }
 .ut-btn-update:hover{background:var(--primary-btn-bg-hover);border-color:var(--primary-btn-border)}
@@ -4343,6 +4342,9 @@ html.reduce-motion .tab-spinner svg{animation:tab-spin 1.6s linear infinite!impo
 html.reduce-motion .dl-pi-bar.indeterminate .dl-pi-bar-fill{animation:dl-indeterminate 1.1s ease-in-out infinite!important}
 html.reduce-motion .ai-dot{animation:bounce 1.4s ease-in-out infinite!important}
 html.reduce-motion .tsp-ai-dots span{animation:tspdot 1.2s infinite!important}
+html.reduce-motion .loading-dots span{animation:contentWavePulse 1.6s ease-in-out infinite!important}
+html.reduce-motion .loading-dots span:nth-child(2){animation-delay:0.25s!important}
+html.reduce-motion .loading-dots span:nth-child(3){animation-delay:0.5s!important}
 html.reduce-motion .ai-thinking-summary.streaming.raw .ai-thinking-title,
 html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animation:ai-thinking-shimmer 4.6s linear infinite!important}
 
@@ -4456,12 +4458,25 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
   background:var(--bg-elevated);z-index:10;pointer-events:none;opacity:0;visibility:hidden;
 }
 #content-loading.visible{opacity:1;visibility:visible}
-#content-loading .content-spinner{
-  width:26px;height:26px;border-radius:50%;
-  border:3px solid var(--border);border-top-color:var(--text-muted);
-  animation:spin 0.8s linear infinite;
+@keyframes contentWaveDot{
+  0%,80%,100%{transform:translateY(0) scale(0.85);opacity:0.4}
+  40%{transform:translateY(-6px) scale(1.1);opacity:1}
 }
-html.reduce-motion #content-loading .content-spinner{animation:spin 1.4s linear infinite}
+@keyframes contentWavePulse{
+  0%,100%{opacity:0.35}
+  50%{opacity:0.95}
+}
+.loading-dots{
+  --dot-size:8px;--dot-gap:7px;--dot-bg:var(--accent-gradient);
+  display:flex;align-items:center;gap:var(--dot-gap);
+}
+.loading-dots span{
+  width:var(--dot-size);height:var(--dot-size);border-radius:50%;
+  background:var(--dot-bg);
+  animation:contentWaveDot 1.15s ease-in-out infinite;
+}
+.loading-dots span:nth-child(2){animation-delay:0.16s}
+.loading-dots span:nth-child(3){animation-delay:0.32s}
 
 #apps-placeholder{
   position:absolute;top:0;right:0;bottom:0;
@@ -5176,7 +5191,7 @@ svg{display:block;flex-shrink:0}
     </div>
   </div>
   <div id="apps-placeholder"></div>
-  <div id="content-loading"><div class="content-spinner"></div></div>
+  <div id="content-loading"><div class="content-spinner loading-dots" aria-hidden="true"><span></span><span></span><span></span></div></div>
   <div id="content-blur"></div>
 </div>
 
@@ -6393,13 +6408,16 @@ svg{display:block;flex-shrink:0}
 
 <!-- UPDATE TOAST -->
 <div id="update-toast">
-  <div class="ut-icon">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v6m0 0 3-3m-3 3-3-3"/><path d="M3 12a9 9 0 1 0 18 0 9 9 0 0 0-18 0"/><path d="M12 12v6"/></svg>
+  <div class="ut-head">
+    <div class="ut-head-left">
+      <div class="ut-icon">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8"/><path d="m8.5 12.5 3.5 3.5 3.5-3.5"/></svg>
+      </div>
+      <div class="ut-title" id="ut-title-text">Update available</div>
+    </div>
+    <span class="ut-badge" id="ut-version-badge"></span>
   </div>
-  <div class="ut-body">
-    <div class="ut-title" id="ut-title-text">Update available</div>
-    <div class="ut-version" id="ut-version-text"></div>
-  </div>
+  <div class="ut-version" id="ut-version-text"></div>
   <div class="ut-buttons">
     <button class="ut-btn-later" onclick="dismissUpdateToast()">Later</button>
     <button class="ut-btn-update" id="ut-btn-update" onclick="updateToastAction()">Update</button>
@@ -7406,8 +7424,11 @@ window.__neura = {
     if (dlp) { dlp.classList.remove('dl-peek'); dlp.dataset.peek = '0'; }
     const ctx = document.getElementById('ctx-menu');
     if (ctx) ctx.style.display = 'none';
+    if (__updateToastTimer) { clearTimeout(__updateToastTimer); __updateToastTimer = null; }
+    if (__updateToastHideTimer) { clearTimeout(__updateToastHideTimer); __updateToastHideTimer = null; }
     const toast = document.getElementById('update-toast');
     if (toast) toast.classList.remove('visible','hiding');
+    clearChromeOverlay('update-toast');
     if (spotlightOpen) {
       spotlightOpen = false;
       tspExitAiMode();
@@ -15621,6 +15642,7 @@ function tspKeydown(e) {
 }
 
 let __updateToastTimer = null;
+let __updateToastHideTimer = null;
 let __pendingUpdateVersion = null;
 let __manualUpdateCheck = false;
 let __updateModalVersion = null;
@@ -15798,16 +15820,22 @@ function syncUpdateModalClip() {
 function showUpdateToast(version, notes, ready) {
   const toast = document.getElementById('update-toast');
   if (!toast) return;
+  if (__updateToastHideTimer) { clearTimeout(__updateToastHideTimer); __updateToastHideTimer = null; }
   // A finished download is not "dismissed" by Later: it stays ready to install.
   __pendingUpdateVersion = ready ? null : (version || null);
   const titleEl = document.getElementById('ut-title-text');
   if (titleEl) titleEl.textContent = ready ? 'Update ready' : 'Update available';
   const actionEl = document.getElementById('ut-btn-update');
   if (actionEl) actionEl.textContent = ready ? 'Restart now' : 'Update';
+  const badgeEl = document.getElementById('ut-version-badge');
+  if (badgeEl) {
+    badgeEl.textContent = version ? ('v' + version) : '';
+    badgeEl.style.display = version ? '' : 'none';
+  }
   const versionEl = document.getElementById('ut-version-text');
   if (versionEl) versionEl.textContent = ready
-    ? (version ? 'v' + version + ' downloaded. Restart to install.' : 'Restart Ventus to install.')
-    : (version ? 'v' + version + ' is ready to install' : 'A new version is ready');
+    ? 'Downloaded and ready. Restart Ventus to install.'
+    : 'A new version of Ventus is ready to install.';
   toast.classList.remove('hiding');
   toast.classList.add('visible');
   setChromeOverlayForEl('update-toast', toast);
@@ -15820,12 +15848,20 @@ function showUpdateToast(version, notes, ready) {
 }
 function dismissUpdateToast() {
   if (__updateToastTimer) { clearTimeout(__updateToastTimer); __updateToastTimer = null; }
+  if (__updateToastHideTimer) { clearTimeout(__updateToastHideTimer); __updateToastHideTimer = null; }
   const toast = document.getElementById('update-toast');
   if (!toast || !toast.classList.contains('visible')) return;
   toast.classList.remove('visible');
   toast.classList.add('hiding');
-  clearChromeOverlay('update-toast');
-  toast.addEventListener('animationend', () => toast.classList.remove('hiding'), {once: true});
+  const finishHide = () => {
+    if (__updateToastHideTimer) { clearTimeout(__updateToastHideTimer); __updateToastHideTimer = null; }
+    if (!toast.classList.contains('visible')) {
+      toast.classList.remove('hiding');
+      clearChromeOverlay('update-toast');
+    }
+  };
+  toast.addEventListener('animationend', finishHide, {once: true});
+  __updateToastHideTimer = setTimeout(finishHide, 240);
   if (__pendingUpdateVersion !== null) {
     send('DismissUpdate', {version: __pendingUpdateVersion});
     __pendingUpdateVersion = null;

@@ -17,7 +17,7 @@ use tao::{
 };
 use wry::{Rect, Theme as WebViewTheme, WebView, WebViewBuilder};
 
-use crate::{ai, app, browser, cloud, config, notify, storage, ui, updater, utils, version};
+use crate::{ai, app, browser, cloud, config, notify, smtc, storage, ui, updater, utils, version};
 
 #[cfg(windows)]
 use tao::platform::windows::{
@@ -90,8 +90,6 @@ const SESSION_SAVE_DELAY: Duration = Duration::from_secs(3);
 const WEBVIEW_PROFILE_RELEASE_TIMEOUT: Duration = Duration::from_secs(12);
 const WEBVIEW_PROFILE_RELEASE_POLL: u64 = 50;
 const CONTENT_BG: (u8, u8, u8, u8) = (255, 255, 255, 255);
-#[cfg(windows)]
-const APP_ID: &str = "NeuraSpheres.Ventus";
 const COOKIE_SAVE_EVERY: Duration = Duration::from_secs(5 * 60);
 const ERROR_REPORT_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 const FREEZE_REPORT_COOLDOWN: Duration = Duration::from_secs(2 * 60);
@@ -424,10 +422,11 @@ pub fn run() {
     });
     let event_loop: EventLoop<AppEvent> = event_loop_builder.build();
     let proxy = event_loop.create_proxy();
+    let show_ack = Arc::new((Mutex::new(0u64), std::sync::Condvar::new()));
     let _url_server = if new_window {
         None
     } else {
-        start_url_server(&data_dir, proxy.clone())
+        start_url_server(&data_dir, proxy.clone(), Arc::clone(&show_ack))
     };
 
     if !new_window {
@@ -471,7 +470,14 @@ pub fn run() {
     }
     let window = window_builder.build(&event_loop).expect("build window");
     #[cfg(windows)]
-    main_hwnd.store(window.hwnd() as isize, Ordering::SeqCst);
+    {
+        main_hwnd.store(window.hwnd() as isize, Ordering::SeqCst);
+        smtc::set_window_aumid(window.hwnd() as isize, notify::APP_ID);
+    }
+    #[cfg(windows)]
+    let mut media_controls = smtc::MediaControls::new(window.hwnd() as isize, proxy.clone());
+    #[cfg(not(windows))]
+    let mut media_controls = smtc::MediaControls::new(0, proxy.clone());
     keep_frameless(&window);
     #[cfg(windows)]
     install_resize_border_subclass(&window, fullscreen_msg.clone());
