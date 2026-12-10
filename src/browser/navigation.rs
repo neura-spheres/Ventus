@@ -23,7 +23,9 @@ pub fn resolve_input(input: &str, search_engine_url: &str) -> NavigationResult {
     }
 
     if let Ok(url) = Url::parse(trimmed) {
-        if url.scheme() == "http" || url.scheme() == "https" || url.scheme() == "file" {
+        // `data:` is limited to images: whole pages in one are a phishing trick Chromium blocks too.
+        let image_data = url.scheme() == "data" && url.path().starts_with("image/");
+        if matches!(url.scheme(), "http" | "https" | "file" | "blob") || image_data {
             return NavigationResult {
                 url: trimmed.to_string(),
                 is_search: false,
@@ -112,4 +114,23 @@ pub fn extract_domain(url: &str) -> String {
 
 pub fn is_neura_url(url: &str) -> bool {
     url.starts_with("neura://")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_input;
+
+    #[test]
+    fn opens_page_made_images_instead_of_searching() {
+        let search = "https://www.google.com/search?q={query}";
+        for url in [
+            "blob:https://web.whatsapp.com/a8710dea-0145-4302-b87a-7ffcf4f0eb2b",
+            "data:image/png;base64,iVBORw0KGgo=",
+        ] {
+            let result = resolve_input(url, search);
+            assert_eq!(result.url, url);
+            assert!(!result.is_search);
+        }
+        assert!(resolve_input("data:text/html,<h1>hi</h1>", search).is_search);
+    }
 }
