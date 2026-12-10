@@ -1151,6 +1151,8 @@ pub enum AppEvent {
         tab_id: String,
         id: String,
     },
+    /// Another launch (a double-clicked file or link) handed its page to this window.
+    ShowWindow,
     /// The user clicked a native toast — focus the tab and fire the notification's onclick.
     NotificationClicked {
         tab_id: String,
@@ -1262,6 +1264,7 @@ impl AppEvent {
             AppEvent::ContentEdgePeek { .. } => "content_edge_peek",
             AppEvent::WindowEdgePeek => "window_edge_peek",
             AppEvent::WebNotificationClose { .. } => "web_notification_close",
+            AppEvent::ShowWindow => "show_window",
             AppEvent::NotificationClicked { .. } => "notification_clicked",
             AppEvent::NotificationClosed { .. } => "notification_closed",
         }

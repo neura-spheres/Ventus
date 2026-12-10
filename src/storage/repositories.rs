@@ -148,7 +148,7 @@ fn build_session(
     let fallback_ws = safe_workspaces[0].id.clone();
     let mut safe_tabs = Vec::new();
     for (pos, tab) in tabs.iter().enumerate() {
-        if !safe_id(&tab.id) || !safe_url(&tab.url) {
+        if !safe_id(&tab.id) || !safe_tab_url(&tab.url) {
             continue;
         }
         if private_ids.contains(&tab.workspace_id) {
@@ -248,7 +248,7 @@ fn normalize_session(mut state: SessionState) -> Option<SessionState> {
         state.workspaces.iter().map(|ws| ws.id.clone()).collect();
     let fallback_ws = state.workspaces[0].id.clone();
     state.tabs.retain(|tab| {
-        safe_id(&tab.id) && safe_url(&tab.url) && !private_ids.contains(&tab.workspace_id)
+        safe_id(&tab.id) && safe_tab_url(&tab.url) && !private_ids.contains(&tab.workspace_id)
     });
     for (pos, tab) in state.tabs.iter_mut().enumerate() {
         if !workspace_ids.contains(&tab.workspace_id) {
@@ -319,6 +319,11 @@ fn safe_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Open tabs may also be local files (a PDF opened from Explorer), as in Chromium's session.
+fn safe_tab_url(url: &str) -> bool {
+    safe_url(url) || (url.len() <= 4096 && url.trim().starts_with("file:///"))
 }
 
 fn safe_url(url: &str) -> bool {
@@ -1089,6 +1094,28 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].id, ws.id);
         assert_eq!(saved[0].accent_color, "#3b82f6");
+    }
+
+    #[test]
+    fn session_keeps_local_file_tabs() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let ws = Workspace::default();
+        let pdf = Tab::new(ws.id.clone(), "file:///C:/Docs/R%C3%A9sum%C3%A9.pdf");
+        let bad = Tab::new(ws.id.clone(), "javascript:alert(1)");
+
+        save_session(
+            &conn,
+            &[ws.clone()],
+            &ws.id,
+            &[pdf.clone(), bad],
+            Some(&pdf.id),
+        )
+        .unwrap();
+        let saved = load_session(&conn).unwrap().unwrap();
+
+        assert_eq!(saved.tabs.len(), 1);
+        assert_eq!(saved.tabs[0].url, pdf.url);
     }
 
     #[test]

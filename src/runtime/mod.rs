@@ -503,21 +503,13 @@ pub fn run() {
     state.chrome_overlay_open = !onboarding_done;
     let mut restored_tabs: HashSet<String> = HashSet::new();
 
-    if let Some(ref url) = cli_url {
-        let ws_id = state.tab_manager.active_workspace_id.clone();
-        let tab = browser::tab::Tab::new(ws_id, url.clone());
-        let tab_id = tab.id.clone();
-        state.tab_manager.tabs.clear();
-        state.tab_manager.tabs.push(tab);
-        state.tab_manager.active_tab_id = Some(tab_id);
-    }
-
+    // Extra windows (`--new-window --url`) open just their page; the session lives in the main one.
     let restore_requested = (restore_session
         || matches!(
             state.settings.startup_behavior,
             config::StartupBehavior::LastSession
         ))
-        && cli_url.is_none();
+        && !(new_window && cli_url.is_some());
     tracing::info!(
         target: "ventus::session",
         startup_behavior = ?state.settings.startup_behavior,
@@ -595,6 +587,19 @@ pub fn run() {
         // Workspaces persist across launches even when tabs do not.
         let saved = repositories::list_workspaces(&state.conn).unwrap_or_default();
         state.tab_manager.adopt_workspaces(saved);
+    }
+
+    // A file or link Ventus was opened with joins the restored session, as in Chromium.
+    // Opening it alone would let the next session save overwrite the user's tabs.
+    if let Some(ref url) = cli_url {
+        let ws_id = state.tab_manager.active_workspace_id.clone();
+        let tab = browser::tab::Tab::new(ws_id, url.clone());
+        let tab_id = tab.id.clone();
+        if restored_tabs.is_empty() {
+            state.tab_manager.tabs.clear();
+        }
+        state.tab_manager.tabs.push(tab);
+        state.tab_manager.active_tab_id = Some(tab_id);
     }
 
     if matches!(

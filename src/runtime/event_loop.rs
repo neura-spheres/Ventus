@@ -1202,6 +1202,10 @@
                 tracing::info!(target: "ventus::notifications", id = %id, "web notification closed");
                 notify::hide(&id);
             }
+            Event::UserEvent(AppEvent::ShowWindow) => {
+                window.set_minimized(false);
+                window.set_focus();
+            }
             Event::UserEvent(AppEvent::NotificationClicked { tab_id, id }) => {
                 tracing::info!(
                     target: "ventus::notifications",

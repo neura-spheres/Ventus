@@ -96,6 +96,7 @@ fn start_url_server(
                 continue;
             };
             let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::OpenInNewTab { url }));
+            let _ = proxy.send_event(AppEvent::ShowWindow);
         }
     });
     Some(UrlServer {
@@ -153,6 +154,11 @@ fn claim_instance(_new_window: bool, _url: Option<&str>, _data_dir: &std::path::
 
 #[cfg(windows)]
 fn send_launch_url(data_dir: &std::path::Path, url: &str) -> bool {
+    // Windows only lets the app the user just launched take focus; pass that on to the
+    // running window, as Chromium's process singleton does.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+    }
     for _ in 0..20 {
         if let Ok(addr) = std::fs::read_to_string(url_server_path(data_dir)) {
             if let Ok(addr) = addr.trim().parse::<std::net::SocketAddr>() {
