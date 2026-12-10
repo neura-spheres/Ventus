@@ -533,6 +533,7 @@ button,input,select,textarea{font-family:var(--font)}
 #app.tabs-horizontal #toolbar-url-area{padding:0}
 #app.tabs-horizontal #url-group{width:100%;max-width:none;min-width:0;margin:0}
 #app.tabs-horizontal #address-bar{width:auto;min-width:0;flex:1 1 auto}
+#app.tabs-horizontal #url-field{font-size:14px}
 #app.tabs-horizontal #toolbar-actions{margin-left:0}
 
 #sidebar{
@@ -781,19 +782,19 @@ button,input,select,textarea{font-family:var(--font)}
 #address-bar .ab-icon-btn:active{background:var(--bg-active)}
 #url-input{
   width:100%;height:100%;border:none;background:transparent;color:var(--text);
-  font-size:13px;outline:none;font-family:var(--font);
+  font-size:inherit;outline:none;font-family:var(--font);
   min-width:0;
   position:relative;z-index:2;
 }
 #url-input::placeholder{color:var(--text-dim)}
 #url-input:focus::placeholder{color:var(--text-muted)}
-#url-field{flex:1;min-width:0;height:100%;position:relative;display:flex;align-items:center}
+#url-field{flex:1;min-width:0;height:100%;position:relative;display:flex;align-items:center;font-size:13px}
 #url-field:not(.editing) #url-input{color:transparent;caret-color:transparent}
 #url-field:not(.editing) #url-input::selection{background:transparent;color:transparent}
 #url-field.editing #url-display{display:none}
 #url-display{
   position:absolute;inset:0;display:flex;align-items:center;
-  color:var(--text);font-size:13px;font-family:var(--font);
+  color:var(--text);font-size:inherit;font-family:var(--font);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;
 }
 #url-display .subdomain{opacity:.5}
@@ -4431,8 +4432,8 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
 
 /* compact tab style */
 #app.compact-tabs .tab-item{padding:4px 8px;min-height:26px}
-#app.compact-tabs .tab-favicon{width:12px;height:12px}
-#app.compact-tabs .tab-title{font-size:11px}
+#app.compact-tabs:not(.tabs-horizontal) .tab-favicon{width:12px;height:12px}
+#app.compact-tabs:not(.tabs-horizontal) .tab-title{font-size:11px}
 #app.compact-tabs .tab-url{display:none}
 #app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item{height:24px;min-height:24px;margin-bottom:3px;padding-block:0}
 #app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item.active{height:27px;min-height:27px;margin-bottom:0;padding-bottom:3px;border-radius:9px 9px 0 0}

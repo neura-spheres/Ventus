@@ -398,4 +398,19 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn horizontal_mode_uses_chromium_sized_tab_and_address_bar_fonts() {
+        let html = chrome_html();
+        assert!(html.contains("#app.tabs-horizontal #url-field{font-size:14px}"));
+        assert!(html.contains(
+            "#url-field{flex:1;min-width:0;height:100%;position:relative;display:flex;align-items:center;font-size:13px}"
+        ));
+        assert!(html.contains("font-size:inherit;outline:none;font-family:var(--font);"));
+        assert!(html.contains("color:var(--text);font-size:inherit;font-family:var(--font);"));
+        assert!(html.contains(
+            "#app.compact-tabs:not(.tabs-horizontal) .tab-favicon{width:12px;height:12px}"
+        ));
+        assert!(html.contains("#app.compact-tabs:not(.tabs-horizontal) .tab-title{font-size:11px}"));
+    }
 }
