@@ -171,6 +171,24 @@ fn send_launch_url(data_dir: &std::path::Path, url: &str) -> bool {
     false
 }
 
+/// Cooldown guard preventing an infinite relaunch loop if WebView2's browser process
+/// crashes repeatedly right after startup.
+fn should_relaunch_after_browser_crash(
+    marker_path: &std::path::Path,
+    now_ms: i64,
+    cooldown_ms: i64,
+) -> bool {
+    if let Ok(raw) = std::fs::read_to_string(marker_path) {
+        if let Ok(prev_ms) = raw.trim().parse::<i64>() {
+            if now_ms >= prev_ms && now_ms.saturating_sub(prev_ms) < cooldown_ms {
+                return false;
+            }
+        }
+    }
+    let _ = std::fs::write(marker_path, now_ms.to_string());
+    true
+}
+
 /// Relaunch Ventus in a fresh process, then let the caller exit this one. Used when a
 /// setting changes a WebView2 environment browser-arg (DoH, third-party-cookie blocking)
 /// that can only take effect in a newly created environment — and, because the chrome UI
@@ -334,6 +352,27 @@ fn attach_audio_playing_handler(
         Ok(_) => tracing::info!(target: "ventus::media", tab = %tab_id, "audio keep-alive handler attached"),
         Err(e) => tracing::warn!(target: "ventus::media", tab = %tab_id, error = %e, "audio keep-alive OFF: add_IsDocumentPlayingAudioChanged failed"),
     }
+}
+
+/// Live browser-process check of `ICoreWebView2_8::IsDocumentPlayingAudio`.
+/// Returns `Some(playing)` on success or `None` if the interface/call is unavailable, so
+/// callers can resync both `false -> true` and `true -> false` without clobbering state on COM error.
+#[cfg(windows)]
+fn webview_is_playing_audio(wv: &WebView) -> Option<bool> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_8};
+    use wv2core::Interface;
+
+    let controller = wv.controller();
+    let core: ICoreWebView2 = unsafe { controller.CoreWebView2() }.ok()?;
+    let core8 = core.cast::<ICoreWebView2_8>().ok()?;
+    let mut playing = Default::default();
+    unsafe { core8.IsDocumentPlayingAudio(&mut playing).ok()? };
+    Some(playing.as_bool())
+}
+
+#[cfg(not(windows))]
+fn webview_is_playing_audio(_wv: &WebView) -> Option<bool> {
+    None
 }
 
 /// Isolated cookie-save Tokio task.
@@ -908,14 +947,33 @@ fn process_failed_reason_label(
     }
 }
 
+/// Reload the embedded chrome HTML into `chrome` after a chrome renderer crash (`kind=1`).
+/// Uses WebView2's `NavigateToString` on Windows because `chrome` was loaded via `with_html`.
+#[cfg(windows)]
+fn reload_chrome_html(chrome: &WebView) -> bool {
+    let Ok(core) = (unsafe { chrome.controller().CoreWebView2() }) else {
+        return false;
+    };
+    let html = chrome_html();
+    let (ptr, _wide) = pcwstr(&html);
+    unsafe { core.NavigateToString(ptr).is_ok() }
+}
+
+#[cfg(not(windows))]
+fn reload_chrome_html(chrome: &WebView) -> bool {
+    chrome.reload().is_ok()
+}
+
 fn attach_process_failed_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     tab_id: String,
+    incognito: bool,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{
             ICoreWebView2, ICoreWebView2ProcessFailedEventArgs2,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
@@ -962,7 +1020,12 @@ fn attach_process_failed_handler(
             process = %description,
             "WebView2 ProcessFailed"
         );
-        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+            let _ = proxy.send_event(AppEvent::BrowserProcessExited {
+                exit_code,
+                incognito,
+            });
+        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
             || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
         {
             let _ = proxy.send_event(AppEvent::ContentProcessFailed {
@@ -993,5 +1056,22 @@ fn attach_process_failed_handler(
     let mut token = Default::default();
     unsafe {
         let _ = webview.add_ProcessFailed(&handler, &mut token);
+    }
+}
+
+#[cfg(test)]
+mod browser_crash_recovery_tests {
+    use super::should_relaunch_after_browser_crash;
+
+    #[test]
+    fn browser_crash_relaunch_enforces_cooldown() {
+        let marker = std::env::temp_dir().join(format!(
+            "ventus-crash-cooldown-{}.txt",
+            uuid::Uuid::new_v4()
+        ));
+        assert!(should_relaunch_after_browser_crash(&marker, 100_000, 30_000));
+        assert!(!should_relaunch_after_browser_crash(&marker, 110_000, 30_000));
+        assert!(should_relaunch_after_browser_crash(&marker, 130_000, 30_000));
+        let _ = std::fs::remove_file(marker);
     }
 }

@@ -399,10 +399,17 @@ fn content_initialization_script(
       replace
     });
   };
+  let pendingMetaReplace = true;
   const queueMetadata = (replace = false, wait = 50) => {
+    if (!replace) pendingMetaReplace = false;
     clearTimeout(metaTimer);
-    metaTimer = setTimeout(() => sendMetadata(replace), wait);
+    metaTimer = setTimeout(() => {
+      const r = pendingMetaReplace;
+      pendingMetaReplace = true;
+      sendMetadata(r);
+    }, wait);
   };
+  let spaTimer = 0;
   const sendLocationChange = (replace = false) => {
     if (!isTop || isErrorDoc()) return;
     const href = location.href;
@@ -414,36 +421,13 @@ fn content_initialization_script(
       return;
     }
     lastHref = href;
-    post({cmd:'content_load_start', url: href});
-    sendProgress(0.22);
-    let done = false;
-    let obs = null;
-    let settleTimer = 0;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(settleTimer);
-      if (obs) obs.disconnect();
-      queueMetadata(replace);
+    clearTimeout(spaTimer);
+    queueMetadata(replace, 50);
+    sendNavState();
+    spaTimer = setTimeout(() => {
+      queueMetadata(true, 50);
       sendNavState();
-      sendProgress(0.96);
-    };
-    const settle = () => {
-      clearTimeout(settleTimer);
-      settleTimer = setTimeout(finish, 600);
-    };
-    try {
-      if (document.body) {
-        obs = new MutationObserver(settle);
-        obs.observe(document.body, {childList:true, subtree:true});
-      }
-    } catch (_) {}
-    setTimeout(() => {
-      queueMetadata(replace);
-      sendNavState();
-      sendProgress(0.72);
-    }, 350);
-    setTimeout(finish, 8000);
+    }, 450);
   };
   const sendNavState = () => {
     if (!isTop) return;
@@ -500,6 +484,7 @@ fn content_initialization_script(
     sendNavState();
   });
   window.addEventListener('load', () => {
+    lastMeta = '';
     queueMetadata();
     sendNavState();
     sendProgress(0.96);
@@ -543,6 +528,7 @@ fn content_initialization_script(
     return result;
   });
   window.addEventListener('popstate', () => { sendLocationChange(true); });
+  window.addEventListener('hashchange', () => { sendLocationChange(false); });
   setTimeout(sendMetadata, 1200);
 
 
@@ -1036,5 +1022,13 @@ mod content_menu_tests {
         assert!(!script.contains("document.documentElement.clientWidth"));
         assert!(script.contains("drag_edge_peek"));
         assert!(script.contains("sidebar_auto_close"));
+    }
+
+    #[test]
+    fn spa_location_change_updates_metadata_without_load_spinner() {
+        let script = script();
+        assert!(!script.contains("cmd:'content_load_start'"));
+        assert!(script.contains("let pendingMetaReplace = true;"));
+        assert!(script.contains("queueMetadata(replace, 50);"));
     }
 }

@@ -508,6 +508,7 @@ pub enum ChromeCommand {
     NewtabPainted {
         id: u64,
     },
+    ChromeReady,
 }
 
 impl ChromeCommand {
@@ -523,6 +524,7 @@ impl ChromeCommand {
             | ChromeCommand::SidebarAutoClose
             | ChromeCommand::SidebarClipWidth { .. }
             | ChromeCommand::SuggestionOverlay { .. }
+            | ChromeCommand::ChromeReady
             | ChromeCommand::ContentPointerDown
             | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
@@ -686,6 +688,7 @@ impl ChromeCommand {
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     Chrome(ChromeCommand),
+    ChromeLoadStarted,
     ChromeReady,
     DevtoolsCommand {
         tab_id: String,
@@ -755,11 +758,6 @@ pub enum AppEvent {
         progress: f64,
     },
     ContentLoadStalled {
-        tab_id: String,
-        url: String,
-        watch: u64,
-    },
-    ContentSpaStalled {
         tab_id: String,
         url: String,
         watch: u64,
@@ -1068,6 +1066,13 @@ pub enum AppEvent {
         tab_id: String,
         fatal: bool,
     },
+    /// Shared WebView2 browser process (`msedgewebview2.exe`) exited unexpectedly (`kind=0`).
+    /// For normal tabs, save session and relaunch cleanly with `--restore-session`; for
+    /// incognito tabs, reset only the isolated incognito context.
+    BrowserProcessExited {
+        exit_code: i32,
+        incognito: bool,
+    },
     /// A page lost files it was downloading when the network process crashed
     ContentLostFiles {
         tab_id: String,
@@ -1167,6 +1172,7 @@ impl AppEvent {
     pub fn label(&self) -> &'static str {
         match self {
             AppEvent::Chrome(_) => "chrome_cmd",
+            AppEvent::ChromeLoadStarted => "chrome_load_started",
             AppEvent::ChromeReady => "chrome_ready",
             AppEvent::DevtoolsCommand { .. } => "devtools_command",
             AppEvent::DevtoolsEvent { .. } => "devtools_event",
@@ -1183,7 +1189,6 @@ impl AppEvent {
             AppEvent::ContentLoadEnd { .. } => "content_load_end",
             AppEvent::ContentLoadProgress { .. } => "content_load_progress",
             AppEvent::ContentLoadStalled { .. } => "content_load_stalled",
-            AppEvent::ContentSpaStalled { .. } => "content_spa_stalled",
             AppEvent::ContentBlackProbe { .. } => "content_black_probe",
             AppEvent::ContentNavigationFailed { .. } => "content_navigation_failed",
             AppEvent::ContentStrictBlocked { .. } => "content_strict_blocked",
@@ -1244,6 +1249,7 @@ impl AppEvent {
             AppEvent::CurrencyRatesLoaded { .. } => "currency_rates_loaded",
             AppEvent::CurrencyRatesFailed => "currency_rates_failed",
             AppEvent::ContentProcessFailed { .. } => "content_process_failed",
+            AppEvent::BrowserProcessExited { .. } => "browser_process_exited",
             AppEvent::ContentLostFiles { .. } => "content_lost_files",
             AppEvent::ContentSubprocessCrashed { .. } => "content_subprocess_crashed",
             AppEvent::CreatePopupWindow => "create_popup_window",

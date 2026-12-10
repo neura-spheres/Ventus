@@ -221,25 +221,6 @@ fn build_content_webview_once(
                     });
                     return;
                 }
-                if value.get("cmd").and_then(|v| v.as_str()) == Some("content_load_start") {
-                    let url = value
-                        .get("url")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    if !url.trim().is_empty()
-                        && url != "about:blank"
-                        && !is_internal_error_url(&url)
-                    {
-                        let _ = proxy_ipc.send_event(AppEvent::ContentLoadStart {
-                            tab_id: tab_id_ipc.clone(),
-                            url,
-                            native: false,
-                            nav_id: 0,
-                        });
-                    }
-                    return;
-                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("content_lost_files") {
                     let _ = proxy_ipc.send_event(AppEvent::ContentLostFiles {
                         tab_id: tab_id_ipc.clone(),
@@ -628,7 +609,7 @@ fn build_content_webview_once(
     attach_fullscreen_handler(&wv, proxy.clone());
     #[cfg(windows)]
     {
-        attach_process_failed_handler(&wv, proxy.clone(), tab_id.to_string());
+        attach_process_failed_handler(&wv, proxy.clone(), tab_id.to_string(), incognito);
         attach_navigation_handler(&wv, proxy.clone(), tab_id.to_string());
         if !incognito {
             attach_csp_translate_check(&wv, proxy.clone());
@@ -803,6 +784,40 @@ fn trim_tab_memory(
     let mut changed = false;
 
     for tab in state.tab_manager.tabs.iter_mut() {
+        if !suspended_tabs.contains(&tab.id) {
+            if let Some(wv) = content_views.get(&tab.id) {
+                match webview_is_playing_audio(wv) {
+                    Some(true) => {
+                        if !tab.native_audio || !tab.is_audio_playing {
+                            tracing::info!(
+                                target: "ventus::media",
+                                tab = %tab.id,
+                                url = %crate::utils::url::log_url(&tab.url),
+                                "trim_tabs resynced native_audio=true from live WebView2 audio state"
+                            );
+                            tab.native_audio = true;
+                            tab.is_audio_playing = true;
+                            tab.played_media = true;
+                            changed = true;
+                        }
+                    }
+                    Some(false) => {
+                        if tab.native_audio {
+                            tracing::info!(
+                                target: "ventus::media",
+                                tab = %tab.id,
+                                url = %crate::utils::url::log_url(&tab.url),
+                                "trim_tabs resynced native_audio=false from live WebView2 audio state"
+                            );
+                            tab.native_audio = false;
+                            tab.is_audio_playing = false;
+                            changed = true;
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
         if tab.native_audio || tab.is_media_active {
             tab.last_media_active_at = now_ms;
         }
@@ -847,6 +862,15 @@ fn trim_tab_memory(
         for id in to_sleep {
             if let Some(wv) = content_views.get(&id) {
                 if sleep_content_webview(wv) {
+                    if let Some(tab) = state.tab_manager.get_tab(&id) {
+                        tracing::info!(
+                            target: "ventus::perf",
+                            tab = %id,
+                            url = %crate::utils::url::log_url(&tab.url),
+                            idle_ms = now_ms.saturating_sub(tab.last_active_at),
+                            "tab suspended by memory saver"
+                        );
+                    }
                     suspended_tabs.insert(id.clone());
                     state.tab_manager.sleep_tab(&id);
                     changed = true;
@@ -971,6 +995,18 @@ fn discard_content_view(
     load_watches: &mut HashMap<String, u64>,
     state: &mut AppState,
 ) {
+    if let Some(tab) = state.tab_manager.get_tab(id) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        tracing::info!(
+            target: "ventus::perf",
+            tab = %id,
+            url = %crate::utils::url::log_url(&tab.url),
+            native_audio = tab.native_audio,
+            is_media_active = tab.is_media_active,
+            idle_ms = now_ms.saturating_sub(tab.last_active_at),
+            "tab discarded by memory trim"
+        );
+    }
     content_views.remove(id);
     state.clear_held_content_if(id);
     content_hwnds.remove(id);

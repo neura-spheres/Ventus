@@ -65,7 +65,6 @@ const SC_INSPECT: usize = 34;
 const SC_HARD_RELOAD: usize = 35;
 const LOAD_STALL_AFTER: u64 = 6;
 const BLACK_PROBE_AFTER: u64 = 3;
-const SPA_STALL_AFTER: u64 = 10;
 const COVER_MAX_MS: u64 = 1000;
 const NEWTAB_HOLD_MAX_MS: u64 = 450;
 const APP_PANEL_SLEEP_AFTER: Duration = Duration::from_secs(30);
@@ -759,14 +758,20 @@ pub fn run() {
                 .with_ipc_handler(move |req: wry::http::Request<String>| {
                     let body = req.body();
                     match serde_json::from_str::<ChromeCommand>(body) {
+                        Ok(ChromeCommand::ChromeReady) => {
+                            let _ = proxy_chrome.send_event(AppEvent::ChromeReady);
+                        }
                         Ok(cmd) => {
                             let _ = proxy_chrome.send_event(AppEvent::Chrome(cmd));
                         }
                         Err(e) => tracing::warn!("IPC parse: {} | body: {}", e, body),
                     }
                 })
-                .with_on_page_load_handler(move |event, _url: String| {
-                    if let wry::PageLoadEvent::Finished = event {
+                .with_on_page_load_handler(move |event, _url: String| match event {
+                    wry::PageLoadEvent::Started => {
+                        let _ = proxy_chrome_load.send_event(AppEvent::ChromeLoadStarted);
+                    }
+                    wry::PageLoadEvent::Finished => {
                         let _ = proxy_chrome_load.send_event(AppEvent::ChromeReady);
                     }
                 })
@@ -836,6 +841,8 @@ pub fn run() {
     };
     #[cfg(windows)]
     let chrome_hwnd = webview_hwnd(&chrome);
+    #[cfg(windows)]
+    attach_process_failed_handler(&chrome, proxy.clone(), "__chrome__".to_string(), false);
     #[cfg(not(windows))]
     let chrome_hwnd = None;
 
@@ -1020,6 +1027,8 @@ pub fn run() {
     spawn_edge_watch(window.hwnd() as isize, edge_watch.clone(), proxy.clone());
     let ai_generation = Arc::new(AtomicUsize::new(0));
     let mut chrome_shown = true;
+    let mut chrome_ready_done = false;
+    let mut browser_relaunching = false;
     keep_frameless(&window);
     window.set_visible(true);
     let mut last_fullscreen_toggle: Option<Instant> = None;

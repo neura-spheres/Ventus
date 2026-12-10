@@ -9,13 +9,22 @@
         };
 
         match event {
+            Event::UserEvent(AppEvent::ChromeLoadStarted) => {
+                chrome_ready_done = false;
+            }
+
             Event::UserEvent(AppEvent::ChromeReady) => {
+                if chrome_ready_done {
+                    return;
+                }
+                chrome_ready_done = true;
                 let js = state.chrome_state_json();
                 let _ = chrome
                     .evaluate_script(&format!("window.__neura&&window.__neura.setState({})", js));
                 sync_window_maximized(&chrome, custom_maximized || window.is_maximized());
                 apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
                 state.push_newtab_wallpaper_to_chrome(&chrome);
+                state.push_quick_link_favicons_to_chrome(&chrome);
                 if state.content_cover_open {
                     let _ = chrome.evaluate_script(
                         "window.__neura&&window.__neura.showContentLoading&&window.__neura.showContentLoading()",
@@ -835,7 +844,196 @@
                 }
             }
 
+            Event::UserEvent(AppEvent::BrowserProcessExited {
+                exit_code,
+                incognito,
+            }) => {
+                if incognito {
+                    tracing::warn!(
+                        target: "ventus::content",
+                        exit_code,
+                        "incognito WebView2 browser process exited unexpectedly — resetting incognito context only"
+                    );
+                    let incog_ids: Vec<String> = state
+                        .tab_manager
+                        .tabs
+                        .iter()
+                        .filter(|t| state.tab_manager.tab_is_incognito(&t.id))
+                        .map(|t| t.id.clone())
+                        .collect();
+                    for id in incog_ids {
+                        discard_content_view(
+                            &id,
+                            &mut content_views,
+                            &mut content_hwnds,
+                            &mut suspended_tabs,
+                            &mut load_watches,
+                            &mut state,
+                        );
+                    }
+                    incognito_ubol = UbolGate::default();
+                    drop(incognito_web_context.take());
+                    trash_incognito_dir(&incognito_data_dir);
+                    let _ = std::fs::create_dir_all(&incognito_data_dir);
+                    encrypt_app_storage(&incognito_data_dir);
+                    #[cfg(windows)]
+                    sync_webview_secure_dns_prefs(&incognito_data_dir, &state.settings);
+                    incognito_web_context =
+                        Some(wry::WebContext::new(Some(incognito_data_dir.clone())));
+                    if let Some(active_id) = state.tab_manager.active_tab_id.clone() {
+                        if state.tab_manager.tab_is_incognito(&active_id) {
+                            let active_url = state
+                                .tab_manager
+                                .get_tab(&active_id)
+                                .map(|t| t.url.clone())
+                                .unwrap_or_default();
+                            if !active_url.is_empty() && !active_url.starts_with("neura://") {
+                                let layout = AppLayout::calculate(
+                                    layout_size(&window, &state),
+                                    window.scale_factor(),
+                                    &state,
+                                    &layout_config,
+                                );
+                                if let Ok(wv) = build_content_webview(
+                                    &window,
+                                    &active_id,
+                                    &active_url,
+                                    layout.content,
+                                    proxy_main.clone(),
+                                    incognito_web_context.as_mut().unwrap(),
+                                    true,
+                                    std::sync::Arc::clone(&shared_dl_dir),
+                                    &state,
+                                    &browser_args,
+                                    false,
+                                ) {
+                                    #[cfg(windows)]
+                                    let hwnd = webview_hwnd(&wv);
+                                    content_views.insert(active_id.clone(), wv);
+                                    state.tab_manager.wake_tab(&active_id);
+                                    begin_native_load(&mut state, &chrome, &active_id);
+                                    #[cfg(windows)]
+                                    track_content_hwnd(hwnd, &active_id, &mut content_hwnds);
+                                    apply_layout(
+                                        &chrome,
+                                        chrome_hwnd,
+                                        &content_views,
+                                        &state,
+                                        &layout_config,
+                                        &window,
+                                    );
+                                    load_url_or_gate_ubol(
+                                        &content_views,
+                                        &active_id,
+                                        &active_url,
+                                        &state,
+                                        &mut normal_ubol,
+                                        &mut incognito_ubol,
+                                        ubol_dir.as_deref(),
+                                        &window,
+                                        &proxy_main,
+                                        &rt,
+                                        &mut incognito_web_context,
+                                        &shared_dl_dir,
+                                        &browser_args,
+                                        &mut load_watches,
+                                        &mut load_watch_next,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    apply_layout(
+                        &chrome,
+                        chrome_hwnd,
+                        &content_views,
+                        &state,
+                        &layout_config,
+                        &window,
+                    );
+                    state.push_state_to_chrome(&chrome);
+                    return;
+                }
+                if browser_relaunching {
+                    return;
+                }
+                browser_relaunching = true;
+                tracing::error!(
+                    target: "ventus::content",
+                    exit_code,
+                    new_window,
+                    "WebView2 browser process exited unexpectedly — recovering"
+                );
+                let _ = window.set_visible(false);
+                #[cfg(windows)]
+                destroy_popup_shadow();
+                #[cfg(windows)]
+                native_inspector::close_all();
+                let mut should_relaunch = false;
+                if !new_window {
+                    save_window_size(&window, &mut state, custom_maximized);
+                    save_session(&state);
+                    close_secondary_windows(&data_dir);
+                    let marker = data_dir.join("browser_crash_relaunch.txt");
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    should_relaunch = should_relaunch_after_browser_crash(&marker, now_ms, 30_000);
+                }
+                #[cfg(windows)]
+                {
+                    let _ = auth_window.take();
+                }
+                popups.clear();
+                close_chrome_controller(&chrome);
+                drop(normal_ubol.probe.take());
+                drop(incognito_ubol.probe.take());
+                shutdown_webview2(
+                    crash_sentinel.as_deref(),
+                    &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
+                    &mut content_views,
+                    &mut content_hwnds,
+                    &mut app_panel_views,
+                    &mut content_web_context,
+                    &mut incognito_web_context,
+                );
+                trash_incognito_dir(&incognito_data_dir);
+                if !new_window {
+                    if should_relaunch {
+                        relaunch_self(true);
+                    } else {
+                        tracing::error!(
+                            target: "ventus::content",
+                            "skipping auto-relaunch after repeated WebView2 browser crashes within 30s"
+                        );
+                        show_startup_error(
+                            "Ventus's browser engine crashed repeatedly and could not recover automatically.\n\nYour tabs were saved — please reopen Ventus to restore your session.",
+                        );
+                    }
+                }
+                exit_now();
+            }
+
             Event::UserEvent(AppEvent::ContentProcessFailed { tab_id, fatal }) => {
+                if tab_id == "__chrome__" {
+                    tracing::error!(
+                        target: "ventus::content",
+                        fatal,
+                        "chrome UI renderer process failed"
+                    );
+                    if fatal {
+                        chrome_ready_done = false;
+                        if !reload_chrome_html(&chrome) {
+                            tracing::error!(
+                                target: "ventus::content",
+                                "failed to reload chrome UI after renderer crash — escalating to browser relaunch"
+                            );
+                            let _ = proxy_main.send_event(AppEvent::BrowserProcessExited {
+                                exit_code: -1,
+                                incognito: false,
+                            });
+                        }
+                    }
+                    return;
+                }
                 tracing::warn!(
                     target: "ventus::content",
                     tab = %tab_id,
@@ -1359,13 +1557,6 @@
                     }
                     load_watches.remove(&key);
                 }
-                if let AppEvent::ContentSpaStalled { tab_id, url, watch } = &app_event {
-                    let key = app::load_key(tab_id, url);
-                    if load_watches.get(&key).copied() != Some(*watch) {
-                        return;
-                    }
-                    load_watches.remove(&key);
-                }
                 if let AppEvent::ContentBlackProbe { tab_id, url, watch } = &app_event {
                     // Validate the watch is still current, but DO NOT consume it: if the probe
                     // decides not to act (page committed, or not yet black), the full 6s stall
@@ -1409,15 +1600,6 @@
                 {
                     if *native && !quiet_nav_event {
                         watch_load(
-                            &rt,
-                            &proxy_main,
-                            &mut load_watches,
-                            &mut load_watch_next,
-                            tab_id.clone(),
-                            crate::utils::url::clean_tracking_url(url),
-                        );
-                    } else if !*native && !state.native_nav_ids.contains_key(tab_id) {
-                        watch_spa_load(
                             &rt,
                             &proxy_main,
                             &mut load_watches,

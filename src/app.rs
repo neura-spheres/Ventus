@@ -663,14 +663,40 @@ impl AppState {
 
     pub fn push_newtab_wallpaper_to_chrome(&self, chrome: &WebView) {
         let data = self.settings.new_tab.wallpaper_data.as_str();
-        if data.is_empty() {
-            return;
-        }
-        let json = serde_json::to_string(data).unwrap_or_default();
+        let json = serde_json::to_string(data).unwrap_or_else(|_| "\"\"".to_string());
         let _ = chrome.evaluate_script(&format!(
             "window.__neura && window.__neura.setNewtabWallpaperData({})",
             json
         ));
+    }
+
+    pub fn push_quick_link_favicons_to_chrome(&self, chrome: &WebView) {
+        let domains: Vec<String> = self
+            .settings
+            .new_tab
+            .quick_links
+            .iter()
+            .map(|l| crate::utils::url::extract_domain(&l.url))
+            .filter(|d| !d.is_empty())
+            .collect();
+        let favicons = repositories::cached_favicon_data_for_domains(&self.conn, &domains);
+        let json = serde_json::to_string(&favicons).unwrap_or_else(|_| "{}".to_string());
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura && window.__neura.setQuickLinkFavicons({})",
+            json
+        ));
+    }
+
+    fn quick_links_match_domain(&self, domain: &str) -> bool {
+        let needle = domain.trim().to_ascii_lowercase();
+        let bare = needle.strip_prefix("www.").unwrap_or(&needle);
+        if bare.is_empty() {
+            return false;
+        }
+        self.settings.new_tab.quick_links.iter().any(|l| {
+            let host = crate::utils::url::extract_domain(&l.url).to_ascii_lowercase();
+            host.strip_prefix("www.").unwrap_or(&host) == bare
+        })
     }
 
     pub fn ad_blocker_site_excepted(&self, url: &str) -> bool {
@@ -1660,10 +1686,14 @@ pub fn handle_chrome_command(
         } => {
             let mut changed = false;
             if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
-                changed = tab.is_audio_playing != playing || tab.is_media_active != active;
-                tab.is_audio_playing = playing;
+                // Native WebView2 audio covers Web Audio API (AudioContext) which has no
+                // <audio>/<video> element; JS polling must not clear it.
+                let effective_playing = playing || tab.native_audio;
+                changed =
+                    tab.is_audio_playing != effective_playing || tab.is_media_active != active;
+                tab.is_audio_playing = effective_playing;
                 tab.is_media_active = active;
-                if active || playing {
+                if active || effective_playing {
                     tab.last_media_active_at = chrono::Utc::now().timestamp_millis();
                     tab.played_media = true;
                 }
@@ -2469,6 +2499,36 @@ fn finish_internal_nav(tab_id: &str, url: &str, state: &mut AppState, chrome: &W
     let _ = chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
     state.push_state_to_chrome(chrome);
     true
+}
+
+fn update_last_history_title(state: &mut AppState, tab_id: &str, clean_url: &str, title: &str) {
+    let title = title.trim();
+    if title.is_empty()
+        || title == clean_url
+        || title.starts_with("http://")
+        || title.starts_with("https://")
+    {
+        return;
+    }
+    let Some((saved_url, saved_id)) = state.history_last_saved.get(tab_id).cloned() else {
+        return;
+    };
+    if saved_url != clean_url {
+        return;
+    }
+    let unchanged = state
+        .cached_history
+        .iter()
+        .find(|e| e.id == saved_id)
+        .map(|e| e.title == title)
+        .unwrap_or(false);
+    if unchanged {
+        return;
+    }
+    let _ = repositories::update_history_title(&state.conn, saved_id, title);
+    if let Some(e) = state.cached_history.iter_mut().find(|e| e.id == saved_id) {
+        e.title = title.to_string();
+    }
 }
 
 fn clear_native_nav(state: &mut AppState, tab_id: &str) {
@@ -4278,15 +4338,14 @@ pub fn handle_app_event_inner(
                     .insert(tab_id.clone(), clean_url.clone());
                 state.tab_manager.visit_tab(&tab_id, &clean_url, "");
             }
-            if native && track_url {
+            if track_url {
                 state.native_loads.insert(tab_id.clone(), clean_url.clone());
                 if nav_id != 0 {
                     state.native_nav_ids.insert(tab_id.clone(), nav_id);
                 }
             }
             // Clear per-tab history tracker so a reload / re-navigate to the same URL
-            // produces a new entry. Non-native (SPA) load-starts also clear it so that
-            // a pushState to a new URL is treated as a fresh navigation.
+            // produces a new entry.
             if track_url {
                 state.history_last_saved.remove(&tab_id);
             }
@@ -4313,10 +4372,10 @@ pub fn handle_app_event_inner(
                     "window.__neura && window.__neura.updateNavState({},{},true)",
                     back, fwd
                 ));
-            }
-            if !was_loading {
-                let _ =
-                    chrome.evaluate_script("window.__neura && window.__neura.startLoadProgress()");
+                if !was_loading {
+                    let _ = chrome
+                        .evaluate_script("window.__neura && window.__neura.startLoadProgress()");
+                }
             }
             state.push_state_to_chrome(chrome);
             None
@@ -4515,18 +4574,6 @@ pub fn handle_app_event_inner(
         }
         AppEvent::ContentLoadStalled { tab_id, url, .. } => {
             recover_loading_tab(tab_id, url, false, 0, state, chrome)
-        }
-        AppEvent::ContentSpaStalled { tab_id, url, .. } => {
-            let still_loading = state
-                .tab_manager
-                .get_tab(&tab_id)
-                .map(|tab| tab.status == crate::browser::tab::TabStatus::Loading)
-                .unwrap_or(false);
-            if !still_loading || state.native_nav_ids.contains_key(&tab_id) {
-                return None;
-            }
-            let key = load_key(&tab_id, &url);
-            stop_failed_load(state, chrome, &tab_id, &key)
         }
         AppEvent::ContentBlackProbe { tab_id, url, .. } => {
             rebuild_black_tab(tab_id, url, state, chrome)
@@ -4754,33 +4801,11 @@ pub fn handle_app_event_inner(
                     }
                 }
                 let last = state.history_last_saved.get(&tab_id).cloned();
-                let is_url_fallback = |t: &str, u: &str| {
-                    t == u || t.starts_with("http://") || t.starts_with("https://")
-                };
                 if !replace {
                     match last {
-                        Some((ref saved_url, saved_id)) if saved_url == &clean_url => {
-                            // Same page, second metadata fire — upgrade URL-fallback title
-                            if !is_url_fallback(&safe_title, &clean_url) {
-                                let old_is_fallback = state
-                                    .cached_history
-                                    .iter()
-                                    .find(|e| e.id == saved_id)
-                                    .map(|e| is_url_fallback(&e.title, &e.url))
-                                    .unwrap_or(false);
-                                if old_is_fallback {
-                                    let _ = repositories::update_history_title(
-                                        &state.conn,
-                                        saved_id,
-                                        &safe_title,
-                                    );
-                                    if let Some(e) =
-                                        state.cached_history.iter_mut().find(|e| e.id == saved_id)
-                                    {
-                                        e.title = safe_title.clone();
-                                    }
-                                }
-                            }
+                        Some((ref saved_url, _)) if saved_url == &clean_url => {
+                            // Same page, follow-up metadata fire — upgrade title if improved
+                            update_last_history_title(state, &tab_id, &clean_url, &safe_title);
                         }
                         _ => {
                             // First metadata for this navigation, or SPA pushState to new URL
@@ -4808,28 +4833,9 @@ pub fn handle_app_event_inner(
                             }
                         }
                     }
-                } else if let Some((ref saved_url, saved_id)) = last {
-                    // replace=true (SPA replaceState / popstate back-fwd): update title only
-                    if saved_url == &clean_url && !is_url_fallback(&safe_title, &clean_url) {
-                        let old_is_fallback = state
-                            .cached_history
-                            .iter()
-                            .find(|e| e.id == saved_id)
-                            .map(|e| is_url_fallback(&e.title, &e.url))
-                            .unwrap_or(false);
-                        if old_is_fallback {
-                            let _ = repositories::update_history_title(
-                                &state.conn,
-                                saved_id,
-                                &safe_title,
-                            );
-                            if let Some(e) =
-                                state.cached_history.iter_mut().find(|e| e.id == saved_id)
-                            {
-                                e.title = safe_title.clone();
-                            }
-                        }
-                    }
+                } else {
+                    // replace=true (SPA replaceState / popstate / delayed title): update title only
+                    update_last_history_title(state, &tab_id, &clean_url, &safe_title);
                 }
             }
             // ── End history recording ────────────────────────────────────────────
@@ -4846,6 +4852,9 @@ pub fn handle_app_event_inner(
             data_uri,
         } => {
             let _ = repositories::set_favicon_data(&state.conn, &domain, &favicon_url, &data_uri);
+            if state.quick_links_match_domain(&domain) {
+                state.push_quick_link_favicons_to_chrome(chrome);
+            }
             let _ = chrome.evaluate_script(
                 "window.__neura && window.__neura.refreshOmnibox && window.__neura.refreshOmnibox()",
             );
@@ -4856,17 +4865,17 @@ pub fn handle_app_event_inner(
             if title.is_empty() {
                 return None;
             }
-            let changed = match state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
-                Some(tab) if tab.url.starts_with("neura://") || tab.title == title => false,
+            let tab_url = match state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
+                Some(tab) if tab.url.starts_with("neura://") || tab.title == title => {
+                    return None;
+                }
                 Some(tab) => {
                     tab.title = title.clone();
-                    true
+                    tab.url.clone()
                 }
                 None => return None,
             };
-            if !changed {
-                return None;
-            }
+            update_last_history_title(state, &tab_id, &tab_url, &title);
             state.push_state_to_chrome(chrome);
             None
         }
@@ -5459,14 +5468,18 @@ pub fn handle_app_event_inner(
             if let Some(h) = history {
                 merge_cloud_history(state, &h);
             }
-            if let Some(s) = settings {
-                apply_cloud_settings(state, &s);
-            }
+            let settings_applied = settings
+                .as_deref()
+                .is_some_and(|s| apply_cloud_settings(state, s));
             state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
             state.cached_bookmark_folders =
                 repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
             state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
             state.push_state_to_chrome(chrome);
+            if settings_applied {
+                state.push_newtab_wallpaper_to_chrome(chrome);
+                state.push_quick_link_favicons_to_chrome(chrome);
+            }
             Some(TabAction::SyncViews)
         }
         _ => None,
@@ -5589,12 +5602,12 @@ fn merge_cloud_history(state: &AppState, blob: &str) {
     tracing::info!(target: "ventus::sync", inserted, "merge_cloud_history applied");
 }
 
-fn apply_cloud_settings(state: &mut AppState, blob: &str) {
+fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
     let Ok(settings) = serde_json::from_str::<AppSettings>(blob) else {
-        return;
+        return false;
     };
     if state.settings.settings_rev > 0 && settings.settings_rev <= state.settings.settings_rev {
-        return;
+        return false;
     }
     state.settings = settings;
     state.sidebar_collapsed = matches!(
@@ -5605,6 +5618,7 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) {
     state.sidebar_pinned = false;
     state.sidebar_clip_w_override = None;
     state.save_settings();
+    true
 }
 
 fn should_record_replace_as_visit(old_url: &str, new_url: &str) -> bool {
@@ -5853,6 +5867,7 @@ fn handle_save_settings(
         key.as_str(),
         "new_tab_wallpaper_source" | "new_tab_wallpaper_data"
     );
+    let sync_quick_link_favicons = key == "new_tab_quick_links";
     match key.as_str() {
         "theme" => {
             if let Some(t) = value.as_str() {
@@ -6300,6 +6315,9 @@ fn handle_save_settings(
     state.push_state_to_chrome(chrome);
     if sync_wallpaper_data {
         state.push_newtab_wallpaper_to_chrome(chrome);
+    }
+    if sync_quick_link_favicons {
+        state.push_quick_link_favicons_to_chrome(chrome);
     }
 }
 
@@ -6927,5 +6945,48 @@ mod held_content_tests {
         assert!(state.is_stale_nav_id(&tab_id, 17));
         assert!(state.is_stale_nav_id(&tab_id, 0));
         assert!(!state.is_stale_nav_id(&tab_id, 18));
+    }
+
+    #[test]
+    fn spa_history_title_updates_when_document_title_arrives_later() {
+        use super::update_last_history_title;
+        let mut state = test_state();
+        let tab_id = state
+            .tab_manager
+            .new_tab(Some("https://music.youtube.com/watch?v=track2"))
+            .id
+            .clone();
+        let url = "https://music.youtube.com/watch?v=track2";
+        let row_id = crate::storage::repositories::add_history(
+            &state.conn,
+            url,
+            "Old Song - YT Music",
+            None,
+        )
+        .unwrap();
+        state
+            .history_last_saved
+            .insert(tab_id.clone(), (url.to_string(), row_id));
+        state.cached_history.insert(
+            0,
+            crate::storage::repositories::HistoryEntry {
+                id: row_id,
+                url: url.to_string(),
+                title: "Old Song - YT Music".to_string(),
+                workspace_id: None,
+                visited_at: 1,
+                favicon: None,
+            },
+        );
+
+        // Delayed DocumentTitleChanged updates both cached_history and SQLite row.
+        update_last_history_title(&mut state, &tab_id, url, "New Song - YT Music");
+        assert_eq!(state.cached_history[0].title, "New Song - YT Music");
+        let persisted = crate::storage::repositories::list_history(&state.conn, 10).unwrap();
+        assert_eq!(persisted[0].title, "New Song - YT Music");
+
+        // URL-fallback title must not overwrite a real title.
+        update_last_history_title(&mut state, &tab_id, url, url);
+        assert_eq!(state.cached_history[0].title, "New Song - YT Music");
     }
 }

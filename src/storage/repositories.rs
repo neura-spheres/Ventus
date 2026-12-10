@@ -695,6 +695,38 @@ pub fn favicon_cached(conn: &Connection, domain: &str, favicon_url: &str) -> Res
         .unwrap_or(false))
 }
 
+pub fn cached_favicon_data_for_domains(
+    conn: &Connection,
+    domains: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT data_uri FROM favicons \
+         WHERE domain IN (?1, ?2) AND data_uri LIKE 'data:image/%' \
+         ORDER BY domain = ?1 DESC LIMIT 1",
+    ) else {
+        return out;
+    };
+    for domain in domains {
+        let key = domain.trim().to_ascii_lowercase();
+        if key.is_empty() || out.contains_key(&key) {
+            continue;
+        }
+        let alt = if let Some(bare) = key.strip_prefix("www.") {
+            bare.to_string()
+        } else {
+            format!("www.{key}")
+        };
+        if let Ok(Some(data)) = stmt
+            .query_row(params![&key, &alt], |row| row.get::<_, String>(0))
+            .optional()
+        {
+            out.insert(key, data);
+        }
+    }
+    out
+}
+
 pub fn all_favicons(conn: &Connection) -> Result<std::collections::HashMap<String, String>> {
     let mut stmt = conn.prepare("SELECT domain, favicon_url, data_uri FROM favicons")?;
     let rows = stmt.query_map([], |row| {
@@ -1232,5 +1264,36 @@ mod tests {
                 .map(String::as_str),
             Some("https://youtube.com/new.ico")
         );
+    }
+
+    #[test]
+    fn cached_favicon_data_for_domains_matches_www_and_skips_uncached() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+
+        set_favicon(
+            &conn,
+            "www.youtube.com",
+            "https://www.youtube.com/favicon.ico",
+        )
+        .unwrap();
+        set_favicon_data(
+            &conn,
+            "www.youtube.com",
+            "https://www.youtube.com/favicon.ico",
+            "data:image/png;base64,yt",
+        )
+        .unwrap();
+        set_favicon(&conn, "github.com", "https://github.com/favicon.ico").unwrap();
+
+        let map = cached_favicon_data_for_domains(
+            &conn,
+            &["youtube.com".to_string(), "github.com".to_string()],
+        );
+        assert_eq!(
+            map.get("youtube.com").map(String::as_str),
+            Some("data:image/png;base64,yt")
+        );
+        assert!(!map.contains_key("github.com"));
     }
 }

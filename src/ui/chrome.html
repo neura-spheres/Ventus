@@ -3031,6 +3031,7 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
   color:var(--nt-white);overflow:hidden;
 }
 .newtab-shortcut-icon img{width:21px;height:21px;object-fit:contain;display:block}
+.newtab-shortcut-letter{width:100%;height:100%;align-items:center;justify-content:center;font-size:15px;font-weight:700;color:var(--nt-hero-text)}
 .newtab-shortcut-label{font-size:12px;font-weight:500;color:var(--nt-hero-text);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;width:100%;text-shadow:0 1px 2px rgba(0,0,0,0.18)}
 .newtab-feed{display:flex;flex-direction:column;gap:14px;margin-top:auto;padding-top:clamp(12px,4vh,42px);min-width:0}
 .newtab-feed-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -6679,6 +6680,7 @@ let newtabBgCss = '';
 let newtabBgLoadingUrl = '';
 let newtabBgLoader = null;
 let newtabWallpaperData = '';
+let quickLinkFavicons = {};
 let settingDrafts = {};
 let siteInfoOpen = false;
 let lastTypedOmnibox = '';
@@ -7168,6 +7170,11 @@ window.__neura = {
     if (newtabSettings().wallpaper_source === 'upload') applyNewtabSettings();
     applyAppsWallpaper();
     syncNewtabSettingsUI();
+  },
+  setQuickLinkFavicons(map) {
+    quickLinkFavicons = (map && typeof map === 'object') ? map : {};
+    renderNewtabShortcuts();
+    renderNewtabLinksEditor();
   },
   setLayout(sidebarW, topH, aiW, appW, tabH, toolbarH, sidebarTargetW, animateWidth) {
     const root = document.documentElement;
@@ -8961,7 +8968,7 @@ function renderNewtabShortcuts() {
   const links = newtabQuickLinks().filter(item => item && item.url);
   let html = links.map(item => `
     <button class="newtab-shortcut" draggable="true" data-nav-url="${escAttr(item.url)}">
-      <div class="newtab-shortcut-icon"><img src="${escAttr(shortcutIconUrl(item.url))}" alt=""></div>
+      <div class="newtab-shortcut-icon"><img src="${escAttr(shortcutIconUrl(item.url))}" loading="lazy" alt="" onerror="appIconError(this)"><span class="newtab-shortcut-letter" style="display:none">${escHtml(siteInitial(item.name || shortcutDomain(item.url)))}</span></div>
       <span class="newtab-shortcut-label">${escHtml(item.name || item.url)}</span>
     </button>
   `).join('');
@@ -9014,6 +9021,11 @@ function applyNewtabSettings() {
 function shortcutIconUrl(target) {
   const value = String(target || '').trim();
   if (!value) return '';
+  const host = shortcutDomain(value).toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(quickLinkFavicons, host)) {
+    const local = quickLinkFavicons[host];
+    if (typeof local === 'string' && local.startsWith('data:image/')) return local;
+  }
   const isUrl = /^https?:\/\//i.test(value);
   const param = isUrl ? 'domain_url' : 'domain';
   return `https://www.google.com/s2/favicons?${param}=${encodeURIComponent(value)}&sz=64`;
@@ -19315,6 +19327,9 @@ if (window.__neura_pending_state) {
 if (window.__neura_show_onboarding) {
   setTimeout(() => window.__neura.showOnboarding(), 100);
 }
+// Notify Rust as soon as the chrome DOM and window.__neura are ready instead of waiting
+// for window.onload (which can stall on external favicon/wallpaper fetches).
+send('ChromeReady');
 </script>
 </body>
 </html>
