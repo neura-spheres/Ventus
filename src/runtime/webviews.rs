@@ -822,6 +822,8 @@ fn trim_tab_memory(
             )
             || tab_notifications_allowed(&tab.url, &state.settings)
             || view_has_download(&tab.id)
+            // A blob: address dies with the page that made it, so it may not load again.
+            || tab.url.starts_with("blob:")
     };
 
     if enabled && allow_idle {

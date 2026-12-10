@@ -3224,7 +3224,7 @@ fn retry_fresh_aborted_nav(
     if state.tab_manager.active_tab_id.as_deref() != Some(tab_id) {
         return None;
     }
-    if clean_url.trim().is_empty() || !clean_url.starts_with("http") {
+    if !clean_url.starts_with("http") && !clean_url.starts_with("blob:") {
         return None;
     }
     let committed = state.load_progress.get(tab_id).copied().unwrap_or(0.0) > 0.0;
@@ -3360,8 +3360,10 @@ fn finish_download_nav(
     let has_page = clean_source.starts_with("http") || clean_source.starts_with("file:");
     let loading = tab.status == crate::browser::tab::TabStatus::Loading;
     // A page can also start a download while it keeps showing or loading its own document.
-    let navigated =
-        loading && (!has_page || !same_nav(&tab.url, &clean_source) || same_nav(&tab.url, &url));
+    // The aborted load may already have stopped the spinner with the tab still on the file's address.
+    let left_on_file = has_page && same_nav(&tab.url, &url) && !same_nav(&url, &clean_source);
+    let navigated = left_on_file
+        || loading && (!has_page || !same_nav(&tab.url, &clean_source) || same_nav(&tab.url, &url));
     if !navigated {
         return None;
     }
@@ -4742,6 +4744,9 @@ pub fn handle_app_event_inner(
             if !state.settings.privacy.disable_history
                 && !clean_url.starts_with("neura://")
                 && !clean_url.starts_with("about:")
+                // Page-made content: the address is dead once its page closes.
+                && !clean_url.starts_with("blob:")
+                && !clean_url.starts_with("data:")
                 && !in_incognito
             {
                 if let Some(ic) = icon_for_store.as_deref() {

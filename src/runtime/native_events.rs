@@ -925,7 +925,9 @@ unsafe fn webview_title(
 }
 
 fn is_recoverable_nav_url(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")
+    ["http://", "https://", "file://", "blob:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
 }
 
 fn is_ubol_strictblock(url: &str) -> bool {

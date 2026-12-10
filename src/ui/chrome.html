@@ -8115,8 +8115,8 @@ function showWsPopDelete() {
 }
 
 function formatTabTitle(tab) {
-  const url = (tab && tab.url) || '';
-  const raw = (tab && tab.title ? String(tab.title).trim() : '');
+  const url = withoutBlob((tab && tab.url) || '');
+  const raw = withoutBlob(tab && tab.title ? String(tab.title).trim() : '');
   if (url === 'neura://newtab') return 'New Tab';
   if (url.startsWith('neura://')) return raw || 'Ventus';
   if (raw && raw !== 'New Tab' && !/^https?:\/\//i.test(raw)) return raw;
@@ -10955,7 +10955,9 @@ function handleUrlKey(e) {
   if (handleSuggestionKey(e, 'url')) return;
   if (acceptInline(e, input)) return;
   if (e.key === 'Enter') {
-    const val = inlineTargetValue(input);
+    const current = currentTabUrl();
+    // The bar hides "blob:", so an unedited address must go back to the real one.
+    const val = current.startsWith('blob:') && input.value === formatDisplayUrl(current) ? current : inlineTargetValue(input);
     if (val) { recordOmniboxPick(val); hideSuggestions(); send('Navigate', {url: val}); input.blur(); }
   } else if (e.key === 'Escape') {
     hideSuggestions();
@@ -11089,13 +11091,16 @@ function urlEditReplace(sel, insert) {
     hideSuggestions();
   }
 }
+function withoutBlob(url) {
+  return url.replace(/^blob:/, '');
+}
 function formatDisplayUrl(url) {
   if (!url || url === 'about:blank') return '';
   const issue = errorPageData(url) || blockedPageData(url);
   if (issue) return issue.url && !issue.url.startsWith('neura://') ? formatDisplayUrl(issue.url) : issue.url;
-  if (url.startsWith('neura://')) return url;
+  if (url.startsWith('neura://') || url.startsWith('data:')) return url;
   try {
-    const u = new URL(url);
+    const u = new URL(withoutBlob(url));
     return u.protocol + '//' + u.host + (u.pathname !== '/' ? u.pathname : '') + u.search;
   } catch { return url; }
 }
@@ -11110,7 +11115,7 @@ function formatDisplayUrlHtml(url) {
   const realUrl = issue ? issue.url : url;
   if (!text || !realUrl || realUrl.startsWith('neura://')) return escHtml(text);
   try {
-    const u = new URL(realUrl);
+    const u = new URL(withoutBlob(realUrl));
     const host = u.hostname;
     if (!host || !host.includes('.') || /^[\d.]+$/.test(host)) return escHtml(text);
     const scheme = u.protocol + '//';
