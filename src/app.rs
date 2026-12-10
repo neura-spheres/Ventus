@@ -41,11 +41,13 @@ const IN_FLIGHT_PATIENT_TRIES: u8 = 12;
 
 const CRASH_RELOAD_WINDOW_MS: u128 = 2500;
 const CRASH_RELOAD_MAX: u8 = 2;
+const CRASH_RELOAD_DELAY_MS: u64 = 450;
 const CRASH_RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 // Hidden pages run their timers late.
 const LOST_FILES_REPORT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
 const FRESH_ABORT_RETRY_MAX: u8 = 3;
+pub const ABORT_RETRY_DELAY_MS: u64 = 1500;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ChromeClipRect {
@@ -117,6 +119,7 @@ pub struct AppState {
     pub nav_started_at: HashMap<String, std::time::Instant>,
     pub last_subprocess_crash: Option<std::time::Instant>,
     pub crash_reloads: HashMap<String, u8>,
+    pub crash_rebuilt_tabs: HashSet<String>,
     pub fresh_abort_retries: HashMap<String, u8>,
     pub spotlight_open: bool,
     pub zoom_levels: HashMap<String, f64>,
@@ -359,6 +362,7 @@ impl AppState {
             nav_started_at: HashMap::new(),
             last_subprocess_crash: None,
             crash_reloads: HashMap::new(),
+            crash_rebuilt_tabs: HashSet::new(),
             fresh_abort_retries: HashMap::new(),
             spotlight_open: false,
             zoom_levels: HashMap::new(),
@@ -651,6 +655,12 @@ impl AppState {
         }
     }
 
+    pub fn is_stale_nav_id(&self, tab_id: &str, nav_id: u64) -> bool {
+        self.native_nav_ids
+            .get(tab_id)
+            .is_some_and(|id| nav_id == 0 || *id != nav_id)
+    }
+
     pub fn push_newtab_wallpaper_to_chrome(&self, chrome: &WebView) {
         let data = self.settings.new_tab.wallpaper_data.as_str();
         if data.is_empty() {
@@ -840,6 +850,7 @@ pub enum TabAction {
     RetryAbortedNav {
         tab_id: String,
         url: String,
+        delay_ms: u64,
     },
     NudgeContent {
         tab_id: String,
@@ -2940,10 +2951,11 @@ fn recover_loading_tab(
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
-    // Background tab still spinning: don't throw the in-flight load away. Dropping it
-    // forces a full reload from scratch when the user returns (under even more pressure).
-    // Stop tracking it but keep the WebView — it finishes loading on its own.
-    if !active {
+    // Background tab still spinning: if it already committed (>0%) line above stopped the
+    // spinner; if it is uncommitted with an in-flight native navigation, let it fall through
+    // to the patient background in-flight recovery below instead of abandoning it on a brief
+    // tab switch. Otherwise stop tracking without disturbing the active tab.
+    if !active && (failed || !state.native_nav_ids.contains_key(&tab_id)) {
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
@@ -2972,75 +2984,16 @@ fn recover_loading_tab(
         let in_flight = state.native_nav_ids.contains_key(&tab_id);
 
         if in_flight {
-            if active {
-                state.load_recoveries.insert(key.clone(), tries + 1);
-                if tries == 0 {
-                    return Some(TabAction::NudgeContent {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                if tries == 1 {
-                    state.load_progress.insert(tab_id.clone(), 0.0);
-                    return Some(TabAction::ReloadContent {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                // Still no commit, but WebView2 reports the navigation is in flight — the
-                // connection is alive, just slow (heavy site, cold network, many tabs competing
-                // for CPU/RAM). Rebuilding here would abort that live load and is exactly what
-                // makes pages "stick" under many open tabs. Stay patient like the background
-                // path; WebView2 fires Completed/Failed on its own. Give up only after the
-                // patience ceiling, and even then keep the live connection (no rebuild).
-                if tries < IN_FLIGHT_PATIENT_TRIES {
-                    tracing::info!(
-                        target: "ventus::nav",
-                        tab = %tab_id,
-                        url = %recover_url,
-                        tries,
-                        "recover: active uncommitted but still in-flight — staying patient (NOT rebuilding a live connection)"
-                    );
-                    return Some(TabAction::ExtendLoadWatch {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                return stop_failed_load(state, chrome, &tab_id, &key);
-            }
-            if tries < IN_FLIGHT_PATIENT_TRIES {
-                state.load_recoveries.insert(key, tries + 1);
-                if tries == 1 {
-                    tracing::info!(
-                        target: "ventus::nav",
-                        tab = %tab_id,
-                        url = %recover_url,
-                        "recover: in-flight 12 s with 0 bytes — soft reload to clear stuck WebView2 state"
-                    );
-                    return Some(TabAction::ReloadContent {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                tracing::info!(
-                    target: "ventus::nav",
-                    tab = %tab_id,
-                    url = %recover_url,
-                    tries,
-                    "recover: uncommitted but navigation still in-flight — staying patient (NOT rebuilding, which would abort the live connection)"
-                );
-                return Some(TabAction::ExtendLoadWatch {
-                    tab_id,
-                    url: recover_url,
-                });
-            }
-            tracing::info!(
-                target: "ventus::nav",
-                tab = %tab_id,
-                url = %recover_url,
+            if let Some(action) = recover_uncommitted_in_flight(
+                state,
+                tab_id.clone(),
+                recover_url.clone(),
+                &key,
+                active,
                 tries,
-                "recover: uncommitted but still in-flight past patience ceiling — stopping spinner, keeping the live connection (no rebuild)"
-            );
+            ) {
+                return Some(action);
+            }
             return stop_failed_load(state, chrome, &tab_id, &key);
         }
 
@@ -3185,6 +3138,13 @@ fn crash_reload_aborted_nav(
     if !recent {
         return None;
     }
+    let loading = state
+        .tab_manager
+        .get_tab(tab_id)
+        .is_some_and(|tab| tab.status == crate::browser::tab::TabStatus::Loading);
+    if !loading {
+        return None;
+    }
     if clean_url.trim().is_empty() || !clean_url.starts_with("http") {
         return None;
     }
@@ -3194,16 +3154,22 @@ fn crash_reload_aborted_nav(
     }
     state.crash_reloads.insert(tab_id.to_string(), count + 1);
     state.load_progress.insert(tab_id.to_string(), 0.0);
+    state
+        .native_loads
+        .insert(tab_id.to_string(), clean_url.to_string());
+    state.native_nav_ids.remove(tab_id);
     tracing::info!(
         target: "ventus::nav",
         tab = %tab_id,
         url = %crate::utils::url::log_url(clean_url),
         attempt = count + 1,
-        "crash-abort recovery: reloading navigation aborted by a subprocess crash"
+        delay_ms = CRASH_RELOAD_DELAY_MS,
+        "crash-abort recovery: scheduling delayed reload after subprocess crash"
     );
-    Some(TabAction::ReloadContent {
+    Some(TabAction::RetryAbortedNav {
         tab_id: tab_id.to_string(),
         url: clean_url.to_string(),
+        delay_ms: CRASH_RELOAD_DELAY_MS,
     })
 }
 
@@ -3240,6 +3206,7 @@ fn clear_crash_reloads(state: &mut AppState, tab_id: &str) {
         .is_some_and(|at| at.elapsed() < CRASH_RELOAD_COOLDOWN);
     if !recent {
         state.crash_reloads.remove(tab_id);
+        state.crash_rebuilt_tabs.remove(tab_id);
     }
 }
 
@@ -3283,6 +3250,99 @@ fn retry_fresh_aborted_nav(
     Some(TabAction::RetryAbortedNav {
         tab_id: tab_id.to_string(),
         url: clean_url.to_string(),
+        delay_ms: ABORT_RETRY_DELAY_MS,
+    })
+}
+
+fn aborted_nav_retry_action(state: &AppState, tab_id: String, url: String) -> Option<TabAction> {
+    let url_matches = state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
+        tab.status == crate::browser::tab::TabStatus::Loading
+            && (same_nav(&tab.url, &url)
+                || state
+                    .native_loads
+                    .get(&tab_id)
+                    .is_some_and(|expected| same_nav(expected, &url))
+                || state
+                    .pending_nav_urls
+                    .get(&tab_id)
+                    .is_some_and(|expected| same_nav(expected, &url)))
+    });
+    let committed = state.load_progress.get(&tab_id).copied().unwrap_or(0.0) > 0.0;
+    if !url_matches || committed || state.native_nav_ids.contains_key(&tab_id) {
+        return None;
+    }
+    Some(TabAction::ReloadContent { tab_id, url })
+}
+
+fn recover_uncommitted_in_flight(
+    state: &mut AppState,
+    tab_id: String,
+    recover_url: String,
+    key: &str,
+    active: bool,
+    tries: u8,
+) -> Option<TabAction> {
+    let log_url = crate::utils::url::log_url(&recover_url);
+    if tries >= IN_FLIGHT_PATIENT_TRIES {
+        tracing::info!(
+            target: "ventus::nav",
+            tab = %tab_id,
+            url = %log_url,
+            active,
+            tries,
+            "recover: uncommitted but still in-flight past patience ceiling — stopping spinner, keeping the live connection (no rebuild)"
+        );
+        return None;
+    }
+    state.load_recoveries.insert(key.to_string(), tries + 1);
+    if active && tries == 0 {
+        return Some(TabAction::NudgeContent {
+            tab_id,
+            url: recover_url,
+        });
+    }
+    if tries == 1 {
+        state.load_progress.insert(tab_id.clone(), 0.0);
+        tracing::info!(
+            target: "ventus::nav",
+            tab = %tab_id,
+            url = %log_url,
+            active,
+            "recover: in-flight 12 s with 0 bytes — soft reload to clear stuck WebView2 state"
+        );
+        return Some(TabAction::ReloadContent {
+            tab_id,
+            url: recover_url,
+        });
+    }
+    let recent_crash = state
+        .last_subprocess_crash
+        .is_some_and(|at| at.elapsed() < CRASH_RELOAD_COOLDOWN);
+    if active && tries >= 2 && recent_crash && state.crash_rebuilt_tabs.insert(tab_id.clone()) {
+        state.load_progress.insert(tab_id.clone(), 0.0);
+        tracing::info!(
+            target: "ventus::nav",
+            tab = %tab_id,
+            url = %log_url,
+            tries,
+            "recover: active tab still 0 bytes after subprocess crash and soft reload — rebuilding controller"
+        );
+        return Some(TabAction::RebuildContent {
+            tab_id,
+            url: recover_url,
+        });
+    }
+    tracing::info!(
+        target: "ventus::nav",
+        tab = %tab_id,
+        url = %log_url,
+        active,
+        tries,
+        "recover: uncommitted but navigation still in-flight — staying patient (NOT rebuilding, which would abort the live connection)"
+    );
+    Some(TabAction::ExtendLoadWatch {
+        tab_id,
+        url: recover_url,
     })
 }
 
@@ -4269,11 +4329,10 @@ pub fn handle_app_event_inner(
         } => {
             let clean_url = crate::utils::url::clean_tracking_url(&url);
             let clean_start = crate::utils::url::clean_tracking_url(&start_url);
-            let same_id = match state.native_nav_ids.get(&tab_id).copied() {
-                Some(id) if nav_id == 0 || id != nav_id => return None,
-                Some(_) => true,
-                None => false,
-            };
+            if state.is_stale_nav_id(&tab_id, nav_id) {
+                return None;
+            }
+            let same_id = state.native_nav_ids.contains_key(&tab_id);
             if let Some(expected) = state.native_loads.get(&tab_id) {
                 if !clean_start.trim().is_empty()
                     && !same_id
@@ -4490,11 +4549,10 @@ pub fn handle_app_event_inner(
         } => {
             tracing::debug!("navigation failed for {} with status {}", url, status);
             let clean_url = crate::utils::url::clean_tracking_url(&url);
-            let same_id = match state.native_nav_ids.get(&tab_id).copied() {
-                Some(id) if nav_id == 0 || id != nav_id => return None,
-                Some(_) => true,
-                None => false,
-            };
+            if state.is_stale_nav_id(&tab_id, nav_id) {
+                return None;
+            }
+            let same_id = state.native_nav_ids.contains_key(&tab_id);
             if let Some(expected) = state.pending_nav_urls.get(&tab_id) {
                 if !same_nav(expected, &clean_url) && !same_id {
                     return None;
@@ -4540,16 +4598,7 @@ pub fn handle_app_event_inner(
             state.native_nav_ids.remove(&tab_id);
             action
         }
-        AppEvent::AbortedNavRetry { tab_id, url } => {
-            let waiting = state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
-                tab.status == crate::browser::tab::TabStatus::Loading && same_nav(&tab.url, &url)
-            });
-            let committed = state.load_progress.get(&tab_id).copied().unwrap_or(0.0) > 0.0;
-            if !waiting || committed || state.native_nav_ids.contains_key(&tab_id) {
-                return None;
-            }
-            Some(TabAction::ReloadContent { tab_id, url })
-        }
+        AppEvent::AbortedNavRetry { tab_id, url } => aborted_nav_retry_action(state, tab_id, url),
         AppEvent::DownloadNavigation {
             tab_id,
             url,
@@ -6742,5 +6791,141 @@ mod held_content_tests {
         let (seq, entered) = state.update_held_content(Some((tab_a, false)));
         assert!(seq.is_none() && !entered);
         assert!(state.held_content.is_none());
+    }
+
+    #[test]
+    fn crash_abort_schedules_delayed_reload_and_handles_redirect_url() {
+        use super::{
+            aborted_nav_retry_action, crash_reload_aborted_nav, TabAction, CRASH_RELOAD_DELAY_MS,
+        };
+        let mut state = test_state();
+        let tab_id = state
+            .tab_manager
+            .new_tab(Some("https://meet.google.com/"))
+            .id
+            .clone();
+        state.tab_manager.set_tab_loading(&tab_id, true);
+        state
+            .native_loads
+            .insert(tab_id.clone(), "https://meet.google.com/home".to_string());
+        state.native_nav_ids.insert(tab_id.clone(), 6);
+        state.last_subprocess_crash = Some(std::time::Instant::now());
+
+        let action = crash_reload_aborted_nav(&mut state, &tab_id, "https://meet.google.com/home");
+        assert!(matches!(
+            action,
+            Some(TabAction::RetryAbortedNav {
+                tab_id: ref id,
+                ref url,
+                delay_ms,
+            }) if id == &tab_id
+                && url == "https://meet.google.com/home"
+                && delay_ms == CRASH_RELOAD_DELAY_MS
+        ));
+        assert!(!state.native_nav_ids.contains_key(&tab_id));
+        assert!(!state.pending_nav_urls.contains_key(&tab_id));
+
+        // Even though tab.url is still the pre-redirect URL, the delayed retry matches via
+        // native_loads and issues ReloadContent.
+        let retry = aborted_nav_retry_action(
+            &state,
+            tab_id.clone(),
+            "https://meet.google.com/home".to_string(),
+        );
+        assert!(matches!(
+            retry,
+            Some(TabAction::ReloadContent { tab_id: ref id, ref url })
+                if id == &tab_id && url == "https://meet.google.com/home"
+        ));
+
+        // If another navigation already started during the delay, the retry becomes a no-op.
+        state.native_nav_ids.insert(tab_id.clone(), 7);
+        assert!(aborted_nav_retry_action(
+            &state,
+            tab_id.clone(),
+            "https://meet.google.com/home".to_string(),
+        )
+        .is_none());
+
+        // A tab that already finished loading must not be armed or leak pending_nav_urls.
+        state.tab_manager.set_tab_loading(&tab_id, false);
+        assert!(
+            crash_reload_aborted_nav(&mut state, &tab_id, "https://meet.google.com/home").is_none()
+        );
+        assert!(!state.pending_nav_urls.contains_key(&tab_id));
+    }
+
+    #[test]
+    fn uncommitted_in_flight_recovery_handles_background_and_post_crash_wedge() {
+        use super::{load_key, recover_uncommitted_in_flight, TabAction, IN_FLIGHT_PATIENT_TRIES};
+        let mut state = test_state();
+        let url = "https://meet.google.com/home?authuser=1&pageId=none".to_string();
+        let tab_id = state.tab_manager.new_tab(Some(&url)).id.clone();
+        let key = load_key(&tab_id, &url);
+
+        // Background 0-byte tab: 6s extends watch, 12s soft-reloads instead of giving up.
+        assert!(matches!(
+            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, false, 0),
+            Some(TabAction::ExtendLoadWatch { .. })
+        ));
+        assert!(matches!(
+            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, false, 1),
+            Some(TabAction::ReloadContent { .. })
+        ));
+
+        // Active 0-byte tab with no recent crash: tries == 2 stays patient (no rebuild).
+        assert!(matches!(
+            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, true, 2),
+            Some(TabAction::ExtendLoadWatch { .. })
+        ));
+
+        // Background tab activated at tries == 3 after a recent subprocess crash still rebuilds
+        // once, then subsequent tries fall back to ExtendLoadWatch.
+        state.last_subprocess_crash = Some(std::time::Instant::now());
+        assert!(matches!(
+            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, true, 3),
+            Some(TabAction::RebuildContent { .. })
+        ));
+        assert!(matches!(
+            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, true, 4),
+            Some(TabAction::ExtendLoadWatch { .. })
+        ));
+
+        // At the patience ceiling, returns None without writing load_recoveries.
+        state.load_recoveries.remove(&key);
+        assert!(recover_uncommitted_in_flight(
+            &mut state,
+            tab_id,
+            url,
+            &key,
+            true,
+            IN_FLIGHT_PATIENT_TRIES,
+        )
+        .is_none());
+        assert!(!state.load_recoveries.contains_key(&key));
+    }
+
+    #[test]
+    fn stale_nav_id_matches_zero_or_mismatched_tracked_nav() {
+        let mut state = test_state();
+        let tab_id = state
+            .tab_manager
+            .new_tab(Some("https://meet.google.com/home"))
+            .id
+            .clone();
+
+        // No tracked nav_id yet -> not stale.
+        assert!(!state.is_stale_nav_id(&tab_id, 17));
+
+        // UserReload inserts 0 before NavigationStarting assigns the new nav_id -> old nav_id 17 is stale.
+        state.native_nav_ids.insert(tab_id.clone(), 0);
+        assert!(state.is_stale_nav_id(&tab_id, 17));
+        assert!(state.is_stale_nav_id(&tab_id, 0));
+
+        // Once nav_id 18 is tracked, 17 and 0 are stale while 18 is current.
+        state.native_nav_ids.insert(tab_id.clone(), 18);
+        assert!(state.is_stale_nav_id(&tab_id, 17));
+        assert!(state.is_stale_nav_id(&tab_id, 0));
+        assert!(!state.is_stale_nav_id(&tab_id, 18));
     }
 }

@@ -1384,11 +1384,19 @@
                         }
                     }
                 }
-                if let AppEvent::ContentNavigationFailed { tab_id, url, .. } = &app_event {
-                    load_watches.remove(&app::load_key(
-                        tab_id,
-                        &crate::utils::url::clean_tracking_url(url),
-                    ));
+                if let AppEvent::ContentNavigationFailed {
+                    tab_id,
+                    url,
+                    nav_id,
+                    ..
+                } = &app_event
+                {
+                    if !state.is_stale_nav_id(tab_id, *nav_id) {
+                        load_watches.remove(&app::load_key(
+                            tab_id,
+                            &crate::utils::url::clean_tracking_url(url),
+                        ));
+                    }
                 }
                 let quiet_nav_event = repeated_native_load_start(&state, &app_event)
                     || stale_canceled_nav_failure(&state, &app_event);
@@ -2278,10 +2286,14 @@
                                 );
                             }
                         }
-                        TabAction::RetryAbortedNav { tab_id, url } => {
+                        TabAction::RetryAbortedNav {
+                            tab_id,
+                            url,
+                            delay_ms,
+                        } => {
                             let proxy = proxy_main.clone();
                             rt.spawn(async move {
-                                tokio::time::sleep(ABORT_RETRY_DELAY).await;
+                                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                                 let _ = proxy.send_event(AppEvent::AbortedNavRetry { tab_id, url });
                             });
                         }
@@ -2292,7 +2304,13 @@
                                 state
                                     .pending_nav_urls
                                     .insert(tab_id.clone(), url.clone());
-                                wake_content_webview(wv);
+                                let active = state.tab_manager.active_tab_id.as_deref()
+                                    == Some(tab_id.as_str());
+                                if active {
+                                    wake_content_webview(wv);
+                                } else {
+                                    resume_content_webview(wv);
+                                }
                                 let gate = if state.tab_manager.tab_is_incognito(&tab_id) {
                                     &incognito_ubol
                                 } else {

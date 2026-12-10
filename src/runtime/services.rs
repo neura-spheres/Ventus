@@ -370,11 +370,7 @@ fn stale_canceled_nav_failure(state: &AppState, event: &AppEvent) -> bool {
     if !canceled_web_error_status(*status) {
         return false;
     }
-    state
-        .native_nav_ids
-        .get(tab_id)
-        .map(|id| *nav_id == 0 || *id != *nav_id)
-        .unwrap_or(false)
+    state.is_stale_nav_id(tab_id, *nav_id)
 }
 
 fn save_window_size(window: &tao::window::Window, state: &mut AppState, maxed: bool) {

@@ -85,7 +85,7 @@ const HEAL_CONTENT_EVERY: Duration = Duration::from_millis(750);
 const HEAL_SETTLE_REPEATS: u8 = 6;
 const MAX_DOWNLOAD_RESUMES: u32 = 8;
 // Long enough for a download to announce itself after aborting its navigation.
-const ABORT_RETRY_DELAY: Duration = Duration::from_millis(1500);
+const ABORT_RETRY_DELAY: Duration = Duration::from_millis(app::ABORT_RETRY_DELAY_MS);
 const DOWNLOAD_RESUME_DELAY: Duration = Duration::from_secs(2);
 const SESSION_SAVE_DELAY: Duration = Duration::from_secs(3);
 const WEBVIEW_PROFILE_RELEASE_TIMEOUT: Duration = Duration::from_secs(12);
