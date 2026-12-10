@@ -240,6 +240,12 @@ fn build_content_webview_once(
                     }
                     return;
                 }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("content_lost_files") {
+                    let _ = proxy_ipc.send_event(AppEvent::ContentLostFiles {
+                        tab_id: tab_id_ipc.clone(),
+                    });
+                    return;
+                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("content_first_paint") {
                     if value.get("url").and_then(|v| v.as_str()).is_some_and(is_recoverable_nav_url) {
                         let _ = proxy_ipc.send_event(AppEvent::ContentFirstPaint {

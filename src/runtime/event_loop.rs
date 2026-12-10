@@ -264,7 +264,19 @@
                 }
             }
 
-            // Execute JS in the active content WebView on behalf of the AI agent loop
+            Event::UserEvent(AppEvent::AiSnapshot {
+                ref call_id,
+                ref tab_id,
+            }) => {
+                let snapshot = build_agent_snapshot(&state, tab_id.as_deref());
+                if let Ok(mut map) = state.ai_pending_tools.lock() {
+                    if let Some(tx) = map.remove(call_id) {
+                        let _ = tx.send(serde_json::to_string(&snapshot).unwrap_or_default());
+                    }
+                }
+            }
+
+            // Execute JS in the given tab's content WebView on behalf of the AI agent loop
             Event::UserEvent(AppEvent::AiExecutePageJs {
                 ref call_id,
                 ref tab_id,

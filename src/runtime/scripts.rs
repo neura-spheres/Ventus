@@ -50,6 +50,39 @@ fn content_initialization_script(
     const orig = obj && obj[name];
     if (typeof orig === 'function') obj[name] = new Proxy(orig, {apply});
   };
+  // All tabs share one network process. When it dies, files still downloading fail and the
+  // page never asks for them again (blank icons, missing styles). Rust calls this in every
+  // page after such a crash; only a page that really lost something asks to be reloaded.
+  try {
+    const failed = [];
+    // Not navigator.userActivation: scripts Ventus runs in the page switch that on too.
+    let used = false;
+    for (const type of ['pointerdown', 'keydown']) {
+      window.addEventListener(type, e => { if (e.isTrusted) used = true; }, {capture: true, passive: true});
+    }
+    const note = entries => {
+      for (const e of entries) {
+        if (e.responseStatus || e.encodedBodySize || e.transferSize) continue;
+        failed.push({end: performance.timeOrigin + e.responseEnd, type: e.initiatorType});
+        if (failed.length > 200) failed.shift();
+      }
+    };
+    const watcher = new PerformanceObserver(list => note(list.getEntries()));
+    watcher.observe({type: 'resource', buffered: true});
+    window.__neuraReportLostFiles = crashedAt => setTimeout(() => {
+      note(watcher.takeRecords());
+      // Rust can hear about the crash late when its main thread is busy.
+      const from = crashedAt - 1500, to = crashedAt + 500;
+      const lost = failed.filter(f => f.end >= from && f.end <= to);
+      const loaded = performance.getEntriesByType('navigation')[0]?.loadEventStart;
+      const loading = !loaded || performance.timeOrigin + loaded >= from;
+      // A loaded page retries its own fetches, and reloading one in use would lose work.
+      const files = ['css', 'link', 'script', 'img', 'image'];
+      const broken = loading ? lost.length > 0 :
+        !used && lost.some(f => files.includes(f.type));
+      if (broken) post({cmd: 'content_lost_files'});
+    }, 500);
+  } catch (_) {}
   (() => {
     const Native = window.Notification;
     if (!Native) return;
@@ -663,6 +696,8 @@ fn content_initialization_script(
 
   let contextTextEdit = null;
   window.__neuraPrepareTextEdit = (id, action) => {
+    // No field: copy whatever the page has selected, like Chrome's own menu.
+    if (!id) return action === 'copy' && !!window.getSelection()?.toString().trim();
     const edit = contextTextEdit;
     if (!edit || edit.id !== id) return false;
     contextTextEdit = null;
@@ -722,7 +757,9 @@ fn content_initialization_script(
       y: e.clientY,
       link_url: linkUrl,
       image_src: imageSrc,
-      selected_text: sel.length > 300 ? sel.slice(0, 300) : sel,
+      // Only for the menu's label and web search; Copy uses the live selection. A cut emoji
+      // leaves half a character, which Rust rejects along with the whole menu.
+      selected_text: sel.slice(0, 300).replace(/[\ud800-\udbff]$/, ''),
       editor,
       page_url: location.href,
       can_back: history.length > 1

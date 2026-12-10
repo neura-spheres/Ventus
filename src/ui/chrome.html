@@ -16214,7 +16214,7 @@ function ctxAction(action) {
     case 'copy_image':      send('CopyImage', {url: d.imageSrc}); break;
     case 'copy_image_url':  copyToClipboard(d.imageSrc); break;
     case 'save_image':      send('ContextMenuSaveImage', {url: d.imageSrc}); break;
-    case 'copy_text':       copyToClipboard(d.selectedText); break;
+    case 'copy_text':       send('EditPageText', {tab_id: d.tabId, editor_id: '', action: 'copy'}); break;
     case 'cut':
     case 'copy':
     case 'paste':

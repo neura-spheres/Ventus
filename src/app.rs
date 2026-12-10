@@ -41,6 +41,9 @@ const IN_FLIGHT_PATIENT_TRIES: u8 = 12;
 
 const CRASH_RELOAD_WINDOW_MS: u128 = 2500;
 const CRASH_RELOAD_MAX: u8 = 2;
+const CRASH_RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+// Hidden pages run their timers late.
+const LOST_FILES_REPORT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
 const FRESH_ABORT_RETRY_MAX: u8 = 3;
 
@@ -2826,7 +2829,7 @@ pub(crate) fn finalize_completed_load(state: &mut AppState, chrome: &WebView, ta
     if let Some(tab) = state.tab_manager.get_tab(tab_id) {
         state.load_recoveries.remove(&load_key(tab_id, &tab.url));
     }
-    state.crash_reloads.remove(tab_id);
+    clear_crash_reloads(state, tab_id);
     state.fresh_abort_retries.remove(tab_id);
     state.native_loads.remove(tab_id);
     state.native_nav_ids.remove(tab_id);
@@ -3182,9 +3185,6 @@ fn crash_reload_aborted_nav(
     if !recent {
         return None;
     }
-    if state.tab_manager.active_tab_id.as_deref() != Some(tab_id) {
-        return None;
-    }
     if clean_url.trim().is_empty() || !clean_url.starts_with("http") {
         return None;
     }
@@ -3192,7 +3192,6 @@ fn crash_reload_aborted_nav(
     if count >= CRASH_RELOAD_MAX {
         return None;
     }
-    state.last_subprocess_crash = None;
     state.crash_reloads.insert(tab_id.to_string(), count + 1);
     state.load_progress.insert(tab_id.to_string(), 0.0);
     tracing::info!(
@@ -3208,24 +3207,40 @@ fn crash_reload_aborted_nav(
     })
 }
 
-fn crash_starved(active: bool, url: &str, reloads: u8, since_crash_ms: Option<u128>) -> bool {
-    active
-        && url.starts_with("http")
-        && reloads < CRASH_RELOAD_MAX
-        && since_crash_ms
-            .map(|ms| ms < CRASH_RELOAD_WINDOW_MS)
-            .unwrap_or(false)
+fn lost_files_reload(state: &mut AppState, tab_id: &str) -> Option<TabAction> {
+    // The page only asks; a real crash just now is what allows it.
+    let crashed = state
+        .last_subprocess_crash
+        .is_some_and(|at| at.elapsed() < LOST_FILES_REPORT_WINDOW);
+    let count = state.crash_reloads.get(tab_id).copied().unwrap_or(0);
+    let url = state.tab_manager.get_tab(tab_id)?.url.clone();
+    if !crashed || count >= CRASH_RELOAD_MAX || !url.starts_with("http") {
+        return None;
+    }
+    state.crash_reloads.insert(tab_id.to_string(), count + 1);
+    tracing::warn!(
+        target: "ventus::autolog",
+        tab = %tab_id,
+        url = %crate::utils::url::log_url(&url),
+        attempt = count + 1,
+        "network process crash cost this page some files, reloading it"
+    );
+    Some(TabAction::UserReload {
+        tab_id: tab_id.to_string(),
+        url,
+        bypass_cache: false,
+    })
 }
 
-fn load_starved_by_crash(state: &AppState, tab_id: &str, url: &str) -> bool {
-    crash_starved(
-        state.tab_manager.active_tab_id.as_deref() == Some(tab_id),
-        url,
-        state.crash_reloads.get(tab_id).copied().unwrap_or(0),
-        state
-            .last_subprocess_crash
-            .map(|at| at.elapsed().as_millis()),
-    )
+/// A finished load ends the retry count, unless crashes are still happening: a page that
+/// crashes the network process every time it loads must not reload forever.
+fn clear_crash_reloads(state: &mut AppState, tab_id: &str) {
+    let recent = state
+        .last_subprocess_crash
+        .is_some_and(|at| at.elapsed() < CRASH_RELOAD_COOLDOWN);
+    if !recent {
+        state.crash_reloads.remove(tab_id);
+    }
 }
 
 fn nav_superseded(current: Option<&String>, aborted: &str) -> bool {
@@ -4300,14 +4315,7 @@ pub fn handle_app_event_inner(
             if let Some(tab) = state.tab_manager.get_tab(&tab_id) {
                 state.load_recoveries.remove(&load_key(&tab_id, &tab.url));
             }
-            let starved = load_starved_by_crash(state, &tab_id, &clean_url);
-            if starved {
-                let count = state.crash_reloads.get(&tab_id).copied().unwrap_or(0);
-                state.crash_reloads.insert(tab_id.clone(), count + 1);
-                state.last_subprocess_crash = None;
-            } else {
-                state.crash_reloads.remove(&tab_id);
-            }
+            clear_crash_reloads(state, &tab_id);
             state.fresh_abort_retries.remove(&tab_id);
             state.native_loads.remove(&tab_id);
             state.native_nav_ids.remove(&tab_id);
@@ -4348,18 +4356,6 @@ pub fn handle_app_event_inner(
                     chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
             }
             state.push_state_to_chrome(chrome);
-            if starved {
-                tracing::warn!(
-                    target: "ventus::autolog",
-                    tab = %tab_id,
-                    url = %crate::utils::url::log_url(&clean_url),
-                    "page finished loading while the network process was restarting — reloading so its styles and scripts arrive"
-                );
-                return Some(TabAction::ReloadContent {
-                    tab_id,
-                    url: clean_url,
-                });
-            }
             translate_probe_action(&tab_id, &clean_url, state)
         }
         AppEvent::ContentLoadProgress {
@@ -4421,14 +4417,7 @@ pub fn handle_app_event_inner(
                 state.native_loads.remove(&tab_id);
                 state.native_nav_ids.remove(&tab_id);
                 state.load_recoveries.remove(&load_key(&tab_id, &clean_url));
-                let starved = load_starved_by_crash(state, &tab_id, &clean_url);
-                if starved {
-                    let count = state.crash_reloads.get(&tab_id).copied().unwrap_or(0);
-                    state.crash_reloads.insert(tab_id.clone(), count + 1);
-                    state.last_subprocess_crash = None;
-                } else {
-                    state.crash_reloads.remove(&tab_id);
-                }
+                clear_crash_reloads(state, &tab_id);
                 state.load_progress.remove(&tab_id);
                 if let Some(started) = state.nav_started_at.remove(&tab_id) {
                     let dur_ms = started.elapsed().as_millis() as u64;
@@ -4461,18 +4450,6 @@ pub fn handle_app_event_inner(
                         .evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
                 }
                 state.push_state_to_chrome(chrome);
-                if starved {
-                    tracing::warn!(
-                        target: "ventus::autolog",
-                        tab = %tab_id,
-                        url = %crate::utils::url::log_url(&clean_url),
-                        "page finished loading while the network process was restarting — reloading so its styles and scripts arrive"
-                    );
-                    return Some(TabAction::ReloadContent {
-                        tab_id,
-                        url: clean_url,
-                    });
-                }
                 return None;
             }
             None
@@ -4495,6 +4472,7 @@ pub fn handle_app_event_inner(
         AppEvent::ContentBlackProbe { tab_id, url, .. } => {
             rebuild_black_tab(tab_id, url, state, chrome)
         }
+        AppEvent::ContentLostFiles { tab_id } => lost_files_reload(state, &tab_id),
         AppEvent::ContentSubprocessCrashed { tab_id } => {
             state.last_subprocess_crash = Some(std::time::Instant::now());
             tracing::warn!(
@@ -4969,8 +4947,8 @@ pub fn handle_app_event_inner(
             }
             None
         }
-        // AiExecutePageJs is handled in main.rs (needs content_views access)
-        AppEvent::AiExecutePageJs { .. } => None,
+        // Both are handled in the runtime event loop
+        AppEvent::AiSnapshot { .. } | AppEvent::AiExecutePageJs { .. } => None,
         AppEvent::SpotlightAiChunk { text, done } => {
             let text_js = serde_json::to_string(&text).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
@@ -5670,41 +5648,6 @@ mod tests {
             "http://192.0.2.1/",
             5
         ));
-    }
-
-    #[test]
-    fn crash_starved_load_reloads_inside_the_window() {
-        assert!(super::crash_starved(
-            true,
-            "https://github.com/",
-            0,
-            Some(435)
-        ));
-    }
-
-    #[test]
-    fn crash_starved_ignores_healthy_and_stale_loads() {
-        assert!(!super::crash_starved(true, "https://github.com/", 0, None));
-        assert!(!super::crash_starved(
-            true,
-            "https://github.com/",
-            0,
-            Some(9_000)
-        ));
-        assert!(!super::crash_starved(
-            false,
-            "https://github.com/",
-            0,
-            Some(435)
-        ));
-        assert!(!super::crash_starved(true, "neura://newtab", 0, Some(435)));
-    }
-
-    #[test]
-    fn crash_starved_stops_after_the_retry_cap() {
-        assert!(super::crash_starved(true, "https://a.test/", 1, Some(100)));
-        assert!(!super::crash_starved(true, "https://a.test/", 2, Some(100)));
-        assert!(!super::crash_starved(true, "https://a.test/", 9, Some(100)));
     }
 
     #[test]
@@ -6619,6 +6562,41 @@ mod held_content_tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         state
+    }
+
+    #[test]
+    fn lost_files_reload_every_damaged_tab_but_never_forever() {
+        use super::{clear_crash_reloads, lost_files_reload, TabAction};
+        let mut state = test_state();
+        let first = state
+            .tab_manager
+            .new_tab(Some("https://one.test/"))
+            .id
+            .clone();
+        let second = state
+            .tab_manager
+            .new_tab(Some("https://two.test/"))
+            .id
+            .clone();
+        let blank = state.tab_manager.new_tab(None).id.clone();
+
+        // A page cannot cause a reload without a crash.
+        assert!(lost_files_reload(&mut state, &first).is_none());
+
+        state.last_subprocess_crash = Some(std::time::Instant::now());
+        for tab in [&first, &second] {
+            assert!(matches!(
+                lost_files_reload(&mut state, tab),
+                Some(TabAction::UserReload { tab_id, bypass_cache: false, .. }) if &tab_id == tab
+            ));
+        }
+        assert!(lost_files_reload(&mut state, &blank).is_none());
+
+        // Finishing a load between crashes must not reset the cap.
+        clear_crash_reloads(&mut state, &first);
+        assert!(lost_files_reload(&mut state, &first).is_some());
+        clear_crash_reloads(&mut state, &first);
+        assert!(lost_files_reload(&mut state, &first).is_none());
     }
 
     #[test]

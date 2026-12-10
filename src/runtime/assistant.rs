@@ -1,19 +1,32 @@
 // ── Agent context snapshot ─────────────────────────────────────────────────────
 
-/// Snapshot of browser state passed to the async agent loop.
+type PendingAiTools = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
+>;
+
+/// Snapshot of browser state used by the async agent loop, refreshed before every tool call.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct AgentSnapshot {
+    /// The tab the agent is working in. Moves only when the agent itself changes tabs or
+    /// navigates, so the user can look at another tab without the agent acting on it.
     tab_id: String,
+    loading: bool,
     page_url: String,
     page_title: String,
     tabs: Vec<serde_json::Value>,
     history_items: Vec<serde_json::Value>,
 }
 
-fn build_agent_snapshot(state: &AppState) -> AgentSnapshot {
-    let active = state.tab_manager.active_tab();
-    let tab_id = state.tab_manager.active_tab_id.clone().unwrap_or_default();
-    let page_url = active.map(|t| t.url.clone()).unwrap_or_default();
-    let page_title = active.map(|t| t.title.clone()).unwrap_or_default();
+/// Describe `tab_id`, or the active tab when it is `None`.
+fn build_agent_snapshot(state: &AppState, tab_id: Option<&str>) -> AgentSnapshot {
+    let tab_id = tab_id
+        .or(state.tab_manager.active_tab_id.as_deref())
+        .unwrap_or_default()
+        .to_string();
+    let tab = state.tab_manager.get_tab(&tab_id);
+    let page_url = tab.map(|t| t.url.clone()).unwrap_or_default();
+    let page_title = tab.map(|t| t.title.clone()).unwrap_or_default();
+    let loading = tab.is_some_and(|t| t.status == browser::tab::TabStatus::Loading);
 
     let tabs: Vec<serde_json::Value> = state
         .tab_manager
@@ -44,10 +57,31 @@ fn build_agent_snapshot(state: &AppState) -> AgentSnapshot {
 
     AgentSnapshot {
         tab_id,
+        loading,
         page_url,
         page_title,
         tabs,
         history_items,
+    }
+}
+
+/// Re-read browser state from the main thread. `follow_active` moves the agent to the active
+/// tab. Events run in order, so this sees the effect of any command the agent just sent.
+async fn refresh_agent_snapshot(
+    snapshot: &mut AgentSnapshot,
+    follow_active: bool,
+    pending: &PendingAiTools,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    let call_id = format!("snapshot-{}", uuid_v4_simple());
+    let event = AppEvent::AiSnapshot {
+        call_id: call_id.clone(),
+        tab_id: (!follow_active).then(|| snapshot.tab_id.clone()),
+    };
+    let reply = ask_main_thread(event, &call_id, pending, proxy).await;
+    match serde_json::from_str(&reply) {
+        Ok(fresh) => *snapshot = fresh,
+        Err(e) => tracing::warn!(target: "ventus::ai", error = %e, "ai snapshot refresh failed"),
     }
 }
 
@@ -56,10 +90,8 @@ fn build_agent_snapshot(state: &AppState) -> AgentSnapshot {
 /// Execute a single tool call from the AI, returning the result string.
 async fn execute_tool(
     tc: &ai::provider::ToolCall,
-    snapshot: &AgentSnapshot,
-    pending: &std::sync::Arc<
-        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
-    >,
+    snapshot: &mut AgentSnapshot,
+    pending: &PendingAiTools,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) -> String {
     use ai::browser_tools::{
@@ -100,7 +132,7 @@ async fn execute_tool(
                 let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::Navigate {
                     url: url.clone(),
                 }));
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                follow_agent_tab(snapshot, pending, proxy).await;
                 serde_json::json!({"success": true, "navigating_to": url}).to_string()
             } else {
                 r#"{"error":"url is required"}"#.into()
@@ -108,10 +140,12 @@ async fn execute_tool(
         }
         "go_back" => {
             let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::Back));
+            follow_agent_tab(snapshot, pending, proxy).await;
             r#"{"success":true}"#.into()
         }
         "go_forward" => {
             let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::Forward));
+            follow_agent_tab(snapshot, pending, proxy).await;
             r#"{"success":true}"#.into()
         }
         "new_tab" => {
@@ -122,11 +156,16 @@ async fn execute_tool(
                     url: url.to_string(),
                 }));
             }
-            r#"{"success":true}"#.into()
+            follow_agent_tab(snapshot, pending, proxy).await;
+            serde_json::json!({"success": true, "tab_id": snapshot.tab_id}).to_string()
         }
         "switch_tab" => {
             let id = args["tab_id"].as_str().unwrap_or("").to_string();
+            if !snapshot.tabs.iter().any(|t| t["tab_id"] == id.as_str()) {
+                return r#"{"error":"no open tab has that tab_id; call list_tabs"}"#.into();
+            }
             let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::SwitchTab { id }));
+            follow_agent_tab(snapshot, pending, proxy).await;
             r#"{"success":true}"#.into()
         }
 
@@ -191,25 +230,45 @@ async fn execute_tool(
     }
 }
 
-/// Send JS to the active content WebView and wait (with timeout) for the result.
+/// After a command that acts on the active tab: work in that tab from now on, and give the
+/// load a moment to start so the wait before the next page tool can see it.
+async fn follow_agent_tab(
+    snapshot: &mut AgentSnapshot,
+    pending: &PendingAiTools,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    refresh_agent_snapshot(snapshot, true, pending, proxy).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
+/// Send JS to the agent's content WebView and wait (with timeout) for the result.
 async fn execute_page_js(
     js: String,
     call_id: &str,
     tab_id: &str,
-    pending: &std::sync::Arc<
-        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
-    >,
+    pending: &PendingAiTools,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) -> String {
+    let event = AppEvent::AiExecutePageJs {
+        call_id: call_id.to_string(),
+        tab_id: tab_id.to_string(),
+        js,
+    };
+    ask_main_thread(event, call_id, pending, proxy).await
+}
+
+/// Send an event and wait (with timeout) for the reply posted under `call_id`.
+async fn ask_main_thread(
+    event: AppEvent,
+    call_id: &str,
+    pending: &PendingAiTools,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) -> String {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     if let Ok(mut map) = pending.lock() {
         map.insert(call_id.to_string(), tx);
     }
-    let _ = proxy.send_event(AppEvent::AiExecutePageJs {
-        call_id: call_id.to_string(),
-        tab_id: tab_id.to_string(),
-        js,
-    });
+    let _ = proxy.send_event(event);
     match tokio::time::timeout(std::time::Duration::from_secs(12), rx).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => r#"{"error":"channel closed"}"#.into(),
@@ -930,7 +989,7 @@ fn handle_ai_message(
         return Err(attachments);
     }
 
-    let snapshot = build_agent_snapshot(state);
+    let mut snapshot = build_agent_snapshot(state, None);
     let pending = state.ai_pending_tools.clone();
     let proxy_agent = proxy.clone();
     let user_text = if text.trim().is_empty() {
@@ -1211,14 +1270,33 @@ fn handle_ai_message(
                 if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                     return;
                 }
-                let result = execute_tool(tc, &snapshot, &pending, &proxy_agent).await;
+                // Page tools wait up to 5s for a loading page, so they don't read the old one.
+                let needs_page = matches!(
+                    tc.function.name.as_str(),
+                    "get_page_text"
+                        | "get_page_interactive_elements"
+                        | "click_element"
+                        | "type_text"
+                        | "scroll_page"
+                );
+                for _ in 0..20 {
+                    refresh_agent_snapshot(&mut snapshot, false, &pending, &proxy_agent).await;
+                    if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
+                        return;
+                    }
+                    if !needs_page || !snapshot.loading {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                let result = execute_tool(tc, &mut snapshot, &pending, &proxy_agent).await;
                 if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                     return;
                 }
                 tracing::debug!(
                     "tool {} → {}",
                     tc.function.name,
-                    &result[..result.len().min(200)]
+                    result.chars().take(200).collect::<String>()
                 );
                 tracing::info!(
                     target: "ventus::ai",
@@ -1502,4 +1580,45 @@ async fn stream_spotlight_text(text: String, proxy: &tao::event_loop::EventLoopP
         text: String::new(),
         done: true,
     });
+}
+
+#[cfg(test)]
+mod agent_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn agent_keeps_its_tab_until_told_to_follow_the_active_one() {
+        let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+        let _ = storage::migrations::run(&conn);
+        let dir = std::env::temp_dir().join(format!("ventus-agent-test-{}", uuid_v4_simple()));
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &dir,
+            "dev".into(),
+            "sess".into(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let first = state.tab_manager.new_tab(Some("https://one.test/")).id.clone();
+        let second = state.tab_manager.new_tab(Some("https://two.test/")).id.clone();
+        state.tab_manager.set_tab_loading(&second, true);
+
+        let kept = build_agent_snapshot(&state, Some(&first));
+        assert_eq!(kept.tab_id, first);
+        assert_eq!(kept.page_url, "https://one.test/");
+
+        // Round-trip it the way the main thread replies.
+        let json = serde_json::to_string(&build_agent_snapshot(&state, None)).unwrap();
+        let followed: AgentSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(followed.tab_id, second);
+        assert_eq!(followed.page_url, "https://two.test/");
+        assert!(followed.loading);
+
+        // A closed tab must not silently fall back to whatever the user is looking at.
+        state.tab_manager.close_tab(&first);
+        let closed = build_agent_snapshot(&state, Some(&first));
+        assert_eq!(closed.tab_id, first);
+        assert!(closed.page_url.is_empty());
+    }
 }

@@ -1022,6 +1022,12 @@ pub enum AppEvent {
         can_back: bool,
         editor: Option<TextEditContext>,
     },
+    /// Agent loop → main thread: describe a tab (`None` = the active one), answered through
+    /// `ai_pending_tools`
+    AiSnapshot {
+        call_id: String,
+        tab_id: Option<String>,
+    },
     /// Agent loop → main thread: execute JS in the active content WebView, result posted back via IPC
     AiExecutePageJs {
         call_id: String,
@@ -1061,6 +1067,10 @@ pub enum AppEvent {
     ContentProcessFailed {
         tab_id: String,
         fatal: bool,
+    },
+    /// A page lost files it was downloading when the network process crashed
+    ContentLostFiles {
+        tab_id: String,
     },
     ContentSubprocessCrashed {
         tab_id: String,
@@ -1224,6 +1234,7 @@ impl AppEvent {
             AppEvent::ContentNavState { .. } => "content_nav_state",
             AppEvent::ContentAudioPlaying { .. } => "content_audio_playing",
             AppEvent::ContentContextMenu { .. } => "content_context_menu",
+            AppEvent::AiSnapshot { .. } => "ai_snapshot",
             AppEvent::AiExecutePageJs { .. } => "ai_execute_page_js",
             AppEvent::AiToolResult { .. } => "ai_tool_result",
             AppEvent::AiToolCallDisplay { .. } => "ai_tool_call_display",
@@ -1233,6 +1244,7 @@ impl AppEvent {
             AppEvent::CurrencyRatesLoaded { .. } => "currency_rates_loaded",
             AppEvent::CurrencyRatesFailed => "currency_rates_failed",
             AppEvent::ContentProcessFailed { .. } => "content_process_failed",
+            AppEvent::ContentLostFiles { .. } => "content_lost_files",
             AppEvent::ContentSubprocessCrashed { .. } => "content_subprocess_crashed",
             AppEvent::CreatePopupWindow => "create_popup_window",
             AppEvent::CreateTabFromHandoff => "create_tab_from_handoff",

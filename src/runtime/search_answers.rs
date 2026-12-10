@@ -1047,7 +1047,7 @@ async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
     if let Some(text) = json["AbstractText"].as_str() {
         let t = text.trim();
         if !t.is_empty() {
-            let snippet = if t.len() > 500 { &t[..500] } else { t };
+            let snippet: String = t.chars().take(500).collect();
             let source = json["AbstractSource"].as_str().unwrap_or("reference");
             parts.push(format!("**From {}:** {}", source, snippet));
         }

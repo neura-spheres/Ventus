@@ -934,7 +934,7 @@ fn attach_process_failed_handler(
         }
     };
 
-    let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+    let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
             return Ok(());
         };
@@ -975,6 +975,17 @@ fn attach_process_failed_handler(
             let _ = proxy.send_event(AppEvent::ContentSubprocessCrashed {
                 tab_id: tab_id.clone(),
             });
+            // WebView2 never localizes this description.
+            if description.contains("Network Service") {
+                let script = format!(
+                    "window.__neuraReportLostFiles?.({})",
+                    chrono::Utc::now().timestamp_millis()
+                );
+                let (script, _script_wide) = pcwstr(&script);
+                if let Some(core) = sender {
+                    let _ = unsafe { core.ExecuteScript(script, None) };
+                }
+            }
         }
         Ok(())
     }));
