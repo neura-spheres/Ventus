@@ -66,6 +66,34 @@ pub struct HeldContent {
     pub seq: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct CachedAiKeyStatus {
+    pub anthropic: bool,
+    pub anthropic_compatible: bool,
+    pub openai: bool,
+    pub openai_compatible: bool,
+    pub gemini: bool,
+    pub gemini_compatible: bool,
+    pub openrouter: bool,
+}
+
+impl CachedAiKeyStatus {
+    pub fn load() -> Self {
+        let anthropic = keychain::has_api_key("anthropic");
+        let openai = keychain::has_api_key("openai");
+        let gemini = keychain::has_api_key("gemini");
+        Self {
+            anthropic,
+            anthropic_compatible: anthropic,
+            openai,
+            openai_compatible: openai,
+            gemini,
+            gemini_compatible: gemini,
+            openrouter: openai,
+        }
+    }
+}
+
 pub struct AppState {
     pub tab_manager: TabManager,
     pub downloads: DownloadManager,
@@ -73,6 +101,8 @@ pub struct AppState {
     /// `settings` as this window last loaded or saved it. Saves write only what changed since,
     /// so one window can't undo another window's changes (each window is its own process).
     pub settings_saved: serde_json::Value,
+    /// Raw JSON string of `app_settings` as last seen in SQLite, for O(1) focus-reload skip.
+    pub settings_saved_raw: Option<String>,
     pub conn: Connection,
     pub ai_messages: Vec<crate::ai::ChatMessage>,
     pub pending_ai_attachments: Vec<crate::ai::AiAttachment>,
@@ -172,6 +202,12 @@ pub struct AppState {
     pub untranslatable_hosts: HashSet<String>,
     pub translatable_hosts: HashSet<String>,
     pub session_ad_block_exceptions: Vec<String>,
+    /// Cached OS keychain presence flags for AI providers (avoids 7 CredReadW + disk fallback reads
+    /// on every `push_state_to_chrome`). Refreshed whenever AI keys are saved.
+    pub cached_ai_key_status: CachedAiKeyStatus,
+    /// Last favicon URL persisted per domain in this session (avoids redundant SQLite writes on
+    /// repeated `ContentMetadata` events for the same page).
+    pub last_saved_favicons: HashMap<String, String>,
 }
 
 impl AppState {
@@ -185,7 +221,7 @@ impl AppState {
                 return;
             }
         };
-        let saved = (|| -> anyhow::Result<serde_json::Value> {
+        let saved = (|| -> anyhow::Result<(serde_json::Value, String)> {
             // IMMEDIATE takes the write lock before the read, so two windows saving at once
             // take turns instead of both merging into the same old copy.
             let tx = self
@@ -194,12 +230,19 @@ impl AppState {
             let stored = settings_store::get::<serde_json::Value>(&tx, "app_settings")?
                 .unwrap_or_else(|| self.settings_saved.clone());
             let merged = merge_setting_changes(&self.settings_saved, &ours, stored);
-            settings_store::set(&tx, "app_settings", &merged)?;
+            let raw = serde_json::to_string(&merged)?;
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES('app_settings', ?1) ON CONFLICT(key) DO UPDATE SET value=?1",
+                [&raw],
+            )?;
             tx.commit()?;
-            Ok(merged)
+            Ok((merged, raw))
         })();
         match saved {
-            Ok(merged) => self.adopt_settings(merged),
+            Ok((merged, raw)) => {
+                self.settings_saved_raw = Some(raw);
+                self.adopt_settings(merged);
+            }
             Err(err) => tracing::error!("settings: save failed: {}", err),
         }
     }
@@ -207,11 +250,17 @@ impl AppState {
     /// Picks up changes other windows saved, keeping any this window has not saved yet.
     /// Returns true when the settings changed.
     pub fn reload_settings(&mut self) -> bool {
-        let Ok(Some(stored)) = settings_store::get::<serde_json::Value>(&self.conn, "app_settings")
-        else {
+        let Ok(Some(raw)) = settings_store::get_raw(&self.conn, "app_settings") else {
+            return false;
+        };
+        if self.settings_saved_raw.as_deref() == Some(raw.as_str()) {
+            return false;
+        }
+        let Ok(stored) = serde_json::from_str::<serde_json::Value>(&raw) else {
             return false;
         };
         if stored == self.settings_saved {
+            self.settings_saved_raw = Some(raw);
             return false;
         }
         let ours = serde_json::to_value(&self.settings).unwrap_or_default();
@@ -231,7 +280,12 @@ impl AppState {
         }
         // Unsaved changes stay unsaved: they still differ from the stored copy.
         self.settings_saved = stored;
+        self.settings_saved_raw = Some(raw);
         serde_json::to_value(&self.settings).ok() != Some(before)
+    }
+
+    pub fn refresh_ai_key_status(&mut self) {
+        self.cached_ai_key_status = CachedAiKeyStatus::load();
     }
 
     fn adopt_settings(&mut self, merged: serde_json::Value) {
@@ -305,12 +359,22 @@ impl AppState {
             .unwrap_or_default();
         let cached_history = repositories::list_history(&conn, 30).unwrap_or_default();
         let omnibox = crate::browser::omnibox::load(&conn);
-        let fingerprint_seed = settings_store::get::<String>(&conn, "fingerprint_seed")
+        let existing_seed = settings_store::get::<String>(&conn, "fingerprint_seed")
             .ok()
             .flatten()
-            .filter(|seed| !seed.trim().is_empty())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let _ = settings_store::set(&conn, "fingerprint_seed", &fingerprint_seed);
+            .filter(|seed| !seed.trim().is_empty());
+        let fingerprint_seed = match existing_seed {
+            Some(seed) => seed,
+            None => {
+                let seed = uuid::Uuid::new_v4().to_string();
+                let _ = settings_store::set(&conn, "fingerprint_seed", &seed);
+                seed
+            }
+        };
+        let settings_saved_raw = settings_store::get_raw(&conn, "app_settings")
+            .ok()
+            .flatten();
+        let cached_ai_key_status = CachedAiKeyStatus::load();
         let untranslatable_hosts: HashSet<String> =
             settings_store::get::<Vec<String>>(&conn, "untranslatable_hosts")
                 .ok()
@@ -324,6 +388,7 @@ impl AppState {
             tab_manager: TabManager::new(),
             downloads: DownloadManager::with_downloads(downloads),
             settings_saved: serde_json::to_value(&settings).unwrap_or_default(),
+            settings_saved_raw,
             settings,
             conn,
             ai_messages: Vec::new(),
@@ -401,6 +466,8 @@ impl AppState {
             untranslatable_hosts,
             translatable_hosts: HashSet::new(),
             session_ad_block_exceptions: Vec::new(),
+            cached_ai_key_status,
+            last_saved_favicons: HashMap::new(),
         }
     }
 
@@ -724,71 +791,104 @@ impl AppState {
     }
 
     pub fn chrome_state_json(&self) -> String {
+        #[derive(serde::Serialize)]
+        struct ChromeStatePayload<'a> {
+            tabs: Vec<TabView<'a>>,
+            workspaces: &'a [crate::browser::workspace::Workspace],
+            workspace_tab_counts: HashMap<String, usize>,
+            active_tab_id: &'a Option<String>,
+            active_workspace_id: &'a str,
+            active_url: &'a str,
+            active_title: &'a str,
+            active_zoom: f64,
+            can_go_back: bool,
+            can_go_fwd: bool,
+            is_loading: bool,
+            settings: crate::config::ChromeAppSettings<'a>,
+            search_engines: &'a [crate::browser::search_engine::SearchEngine],
+            sidebar_collapsed: bool,
+            ai_open: bool,
+            app_open: bool,
+            app_panel_active: &'a Option<String>,
+            bookmarks: &'a [repositories::Bookmark],
+            bookmark_folders: &'a [repositories::BookmarkFolder],
+            bar_order: &'a [crate::ui::events::BarOrderRef],
+            history: &'a [repositories::HistoryEntry],
+            downloads: &'a [crate::browser::downloads::Download],
+            ai_key_status: CachedAiKeyStatus,
+            ad_blocker_active: bool,
+            ad_blocker_site_excepted: bool,
+            ad_blocker_builtin_excepted: bool,
+            ad_blocker_kills: u32,
+            requested_permissions: &'a HashMap<String, BTreeSet<String>>,
+            untranslatable_hosts: &'a HashSet<String>,
+            translatable_hosts: &'a HashSet<String>,
+        }
+
         let active_tab = self.tab_manager.active_tab();
         let workspace_tab_counts = self.tab_manager.workspace_tab_counts();
         let active_url = active_tab.map(|t| t.url.as_str()).unwrap_or("");
         let ad_blocker_active = self.settings.privacy.ad_blocker_enabled;
-        let ad_blocker_builtin_excepted =
-            !active_url.is_empty() && crate::adblock::is_builtin_exception(active_url);
-        let ad_blocker_site_excepted =
-            !active_url.is_empty() && self.ad_blocker_site_excepted(active_url);
-        let tab_views: Vec<TabView> = self
+        let (ad_blocker_builtin_excepted, ad_blocker_site_excepted) = if let Some(host) = active_url
+            .contains("://")
+            .then(|| url::Url::parse(active_url).ok())
+            .flatten()
+            .and_then(|u| u.host_str().map(str::to_string))
+        {
+            let builtin = crate::adblock::is_builtin_exception_host(&host);
+            let excepted = builtin
+                || crate::adblock::host_matches_list(&host, self.ad_block_engine.exceptions())
+                || crate::adblock::host_matches_list(&host, &self.session_ad_block_exceptions);
+            (builtin, excepted)
+        } else {
+            (false, false)
+        };
+        let tabs: Vec<TabView> = self
             .tab_manager
             .active_workspace_tabs()
             .into_iter()
             .map(TabView::from)
             .collect();
-        let mut settings_value = serde_json::to_value(&self.settings).unwrap_or_default();
-        if let Some(nt) = settings_value
-            .get_mut("new_tab")
-            .and_then(|v| v.as_object_mut())
-        {
-            nt.insert(
-                "wallpaper_data".to_string(),
-                serde_json::Value::String(String::new()),
-            );
-        }
-        serde_json::to_string(&serde_json::json!({
-            "tabs": tab_views,
-            "workspaces": &self.tab_manager.workspaces,
-            "workspace_tab_counts": workspace_tab_counts,
-            "active_tab_id": self.tab_manager.active_tab_id,
-            "active_workspace_id": self.tab_manager.active_workspace_id,
-            "active_url": active_url,
-            "active_title": active_tab.map(|t| t.title.as_str()).unwrap_or(""),
-            "active_zoom": self.tab_manager.active_tab_id.as_ref().map(|id| tab_zoom(self, id)).unwrap_or(self.settings.appearance.zoom_level),
-            "can_go_back": active_tab.map(|t| t.nav_back()).unwrap_or(false),
-            "can_go_fwd": active_tab.map(|t| t.nav_forward()).unwrap_or(false),
-            "is_loading": active_tab.map(|t| t.status == crate::browser::tab::TabStatus::Loading).unwrap_or(false),
-            "settings": settings_value,
-            "search_engines": &self.cached_search_engines,
-            "sidebar_collapsed": self.sidebar_collapsed,
-            "ai_open": self.ai_sidebar_open,
-            "app_open": self.app_sidebar_open,
-            "app_panel_active": self.app_panel_active,
-            "bookmarks": &self.cached_bookmarks,
-            "bookmark_folders": &self.cached_bookmark_folders,
-            "bar_order": &self.bookmark_bar_order,
-            "history": &self.cached_history,
-            "downloads": &self.downloads.downloads,
-            "ai_key_status": {
-                "anthropic": keychain::has_api_key("anthropic"),
-                "anthropic_compatible": keychain::has_api_key("anthropic"),
-                "openai": keychain::has_api_key("openai"),
-                "openai_compatible": keychain::has_api_key("openai"),
-                "gemini": keychain::has_api_key("gemini"),
-                "gemini_compatible": keychain::has_api_key("gemini"),
-                "openrouter": keychain::has_api_key("openrouter"),
-            },
-            "ad_blocker_active": ad_blocker_active,
-            "ad_blocker_site_excepted": ad_blocker_site_excepted,
-            "ad_blocker_builtin_excepted": ad_blocker_builtin_excepted,
-            "ad_blocker_kills": self.adblock_page_kills,
-            "requested_permissions": &self.requested_permissions,
-            "untranslatable_hosts": &self.untranslatable_hosts,
-            "translatable_hosts": &self.translatable_hosts,
-        }))
-        .unwrap_or_default()
+        let payload = ChromeStatePayload {
+            tabs,
+            workspaces: &self.tab_manager.workspaces,
+            workspace_tab_counts,
+            active_tab_id: &self.tab_manager.active_tab_id,
+            active_workspace_id: &self.tab_manager.active_workspace_id,
+            active_url,
+            active_title: active_tab.map(|t| t.title.as_str()).unwrap_or(""),
+            active_zoom: self
+                .tab_manager
+                .active_tab_id
+                .as_ref()
+                .map(|id| tab_zoom(self, id))
+                .unwrap_or(self.settings.appearance.zoom_level),
+            can_go_back: active_tab.map(|t| t.nav_back()).unwrap_or(false),
+            can_go_fwd: active_tab.map(|t| t.nav_forward()).unwrap_or(false),
+            is_loading: active_tab
+                .map(|t| t.status == crate::browser::tab::TabStatus::Loading)
+                .unwrap_or(false),
+            settings: self.settings.for_chrome(),
+            search_engines: &self.cached_search_engines,
+            sidebar_collapsed: self.sidebar_collapsed,
+            ai_open: self.ai_sidebar_open,
+            app_open: self.app_sidebar_open,
+            app_panel_active: &self.app_panel_active,
+            bookmarks: &self.cached_bookmarks,
+            bookmark_folders: &self.cached_bookmark_folders,
+            bar_order: &self.bookmark_bar_order,
+            history: &self.cached_history,
+            downloads: &self.downloads.downloads,
+            ai_key_status: self.cached_ai_key_status,
+            ad_blocker_active,
+            ad_blocker_site_excepted,
+            ad_blocker_builtin_excepted,
+            ad_blocker_kills: self.adblock_page_kills,
+            requested_permissions: &self.requested_permissions,
+            untranslatable_hosts: &self.untranslatable_hosts,
+            translatable_hosts: &self.translatable_hosts,
+        };
+        serde_json::to_string(&payload).unwrap_or_default()
     }
 }
 
@@ -1594,7 +1694,6 @@ pub fn handle_chrome_command(
                     state,
                     chrome,
                 );
-                state.push_state_to_chrome(chrome);
             }
             None
         }
@@ -1629,12 +1728,9 @@ pub fn handle_chrome_command(
             handle_save_settings(key, value, state, chrome);
             if should_close_overlay {
                 state.chrome_overlay_open = false;
-                state.push_state_to_chrome(chrome);
                 return Some(TabAction::SyncViews);
             }
-            // Push state first so JS classes (e.g. show-bookmarks-bar) update immediately,
-            // then return SyncViews so layout/clip region also updates.
-            state.push_state_to_chrome(chrome);
+            // handle_save_settings already pushed the updated state to chrome.
             if needs_layout {
                 return Some(TabAction::SyncViews);
             }
@@ -1944,10 +2040,17 @@ pub fn handle_chrome_command(
             let mut entries =
                 repositories::list_history_page(&state.conn, &q, offset, PAGE).unwrap_or_default();
             let has_more = entries.len() as i64 == PAGE;
-            if let Ok(favmap) = repositories::all_favicons(&state.conn) {
-                for e in entries.iter_mut() {
-                    let domain = crate::utils::url::extract_domain(&e.url);
-                    e.favicon = favmap.get(&domain).cloned();
+            if !entries.is_empty() {
+                let domains: Vec<String> = entries
+                    .iter()
+                    .map(|e| crate::utils::url::extract_domain(&e.url))
+                    .collect();
+                let favmap = repositories::favicons_for_domains(
+                    &state.conn,
+                    domains.iter().map(String::as_str),
+                );
+                for (e, domain) in entries.iter_mut().zip(domains.iter()) {
+                    e.favicon = favmap.get(&domain.to_ascii_lowercase()).cloned();
                 }
             }
             let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string());
@@ -4108,12 +4211,8 @@ fn import_passwords_csv(state: &AppState, chrome: &WebView) {
 }
 
 fn push_passwords_list(state: &AppState, chrome: &WebView) {
-    let creds = passwords::list(&state.conn, &state.pwd_key).unwrap_or_default();
-    let items: Vec<serde_json::Value> = creds
-        .iter()
-        .map(|c| serde_json::json!({"id": c.id, "origin": c.origin, "username": c.username}))
-        .collect();
-    let json = serde_json::to_string(&items).unwrap_or_default();
+    let creds = passwords::list_metadata(&state.conn).unwrap_or_default();
+    let json = serde_json::to_string(&creds).unwrap_or_else(|_| "[]".to_string());
     let _ = chrome.evaluate_script(&format!(
         "window.__neura && window.__neura.setPasswords({})",
         json
@@ -4799,22 +4898,30 @@ pub fn handle_app_event_inner(
             if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.favicon = icon.clone();
             }
-            if icon.is_some()
-                && repositories::is_bookmarked(&state.conn, &clean_url).unwrap_or(false)
-            {
-                let _ = repositories::set_bookmark_favicon_for_url(
-                    &state.conn,
-                    &clean_url,
-                    icon.as_deref(),
-                );
-                state.cached_bookmarks =
-                    repositories::list_bookmarks(&state.conn).unwrap_or_default();
+            let is_bm = state.cached_bookmarks.iter().any(|b| b.url == clean_url);
+            if let Some(icon_str) = icon.as_deref() {
+                if is_bm
+                    && state
+                        .cached_bookmarks
+                        .iter()
+                        .any(|b| b.url == clean_url && b.favicon.as_deref() != Some(icon_str))
+                {
+                    let _ = repositories::set_bookmark_favicon_for_url(
+                        &state.conn,
+                        &clean_url,
+                        Some(icon_str),
+                    );
+                    for bm in &mut state.cached_bookmarks {
+                        if bm.url == clean_url {
+                            bm.favicon = Some(icon_str.to_string());
+                        }
+                    }
+                }
             }
             if was_loading {
                 state.tab_manager.set_tab_loading(&tab_id, true);
             }
             if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
-                let is_bm = repositories::is_bookmarked(&state.conn, &clean_url).unwrap_or(false);
                 let _ = chrome.evaluate_script(&format!(
                     "window.__neura && window.__neura.setBookmarked({})",
                     is_bm
@@ -4843,11 +4950,21 @@ pub fn handle_app_event_inner(
             {
                 if let Some(ic) = icon_for_store.as_deref() {
                     let domain = crate::utils::url::extract_domain(&clean_url);
-                    let _ = repositories::set_favicon(&state.conn, &domain, ic);
-                    let cached =
-                        repositories::favicon_cached(&state.conn, &domain, ic).unwrap_or(false);
-                    if !cached && ic.starts_with("http") {
-                        cache_icon = Some((domain, ic.to_string(), clean_url.clone()));
+                    let already_saved = state
+                        .last_saved_favicons
+                        .get(&domain)
+                        .map(|prev| prev == ic)
+                        .unwrap_or(false);
+                    if !already_saved {
+                        let _ = repositories::set_favicon(&state.conn, &domain, ic);
+                        state
+                            .last_saved_favicons
+                            .insert(domain.clone(), ic.to_string());
+                        let cached =
+                            repositories::favicon_cached(&state.conn, &domain, ic).unwrap_or(false);
+                        if !cached && ic.starts_with("http") {
+                            cache_icon = Some((domain, ic.to_string(), clean_url.clone()));
+                        }
                     }
                 }
                 let last = state.history_last_saved.get(&tab_id).cloned();
@@ -5967,6 +6084,7 @@ fn handle_save_settings(
                         }
                     }
                 }
+                state.refresh_ai_key_status();
                 if save_failed {
                     let _ = chrome.evaluate_script(
                         "window.__neura && window.__neura.showError('Some API keys could not be saved')",
@@ -6020,7 +6138,6 @@ fn handle_save_settings(
             if let Some(v) = value.as_bool() {
                 state.settings.privacy.ad_blocker_enabled = v;
                 state.ad_block_engine.set_enabled(v);
-                state.save_settings();
             }
         }
         "https_only" => {
@@ -6450,6 +6567,9 @@ fn ai_provider_for_model(model: &str) -> Option<&'static str> {
 
 fn get_search_url(state: &AppState) -> String {
     let engine_id = &state.settings.search.default_engine;
+    if let Some(engine) = state.cached_search_engines.iter().find(|e| e.is_default) {
+        return engine.url_template.clone();
+    }
     if let Ok(Some(engine)) = repositories::get_default_search_engine(&state.conn) {
         return engine.url_template;
     }
@@ -6469,15 +6589,21 @@ fn resolve_navigation_url(input: &str, state: &AppState) -> String {
 
 fn resolve_navigation_url_with_policy(input: &str, state: &AppState, https_only: bool) -> String {
     if state.settings.search.site_shortcuts_enabled {
-        if let Ok(engines) = repositories::list_search_engines(&state.conn) {
-            if let Some((_, url)) = crate::browser::search_engine::SearchEngine::resolve_shortcut(
-                input.trim(),
-                &engines,
-            ) {
-                let url =
-                    crate::browser::search_engine::add_google_context(&url, &state.settings.region);
-                return secure_nav_url_with_policy(&url, https_only);
-            }
+        let engines_slice: &[crate::browser::search_engine::SearchEngine];
+        let fallback_engines;
+        if !state.cached_search_engines.is_empty() {
+            engines_slice = &state.cached_search_engines;
+        } else {
+            fallback_engines = repositories::list_search_engines(&state.conn).unwrap_or_default();
+            engines_slice = &fallback_engines;
+        }
+        if let Some((_, url)) = crate::browser::search_engine::SearchEngine::resolve_shortcut(
+            input.trim(),
+            engines_slice,
+        ) {
+            let url =
+                crate::browser::search_engine::add_google_context(&url, &state.settings.region);
+            return secure_nav_url_with_policy(&url, https_only);
         }
     }
     let search_url = get_search_url(state);

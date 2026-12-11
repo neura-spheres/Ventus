@@ -27,7 +27,6 @@ use tao::platform::windows::{
 use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 
 use app::{handle_app_event_inner, tab_zoom, AppState, DownloadCtl, TabAction};
-use image::GenericImageView;
 use storage::{cookie_store, database, migrations, repositories, settings_store};
 use ui::chrome::chrome_html;
 use ui::events::{AppEvent, ChromeCommand};
@@ -450,12 +449,8 @@ pub fn run() {
     let win_w = settings.window_width;
     let win_h = settings.window_height;
 
-    static LOGO_PNG: &[u8] = include_bytes!("../../public/ventus.png");
-    let window_icon = image::load_from_memory(LOGO_PNG).ok().and_then(|img| {
-        let img = img.resize(32, 32, image::imageops::FilterType::Lanczos3);
-        let (w, h) = img.dimensions();
-        tao::window::Icon::from_rgba(img.to_rgba8().into_raw(), w, h).ok()
-    });
+    let window_icon =
+        tao::window::Icon::from_rgba(ui::assets::window_icon_32_rgba().to_vec(), 32, 32).ok();
 
     let mut window_builder = WindowBuilder::new()
         .with_title("Ventus")

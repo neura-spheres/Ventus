@@ -37,28 +37,64 @@ impl ChromeRows {
 }
 
 pub fn chrome_html() -> String {
-    let logo = crate::ui::assets::logo_data_url();
-    let logo_text_white = crate::ui::assets::logo_text_white_data_url();
-    let logo_text_black = crate::ui::assets::logo_text_black_data_url();
-    let google_sans = crate::ui::assets::google_sans_font_data_url();
-    let version = crate::version::APP_VERSION;
-    let html = include_str!("chrome.html");
-    html.replace("__LOGO_URL__", &logo)
-        .replace("__LOGO_TEXT_WHITE__", &logo_text_white)
-        .replace("__LOGO_TEXT_BLACK__", &logo_text_black)
-        .replace("__GOOGLE_SANS_WOFF2__", &google_sans)
-        .replace("__APP_VERSION__", version)
-        .replace(
-            "__ENGINE_VERSION__",
-            &wry::webview_version().unwrap_or_else(|_| "unknown".into()),
+    chrome_html_str().to_string()
+}
+
+pub fn chrome_html_str() -> &'static str {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED.get_or_init(|| {
+        let logo = crate::ui::assets::logo_data_url();
+        let logo_text_white = crate::ui::assets::logo_text_white_data_url();
+        let logo_text_black = crate::ui::assets::logo_text_black_data_url();
+        let google_sans = crate::ui::assets::google_sans_font_data_url();
+        let version = crate::version::APP_VERSION;
+        let engine = wry::webview_version().unwrap_or_else(|_| "unknown".into());
+        let html = include_str!("chrome.html");
+        replace_placeholders(
+            html,
+            &[
+                ("__LOGO_URL__", logo),
+                ("__LOGO_TEXT_WHITE__", logo_text_white),
+                ("__LOGO_TEXT_BLACK__", logo_text_black),
+                ("__GOOGLE_SANS_WOFF2__", google_sans),
+                ("__APP_VERSION__", version),
+                ("__ENGINE_VERSION__", engine.as_str()),
+            ],
         )
+    })
+}
+
+fn replace_placeholders(template: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 220_000);
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    let mut last = 0;
+    while i + 2 <= bytes.len() {
+        if bytes[i] == b'_' && bytes[i + 1] == b'_' {
+            let rest = &template[i..];
+            if let Some((needle, value)) = pairs.iter().find(|(k, _)| rest.starts_with(*k)) {
+                out.push_str(&template[last..i]);
+                out.push_str(value);
+                i += needle.len();
+                last = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&template[last..]);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     // A CRLF checkout would otherwise break the assertions that span lines.
-    fn chrome_html() -> String {
-        super::chrome_html().replace("\r\n", "\n")
+    fn chrome_html() -> &'static str {
+        static NORMALIZED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        NORMALIZED
+            .get_or_init(|| super::chrome_html_str().replace("\r\n", "\n"))
+            .as_str()
     }
 
     #[test]

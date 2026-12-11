@@ -1,7 +1,7 @@
-use regex::Regex;
+use regex::{Regex, RegexSet};
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -9,7 +9,15 @@ use std::{
 
 #[derive(Default)]
 struct StrictBlockRules {
-    domains: Vec<String>,
+    domains: HashSet<String>,
+    /// Regex rules restricted to specific request domains, indexed by domain for O(1) lookup.
+    domain_regex_rules: HashMap<String, Vec<usize>>,
+    /// Regex rules whose pattern requires a specific host label (e.g. `^[^:]+:\/\/([^:/]+\.)?foo\.`),
+    /// indexed by lowercase label for O(host labels) lookup.
+    host_label_regex_rules: HashMap<String, Vec<usize>>,
+    /// Remaining global regex rules checked via a single SIMD-prefiltered RegexSet candidate filter.
+    global_regex_set: Option<RegexSet>,
+    global_regex_indices: Vec<usize>,
     regex_rules: Vec<StrictRegexRule>,
 }
 
@@ -75,6 +83,7 @@ fn load_rules() -> StrictBlockRules {
     for id in enabled {
         load_file(&strict_dir.join(format!("{id}.json")), &mut rules);
     }
+    rules.finalize_indexes();
     rules
 }
 
@@ -126,7 +135,6 @@ fn load_file(path: &Path, rules: &mut StrictBlockRules) {
         tracing::warn!("strictblock: failed to parse {}", path.display());
         return;
     };
-    let mut seen_domains: HashSet<String> = rules.domains.iter().cloned().collect();
     for item in items {
         let Some(condition) = item.condition else {
             continue;
@@ -134,15 +142,11 @@ fn load_file(path: &Path, rules: &mut StrictBlockRules) {
         if !applies_to_main_frame(&condition) {
             continue;
         }
-        add_condition(condition, rules, &mut seen_domains);
+        add_condition(condition, rules);
     }
 }
 
-fn add_condition(
-    condition: DnrCondition,
-    rules: &mut StrictBlockRules,
-    seen_domains: &mut HashSet<String>,
-) {
+fn add_condition(condition: DnrCondition, rules: &mut StrictBlockRules) {
     let domains = clean_domains(condition.request_domains.unwrap_or_default());
     let excluded_domains = clean_domains(condition.excluded_request_domains.unwrap_or_default());
     let regex = condition.regex_filter.unwrap_or_default();
@@ -151,8 +155,8 @@ fn add_condition(
     }
     if broad_regex(&regex) && !domains.is_empty() && excluded_domains.is_empty() {
         for domain in domains {
-            if domain.contains('.') && seen_domains.insert(domain.clone()) {
-                rules.domains.push(domain);
+            if domain.contains('.') {
+                rules.domains.insert(domain);
             }
         }
         return;
@@ -210,6 +214,43 @@ fn broad_regex(regex: &str) -> bool {
 }
 
 impl StrictBlockRules {
+    fn finalize_indexes(&mut self) {
+        let mut global_patterns: Vec<String> = Vec::new();
+        for (idx, rule) in self.regex_rules.iter().enumerate() {
+            if !rule.domains.is_empty() {
+                for domain in &rule.domains {
+                    self.domain_regex_rules
+                        .entry(domain.clone())
+                        .or_default()
+                        .push(idx);
+                }
+                continue;
+            }
+            if let Some(bucket) = extract_regex_host_bucket(rule.regex.as_str()) {
+                match bucket {
+                    HostBucket::Domain(domain) => {
+                        self.domain_regex_rules.entry(domain).or_default().push(idx);
+                    }
+                    HostBucket::Label(label) => {
+                        self.host_label_regex_rules
+                            .entry(label)
+                            .or_default()
+                            .push(idx);
+                    }
+                }
+                continue;
+            }
+            global_patterns.push(prefilter_pattern(rule.regex.as_str()));
+            self.global_regex_indices.push(idx);
+        }
+        if !global_patterns.is_empty() {
+            self.global_regex_set = regex::RegexSetBuilder::new(&global_patterns)
+                .size_limit(32 * 1024 * 1024)
+                .build()
+                .ok();
+        }
+    }
+
     fn matches(&self, url: &str) -> bool {
         let Ok(parsed) = url::Url::parse(url) else {
             return false;
@@ -220,13 +261,206 @@ impl StrictBlockRules {
         let Some(host) = parsed.host_str().map(clean_domain) else {
             return false;
         };
-        if domain_matches(&host, &self.domains, false) {
+        if domain_set_matches(&host, &self.domains) {
             return true;
         }
-        self.regex_rules
-            .iter()
-            .any(|rule| rule.matches(parsed.as_str(), &host))
+        let url_str = parsed.as_str();
+        // Check domain-scoped regex rules in O(host labels) instead of scanning all rules.
+        if !self.domain_regex_rules.is_empty() {
+            let mut suffix: &str = &host;
+            loop {
+                if let Some(indices) = self.domain_regex_rules.get(suffix) {
+                    for &idx in indices {
+                        let rule = &self.regex_rules[idx];
+                        if !domain_matches(&host, &rule.excluded_domains, true)
+                            && rule.regex.is_match(url_str)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                match suffix.find('.') {
+                    Some(dot) => suffix = &suffix[dot + 1..],
+                    None => break,
+                }
+            }
+        }
+        // Check host-label-scoped regex rules in O(host labels).
+        if !self.host_label_regex_rules.is_empty() {
+            for label in host.split('.') {
+                if let Some(indices) = self.host_label_regex_rules.get(label) {
+                    for &idx in indices {
+                        let rule = &self.regex_rules[idx];
+                        if !domain_matches(&host, &rule.excluded_domains, true)
+                            && rule.regex.is_match(url_str)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        // Check remaining global regex rules in a single SIMD-prefiltered pass.
+        if let Some(set) = &self.global_regex_set {
+            if set.is_match(url_str) {
+                for match_idx in set.matches(url_str).into_iter() {
+                    let rule = &self.regex_rules[self.global_regex_indices[match_idx]];
+                    if !domain_matches(&host, &rule.excluded_domains, true)
+                        && rule.regex.is_match(url_str)
+                    {
+                        return true;
+                    }
+                }
+            }
+        } else if !self.global_regex_indices.is_empty() {
+            for &idx in &self.global_regex_indices {
+                if self.regex_rules[idx].matches(url_str, &host) {
+                    return true;
+                }
+            }
+        }
+        false
     }
+}
+
+enum HostBucket {
+    Domain(String),
+    Label(String),
+}
+
+/// Extracts a guaranteed host domain or host label from standard uBOL host-anchored regexes
+/// like `^[^:]+:\/\/([^:/]+\.)?example\.com\/.*` or `^[^:]+:\/\/([^:/]+\.)?example\..*`.
+/// Returns `None` if the pattern has top-level alternation or ambiguous host matching.
+fn extract_regex_host_bucket(pattern: &str) -> Option<HostBucket> {
+    if has_top_level_alternation(pattern) {
+        return None;
+    }
+    let rest = pattern
+        .strip_prefix(r"^[^:]+:\/\/([^:/]+\.)?")
+        .or_else(|| pattern.strip_prefix(r"^[^:]+://([^:/]+\.)?"))
+        .or_else(|| pattern.strip_prefix(r"^https?:\/\/([^:/]+\.)?"))
+        .or_else(|| pattern.strip_prefix(r"^https?://([^:/]+\.)?"))?;
+
+    let mut host = String::new();
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'.' {
+            host.push('.');
+            i += 2;
+        } else if b.is_ascii_alphanumeric() || b == b'-' {
+            host.push((b as char).to_ascii_lowercase());
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if host.is_empty() {
+        return None;
+    }
+    let tail = &rest[i..];
+    // If followed immediately by `?`, `*`, `+`, `{`, the last literal character is optional.
+    if tail.starts_with('?')
+        || tail.starts_with('*')
+        || tail.starts_with('+')
+        || tail.starts_with('{')
+    {
+        return None;
+    }
+    // Complete domain followed by explicit path/query/port/end delimiter.
+    let explicit_end = tail.is_empty()
+        || tail.starts_with(r"\/")
+        || tail.starts_with('/')
+        || tail.starts_with(r"\?")
+        || tail.starts_with(':')
+        || tail.starts_with('$');
+    if explicit_end && !host.ends_with('.') && host.contains('.') {
+        let domain = clean_domain(&host);
+        if domain.contains('.') {
+            return Some(HostBucket::Domain(domain));
+        }
+    }
+    // Host label followed by a literal dot (e.g. `topblockchainsolutions\..*` -> label `topblockchainsolutions`).
+    if let Some(stem) = host.strip_suffix('.') {
+        let label = stem.rsplit('.').next().unwrap_or("");
+        if label.len() >= 3 {
+            return Some(HostBucket::Label(label.to_string()));
+        }
+    }
+    None
+}
+
+fn has_top_level_alternation(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut depth = 0usize;
+    let mut in_class = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'[' if !in_class => {
+                in_class = true;
+                i += 1;
+            }
+            b']' if in_class => {
+                in_class = false;
+                i += 1;
+            }
+            b'(' if !in_class => {
+                depth += 1;
+                i += 1;
+            }
+            b')' if !in_class => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'|' if !in_class && depth == 0 => return true,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// Strips redundant leading `^.*` / `^.*?` and trailing `.*` from single-branch URL regexes
+/// so `RegexSet` can engage its SIMD literal prefilter. Only used as a candidate prefilter
+/// before verifying against the exact original `Regex`.
+fn prefilter_pattern(pattern: &str) -> String {
+    if has_top_level_alternation(pattern) {
+        return pattern.to_string();
+    }
+    let mut s = pattern;
+    if let Some(rest) = s.strip_prefix("^.*?") {
+        s = rest;
+    } else if let Some(rest) = s.strip_prefix("^.*") {
+        s = rest;
+    }
+    if let Some(rest) = s.strip_suffix(".*") {
+        if !rest.ends_with('\\') && !rest.is_empty() {
+            s = rest;
+        }
+    }
+    s.to_string()
+}
+
+fn domain_set_matches(host: &str, domains: &HashSet<String>) -> bool {
+    if domains.is_empty() {
+        return false;
+    }
+    if domains.contains(host) {
+        return true;
+    }
+    let mut suffix = host;
+    while let Some(dot) = suffix.find('.') {
+        suffix = &suffix[dot + 1..];
+        if !suffix.contains('.') {
+            break;
+        }
+        if domains.contains(suffix) {
+            return true;
+        }
+    }
+    false
 }
 
 impl StrictRegexRule {
@@ -281,8 +515,8 @@ mod tests {
     #[test]
     fn domain_rules_match_subdomains_not_similar_names() {
         let rules = StrictBlockRules {
-            domains: vec!["tracking.example".into()],
-            regex_rules: Vec::new(),
+            domains: HashSet::from(["tracking.example".into()]),
+            ..Default::default()
         };
         assert!(rules.matches("https://tracking.example/"));
         assert!(rules.matches("https://sub.tracking.example/"));

@@ -122,32 +122,37 @@ impl TabManager {
 
     pub fn active_workspace_tabs(&self) -> Vec<&Tab> {
         let ws_id = self.active_workspace_id.as_str();
-        let mut pinned: Vec<&Tab> = self
-            .tabs
-            .iter()
-            .filter(|t| t.workspace_id == ws_id && t.pinned)
-            .collect();
-        let regular: Vec<&Tab> = self
-            .tabs
-            .iter()
-            .filter(|t| t.workspace_id == ws_id && !t.pinned)
-            .collect();
+        let mut pinned = Vec::new();
+        let mut regular = Vec::with_capacity(self.tabs.len());
+        for t in &self.tabs {
+            if t.workspace_id == ws_id {
+                if t.pinned {
+                    pinned.push(t);
+                } else {
+                    regular.push(t);
+                }
+            }
+        }
+        if pinned.is_empty() {
+            return regular;
+        }
+        pinned.reserve(regular.len());
         pinned.extend(regular);
         pinned
     }
 
     pub fn workspace_tab_counts(&self) -> HashMap<String, usize> {
-        self.workspaces
+        let mut counts: HashMap<String, usize> = self
+            .workspaces
             .iter()
-            .map(|ws| {
-                let count = self
-                    .tabs
-                    .iter()
-                    .filter(|tab| tab.workspace_id == ws.id)
-                    .count();
-                (ws.id.clone(), count)
-            })
-            .collect()
+            .map(|ws| (ws.id.clone(), 0))
+            .collect();
+        for tab in &self.tabs {
+            if let Some(c) = counts.get_mut(&tab.workspace_id) {
+                *c += 1;
+            }
+        }
+        counts
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
@@ -180,8 +185,8 @@ impl TabManager {
         let tab = Tab::new(ws_id, url);
         let id = tab.id.clone();
         self.tabs.push(tab);
-        self.active_tab_id = Some(id.clone());
-        self.tabs.iter().find(|t| t.id == id).unwrap()
+        self.active_tab_id = Some(id);
+        self.tabs.last().unwrap()
     }
 
     pub fn close_tab(&mut self, id: &str) -> Option<Tab> {
@@ -195,33 +200,39 @@ impl TabManager {
             }
         }
 
-        let ws_id = self.active_workspace_id.clone();
-        let ws_tabs: Vec<_> = self.workspace_tabs(&ws_id).map(|t| t.id.clone()).collect();
-        if ws_tabs.is_empty() {
-            let new_tab = Tab::new(ws_id, Tab::new_tab_url());
+        let ws_id = self.active_workspace_id.as_str();
+        let closing_active = self.active_tab_id.as_deref() == Some(id);
+        let ws_count = self.tabs.iter().filter(|t| t.workspace_id == ws_id).count();
+        if ws_count == 0 {
+            let new_tab = Tab::new(self.active_workspace_id.clone(), Tab::new_tab_url());
             let new_id = new_tab.id.clone();
             self.tabs.push(new_tab);
             self.active_tab_id = Some(new_id);
-        } else if self.active_tab_id.as_deref() == Some(id) {
-            let new_idx = pos.saturating_sub(1).min(ws_tabs.len() - 1);
-            self.active_tab_id = Some(ws_tabs[new_idx].clone());
+        } else if closing_active {
+            let new_idx = pos.saturating_sub(1).min(ws_count - 1);
+            if let Some(next_id) = self
+                .tabs
+                .iter()
+                .filter(|t| t.workspace_id == ws_id)
+                .nth(new_idx)
+                .map(|t| t.id.clone())
+            {
+                self.active_tab_id = Some(next_id);
+            }
         }
 
         Some(tab)
     }
 
     pub fn switch_tab(&mut self, id: &str) -> bool {
-        if self.tabs.iter().any(|t| t.id == id) {
-            let now = chrono::Utc::now().timestamp_millis();
-            self.touch_active_tab(now);
-            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-                tab.last_active_at = now;
-            }
-            self.active_tab_id = Some(id.to_string());
-            true
-        } else {
-            false
-        }
+        let Some(target_idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        self.touch_active_tab(now);
+        self.tabs[target_idx].last_active_at = now;
+        self.active_tab_id = Some(id.to_string());
+        true
     }
 
     pub fn reopen_closed_tab(&mut self) -> Option<String> {
@@ -275,14 +286,14 @@ impl TabManager {
 
     pub fn visit_tab(&mut self, id: &str, url: &str, title: &str) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-            let same_page = same_page_url(&tab.url, url);
+            let new_title = if title.is_empty() { url } else { title };
+            let keep = might_keep_real_title(new_title, &tab.title) && same_page_url(&tab.url, url);
             if tab.url != url {
                 push_nav_url(&mut tab.back_stack, &tab.url);
                 tab.forward_stack.clear();
             }
             tab.url = url.to_string();
-            let new_title = if title.is_empty() { url } else { title };
-            if !keep_real_title(same_page, new_title, &tab.title) {
+            if !keep {
                 tab.title = new_title.to_string();
             }
             tab.status = crate::browser::tab::TabStatus::Complete;
@@ -293,13 +304,15 @@ impl TabManager {
 
     pub fn replace_tab_nav(&mut self, id: &str, url: &str, title: &str) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-            let same_page = same_page_url(&tab.url, url);
+            let keep = !title.is_empty()
+                && might_keep_real_title(title, &tab.title)
+                && same_page_url(&tab.url, url);
             tab.url = url.to_string();
             if title.is_empty() {
                 if tab.title.is_empty() || tab.title == "New Tab" || is_url_like(&tab.title) {
                     tab.title = url.to_string();
                 }
-            } else if !keep_real_title(same_page, title, &tab.title) {
+            } else if !keep {
                 tab.title = title.to_string();
             }
             tab.status = crate::browser::tab::TabStatus::Complete;
@@ -404,8 +417,8 @@ fn same_page_url(a: &str, b: &str) -> bool {
         && ua.query() == ub.query()
 }
 
-fn keep_real_title(same_page: bool, new_title: &str, current: &str) -> bool {
-    same_page && is_url_like(new_title) && !current.is_empty() && !is_url_like(current)
+fn might_keep_real_title(new_title: &str, current: &str) -> bool {
+    is_url_like(new_title) && !current.is_empty() && !is_url_like(current)
 }
 
 #[cfg(test)]

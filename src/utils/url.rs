@@ -53,20 +53,36 @@ static TRACKING_PARAMS: &[&str] = &[
 /// Strip tracking query parameters and resolve Google redirect URLs.
 /// Returns the cleaned URL; returns the original string unchanged on parse failure.
 pub fn clean_tracking_url(raw: &str) -> String {
+    // Fast path: URLs without a query string cannot have tracking params or Google /url?q=.
+    if !raw.contains('?') {
+        return raw.to_string();
+    }
     let Ok(mut parsed) = Url::parse(raw) else {
         return raw.to_string();
     };
 
     // Resolve Google redirect: google.com/url?q=TARGET
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    if host.ends_with("google.com") && parsed.path() == "/url" {
-        if let Some(target) = parsed
-            .query_pairs()
-            .find(|(k, _)| k == "q")
-            .map(|(_, v)| v.into_owned())
+    if let Some(host) = parsed.host_str() {
+        if parsed.path() == "/url"
+            && host.len() >= 10
+            && host[host.len() - 10..].eq_ignore_ascii_case("google.com")
         {
-            return clean_tracking_url(&target);
+            if let Some(target) = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "q")
+                .map(|(_, v)| v.into_owned())
+            {
+                return clean_tracking_url(&target);
+            }
         }
+    }
+
+    // Fast path: check without allocating if any query param is a tracking param.
+    let has_tracking = parsed
+        .query_pairs()
+        .any(|(k, _)| TRACKING_PARAMS.contains(&k.as_ref()));
+    if !has_tracking {
+        return raw.to_string();
     }
 
     // Strip known tracking params
@@ -75,11 +91,6 @@ pub fn clean_tracking_url(raw: &str) -> String {
         .filter(|(k, _)| !TRACKING_PARAMS.contains(&k.as_ref()))
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
-
-    let total = parsed.query_pairs().count();
-    if kept.len() == total {
-        return raw.to_string(); // nothing to strip
-    }
 
     parsed.query_pairs_mut().clear();
     {

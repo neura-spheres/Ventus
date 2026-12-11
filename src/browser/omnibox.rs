@@ -264,15 +264,25 @@ pub async fn fetch_queries(
     Ok(parse_queries(&json, q))
 }
 
+fn favicon_http_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(crate::version::USER_AGENT)
+        .timeout(std::time::Duration::from_secs(8))
+        .pool_idle_timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
 pub async fn fetch_favicon_data_uri(raw: &str, page_url: &str) -> Result<String> {
     let url = url::Url::parse(raw)?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(anyhow::anyhow!("bad scheme"));
     }
-    let client = reqwest::Client::builder()
-        .user_agent(crate::version::USER_AGENT)
-        .timeout(std::time::Duration::from_secs(8))
-        .build()?;
+    let client = favicon_http_client()?;
     let mut req = client.get(url);
     if page_url.starts_with("http") {
         req = req.header(reqwest::header::REFERER, page_url);
@@ -381,7 +391,7 @@ fn history_site_cands(conn: &Connection, q: &str) -> Vec<Cand> {
     site_cands(rows, q.is_empty())
 }
 
-fn site_cands(rows: Vec<repositories::HistoryCandidate>, recs: bool) -> Vec<Cand> {
+fn site_cands(rows: Vec<repositories::HistoryCandidate>, _recs: bool) -> Vec<Cand> {
     let mut sites: HashMap<String, Cand> = HashMap::new();
     for h in rows {
         let Some((key, url, host)) = site_parts(&h.url) else {
@@ -406,36 +416,29 @@ fn site_cands(rows: Vec<repositories::HistoryCandidate>, recs: bool) -> Vec<Cand
             },
         );
     }
-    let now = now_ms();
-    let mut out: Vec<Cand> = sites.into_values().collect();
-    out.sort_by(|a, b| {
-        site_score(b, now, recs)
-            .partial_cmp(&site_score(a, now, recs))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    out
-}
-
-fn site_score(c: &Cand, now: i64, recs: bool) -> f64 {
-    let age_days = ((now - c.last).max(0) as f64) / 86_400_000.0;
-    let w = if recs { recommend_weight(&c.sub) } else { 1.0 };
-    c.visits.max(1) as f64 * w / (1.0 + age_days / 7.0)
+    sites.into_values().collect()
 }
 
 fn site_cand_for(conn: &Connection, url: &str, now: i64) -> Cand {
     let Some((key, site_url, host)) = site_parts(url) else {
         return raw_cand(url, now);
     };
-    let mut rows = repositories::history_candidates(conn, &host, 300).unwrap_or_default();
-    rows.retain(|h| site_parts(&h.url).map(|p| p.0 == key).unwrap_or(false));
-    if let Some(c) = site_cands(rows, false).into_iter().next() {
-        return c;
+    let rows = repositories::history_candidates_for_host(conn, &host, 300).unwrap_or_default();
+    let mut visits = 0i64;
+    let mut last = 0i64;
+    let mut found = false;
+    for h in rows {
+        if site_parts(&h.url).map(|p| p.0 == key).unwrap_or(false) {
+            visits += h.visits;
+            last = last.max(h.last);
+            found = true;
+        }
     }
     Cand {
         url: site_url,
         title: String::new(),
-        visits: 0,
-        last: now,
+        visits: if found { visits } else { 0 },
+        last: if found { last } else { now },
         kind: "site",
         traffic: 0,
         rank: 0,
@@ -469,13 +472,12 @@ pub fn suggest(
 ) -> Vec<Suggestion> {
     let q = raw_q.trim().to_lowercase();
     let prefs = load_prefs(conn);
-    let icons = load_favicons(conn);
 
     // Empty query = the "Recommendations for you" list. Rank purely by frecency so the
     // genuinely most-visited sites win, drop auth/utility hosts and blocked sites, and
     // float pinned sites to the very top.
     if q.is_empty() {
-        return recommend(conn, &prefs, &icons, limit);
+        return recommend(conn, &prefs, limit);
     }
 
     let assoc = load_assoc(conn);
@@ -500,21 +502,27 @@ pub fn suggest(
         .map(|c| {
             let f = features(&q, c, &learned, now);
             let base = sigmoid(dot(&model.w, &f) + model.b);
-            let key = site_key(&c.url);
-            let pinned = key
-                .as_ref()
-                .map(|k| prefs.pinned.contains(k))
-                .unwrap_or(false);
-            let blocked = key
-                .as_ref()
-                .map(|k| prefs.blocked.contains(k))
-                .unwrap_or(false);
+            let key = if c.kind == "site" && !c.sub.is_empty() {
+                Some(c.sub.as_str())
+            } else {
+                None
+            };
+            let owned_key;
+            let key_ref = match key {
+                Some(k) => Some(k),
+                None => {
+                    owned_key = site_key(&c.url);
+                    owned_key.as_deref()
+                }
+            };
+            let pinned = key_ref.map(|k| prefs.pinned.contains(k)).unwrap_or(false);
+            let blocked = key_ref.map(|k| prefs.blocked.contains(k)).unwrap_or(false);
             Suggestion {
                 url: c.url.clone(),
                 title: c.title.clone(),
                 kind: c.kind.to_string(),
                 score: (base + trend_boost(&q, c, now)).min(0.999),
-                favicon: cand_favicon(c, &icons),
+                favicon: None,
                 sub: c.sub.clone(),
                 pinned,
                 blocked,
@@ -526,37 +534,50 @@ pub fn suggest(
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    uniq(out, limit)
+    let mut final_items = uniq(out, limit);
+    populate_favicons(conn, &mut final_items);
+    final_items
 }
 
 /// Frecency-forward recommendation list for the empty omnibox. Total visit count is the
 /// dominant signal (so the most-visited site wins), softened by recency and learned
 /// host affinity. Pinned sites sort first; blocked + auth/utility hosts are dropped.
-fn recommend(
-    conn: &Connection,
-    prefs: &Prefs,
-    icons: &HashMap<String, String>,
-    limit: usize,
-) -> Vec<Suggestion> {
+fn recommend(conn: &Connection, prefs: &Prefs, limit: usize) -> Vec<Suggestion> {
     let now = now_ms();
     let learned = digest(&load_assoc(conn), "");
     let mut cands = history_site_cands(conn, "");
 
     // A pinned site must show even when it has little or no history.
-    let mut keys: HashSet<String> = cands.iter().filter_map(|c| site_key(&c.url)).collect();
+    let mut keys: HashSet<String> = cands
+        .iter()
+        .filter_map(|c| {
+            if c.kind == "site" && !c.sub.is_empty() {
+                Some(c.sub.clone())
+            } else {
+                site_key(&c.url)
+            }
+        })
+        .collect();
     for site in &prefs.pinned {
         if keys.insert(site.clone()) {
             cands.push(site_cand_for(conn, &format!("https://{site}/"), now));
         }
     }
 
-    let mut scored: Vec<(bool, f64, Suggestion)> = Vec::new();
+    let mut scored: Vec<(bool, f64, Suggestion)> = Vec::with_capacity(cands.len());
     for c in &cands {
-        let Some(key) = site_key(&c.url) else {
-            continue;
+        let owned_key;
+        let key: &str = if c.kind == "site" && !c.sub.is_empty() {
+            &c.sub
+        } else {
+            let Some(k) = site_key(&c.url) else {
+                continue;
+            };
+            owned_key = k;
+            &owned_key
         };
-        let pinned = prefs.pinned.contains(&key);
-        if !pinned && (prefs.blocked.contains(&key) || is_junk_host(&host_of(&c.url))) {
+        let pinned = prefs.pinned.contains(key);
+        if !pinned && (prefs.blocked.contains(key) || is_junk_host(key)) {
             continue;
         }
         let score = rec_score(c, now, &learned);
@@ -568,7 +589,7 @@ fn recommend(
                 title: c.title.clone(),
                 kind: c.kind.to_string(),
                 score,
-                favicon: cand_favicon(c, icons),
+                favicon: None,
                 sub: c.sub.clone(),
                 pinned,
                 blocked: false,
@@ -579,7 +600,37 @@ fn recommend(
         b.0.cmp(&a.0)
             .then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
     });
-    uniq(scored.into_iter().map(|(_, _, s)| s).collect(), limit)
+    let mut final_items = uniq(scored.into_iter().map(|(_, _, s)| s).collect(), limit);
+    populate_favicons(conn, &mut final_items);
+    final_items
+}
+
+fn populate_favicons(conn: &Connection, items: &mut [Suggestion]) {
+    if items.is_empty() {
+        return;
+    }
+    let hosts: Vec<Option<String>> = items
+        .iter()
+        .map(|s| {
+            if s.kind == "site" && !s.sub.is_empty() {
+                Some(s.sub.clone())
+            } else {
+                site_parts(&s.url).map(|(_, _, h)| h)
+            }
+        })
+        .collect();
+    let icons =
+        repositories::favicons_for_domains(conn, hosts.iter().flatten().map(String::as_str));
+    if icons.is_empty() {
+        return;
+    }
+    for (item, host) in items.iter_mut().zip(hosts.iter()) {
+        if let Some(h) = host {
+            if let Some(icon) = icons.get(h) {
+                item.favicon = Some(icon.clone());
+            }
+        }
+    }
 }
 
 fn rec_score(c: &Cand, now: i64, learned: &Learned) -> f64 {
@@ -654,12 +705,13 @@ fn step(
 fn add_trends(cands: &mut Vec<Cand>, trends: &[Trend], q: &str) {
     let mut seen = HashSet::new();
     let mut added = 0;
+    let q_parts: Vec<&str> = q.split_whitespace().collect();
     for (i, t) in trends.iter().enumerate() {
         if added >= TREND_LIMIT {
             return;
         }
         let title = t.title.trim();
-        if title.is_empty() || !trend_matches(q, title, &t.context, &t.source) {
+        if title.is_empty() || !trend_matches_parts(&q_parts, title, &t.context, &t.source) {
             continue;
         }
         let key = title.to_lowercase();
@@ -695,26 +747,39 @@ fn trend_matches(q: &str, title: &str, sub: &str, source: &str) -> bool {
     if q.is_empty() {
         return true;
     }
-    let text = format!("{title} {sub} {source}").to_lowercase();
     let parts: Vec<&str> = q.split_whitespace().collect();
+    trend_matches_parts(&parts, title, sub, source)
+}
+
+fn trend_matches_parts(parts: &[&str], title: &str, sub: &str, source: &str) -> bool {
     if parts.is_empty() {
         return true;
     }
+    let text = format!("{title} {sub} {source}").to_lowercase();
     parts.iter().all(|p| text.contains(p))
 }
 
 fn record_pick(conn: &Connection, q: &str, url: &str, now: i64) {
-    let _ = conn.execute(
+    let Ok(tx) = conn.unchecked_transaction() else {
+        return;
+    };
+    let _ = tx.execute(
         "INSERT INTO omnibox_learn(prefix, url, picks, last_pick) VALUES(?1, ?2, 1, ?3)
          ON CONFLICT(prefix, url) DO UPDATE SET picks = picks + 1, last_pick = ?3",
         params![q, url, now],
     );
-    let _ = conn.execute(
-        "DELETE FROM omnibox_learn WHERE rowid NOT IN (
-            SELECT rowid FROM omnibox_learn ORDER BY picks DESC, last_pick DESC LIMIT ?1
-        )",
-        params![ASSOC_LIMIT],
-    );
+    let count: i64 = tx
+        .query_row("SELECT COUNT(*) FROM omnibox_learn", [], |r| r.get(0))
+        .unwrap_or(0);
+    if count > ASSOC_LIMIT {
+        let _ = tx.execute(
+            "DELETE FROM omnibox_learn WHERE rowid NOT IN (
+                SELECT rowid FROM omnibox_learn ORDER BY picks DESC, last_pick DESC LIMIT ?1
+            )",
+            params![ASSOC_LIMIT],
+        );
+    }
+    let _ = tx.commit();
 }
 
 fn features(q: &str, c: &Cand, learned: &Learned, now: i64) -> [f64; NUM_FEATURES] {
@@ -807,12 +872,12 @@ fn trend_boost(q: &str, c: &Cand, now: i64) -> f64 {
 }
 
 fn uniq(items: Vec<Suggestion>, limit: usize) -> Vec<Suggestion> {
-    let mut out = Vec::new();
-    let mut urls = HashSet::new();
-    let mut rows = HashSet::new();
+    let mut out = Vec::with_capacity(limit);
+    let mut urls = HashSet::with_capacity(limit * 2);
+    let mut rows = HashSet::with_capacity(limit * 2);
     for item in items {
         let uk = url_key(&item.url);
-        let rk = row_key(&item);
+        let rk = row_key(&item, &uk);
         if urls.contains(&uk) || rows.contains(&rk) {
             continue;
         }
@@ -826,16 +891,26 @@ fn uniq(items: Vec<Suggestion>, limit: usize) -> Vec<Suggestion> {
     out
 }
 
-fn row_key(s: &Suggestion) -> String {
+fn row_key(s: &Suggestion, uk: &str) -> String {
     if s.kind == "search" || s.kind == "trend" {
         return format!("search:{}", s.url.trim().to_lowercase());
     }
-    let title = s.title.trim().to_lowercase();
-    let host = host_of(&s.url);
-    if !title.is_empty() && !host.is_empty() {
-        return format!("site:{host}:{title}");
+    let title = s.title.trim();
+    if !title.is_empty() {
+        let host = if !s.sub.is_empty() {
+            s.sub.as_str()
+        } else {
+            ""
+        };
+        if !host.is_empty() {
+            return format!("site:{host}:{}", title.to_lowercase());
+        }
+        let parsed_host = host_of(&s.url);
+        if !parsed_host.is_empty() {
+            return format!("site:{parsed_host}:{}", title.to_lowercase());
+        }
     }
-    url_key(&s.url)
+    uk.to_string()
 }
 
 fn url_key(raw: &str) -> String {
