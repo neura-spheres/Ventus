@@ -80,7 +80,7 @@ const MEDIA_GRACE_MS: i64 = 90_000;
 const DISCARD_FREE_MB: u64 = 512;
 const MAX_PRESERVED_WEBVIEWS: usize = 32;
 const HEAL_CONTENT_EVERY: Duration = Duration::from_millis(750);
-const HEAL_SETTLE_REPEATS: u8 = 6;
+const HEAL_SETTLE_REPEATS: u8 = 2;
 const MAX_DOWNLOAD_RESUMES: u32 = 8;
 // Long enough for a download to announce itself after aborting its navigation.
 const ABORT_RETRY_DELAY: Duration = Duration::from_millis(app::ABORT_RETRY_DELAY_MS);
@@ -195,25 +195,6 @@ fn install_panic_hook(crash_path: std::path::PathBuf, session_id: String) {
 pub fn run() {
     set_app_id();
     utils::logging::init();
-    // Warm the host-info cache once, up front: it must already be populated before the panic
-    // hook (which reads it) can fire, and doing it here keeps every later report/crash read
-    // free of any Win32 work. Also gives every log file a clear hardware banner at the top.
-    let sys = utils::sysinfo::get();
-    tracing::info!(
-        target: "ventus::startup",
-        version = version::APP_VERSION,
-        os = %sys.os,
-        os_build = %sys.os_build,
-        os_display = %sys.os_display,
-        cpu = %sys.cpu,
-        cpu_cores = sys.cpu_cores,
-        ram_total_mb = sys.ram_total_mb,
-        gpu = %sys.gpu,
-        arch = %sys.arch,
-        screen = %sys.screen,
-        monitors = sys.monitors,
-        "Ventus starting — host info"
-    );
 
     let mut cli_url: Option<String> = None;
     let mut new_window = false;
@@ -242,8 +223,30 @@ pub fn run() {
     wait_for_relaunch_parent(wait_for_pid);
     let data_dir = utils::platform::data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
-    notify::register_aumid(&data_dir);
+    // Claim single-instance ownership before host info / AUMID work so secondary launches
+    // (external link clicks, taskbar invocations) hand off and exit immediately.
     let _instance = claim_instance(new_window, cli_url.as_deref(), &data_dir);
+
+    // Warm the host-info cache once, up front: it must already be populated before the panic
+    // hook (which reads it) can fire, and doing it here keeps every later report/crash read
+    // free of any Win32 work. Also gives every log file a clear hardware banner at the top.
+    let sys = utils::sysinfo::get();
+    tracing::info!(
+        target: "ventus::startup",
+        version = version::APP_VERSION,
+        os = %sys.os,
+        os_build = %sys.os_build,
+        os_display = %sys.os_display,
+        cpu = %sys.cpu,
+        cpu_cores = sys.cpu_cores,
+        ram_total_mb = sys.ram_total_mb,
+        gpu = %sys.gpu,
+        arch = %sys.arch,
+        screen = %sys.screen,
+        monitors = sys.monitors,
+        "Ventus starting — host info"
+    );
+    notify::register_aumid(&data_dir);
 
     let worker_threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -360,15 +363,32 @@ pub fn run() {
             return false;
         }
         unsafe {
-            let hwnd = main_hwnd_hook.load(Ordering::SeqCst);
+            let message = (*msg).message;
+            // Fast path: 99%+ of Win32 messages (WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WebView2
+            // internal traffic) are unrelated — return immediately before any Win32 syscalls.
+            if !matches!(
+                message,
+                WM_NCCALCSIZE
+                    | WM_GETMINMAXINFO
+                    | WM_KEYDOWN
+                    | WM_KEYUP
+                    | WM_SYSKEYDOWN
+                    | WM_SYSKEYUP
+            ) {
+                return false;
+            }
+            let hwnd = main_hwnd_hook.load(Ordering::Relaxed);
+            if hwnd == 0 {
+                return false;
+            }
             let msg_hwnd = (*msg).hwnd.0 as isize;
-            let app_msg = hwnd != 0
-                && msg_hwnd != 0
-                && (msg_hwnd == hwnd || IsChild(HWND(hwnd), (*msg).hwnd).as_bool());
-            if hwnd != 0 && msg_hwnd == hwnd && (*msg).message == WM_NCCALCSIZE {
+            if msg_hwnd == 0 {
+                return false;
+            }
+            if msg_hwnd == hwnd && message == WM_NCCALCSIZE {
                 return true;
             }
-            if hwnd != 0 && msg_hwnd == hwnd && (*msg).message == WM_GETMINMAXINFO {
+            if msg_hwnd == hwnd && message == WM_GETMINMAXINFO {
                 let info = (*msg).lParam;
                 if info.0 != 0 {
                     let monitor = MonitorFromWindow(HWND(hwnd), MONITOR_DEFAULTTONEAREST);
@@ -391,19 +411,22 @@ pub fn run() {
                         return true;
                     }
                 }
+                return false;
             }
+            let is_down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            let is_up = message == WM_KEYUP || message == WM_SYSKEYUP;
+            if !is_down && !is_up {
+                return false;
+            }
+            let app_msg = msg_hwnd == hwnd || IsChild(HWND(hwnd), (*msg).hwnd).as_bool();
             if !app_msg {
                 return false;
             }
-            let is_down = (*msg).message == WM_KEYDOWN || (*msg).message == WM_SYSKEYDOWN;
-            let is_up = (*msg).message == WM_KEYUP || (*msg).message == WM_SYSKEYUP;
             let vk = (*msg).wParam.0 as u32;
             if native_inspector::owns_message_window(msg_hwnd) && vk != 0x7b {
                 return false;
             }
-            if is_down || is_up {
-                update_msg_mods(&msg_mods_hook, vk, is_down);
-            }
+            update_msg_mods(&msg_mods_hook, vk, is_down);
             if is_down {
                 let repeat = ((*msg).lParam.0 as u64 & (1 << 30)) != 0;
                 let code = msg_shortcut(vk, msg_mods_hook.load(Ordering::SeqCst), repeat);
@@ -633,7 +656,10 @@ pub fn run() {
     let win_size = window.inner_size();
     #[cfg(windows)]
     if !new_window {
-        cleanup_secondary_webview_profiles(&data_dir);
+        let cleanup_dir = data_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("ventus-profile-cleanup".into())
+            .spawn(move || cleanup_secondary_webview_profiles(&cleanup_dir));
     }
     // Every window uses the one profile, so logins, cookies and site data are shared. Extra
     // windows join the browser process the main window started (same profile, same args).
@@ -1043,36 +1069,47 @@ pub fn run() {
     let mut restore_maximized_after_fullscreen = false;
     let mut custom_maximized = false;
     if cloud::config::is_configured() {
-        if let Ok(Some(refresh_token)) = storage::keychain::get_api_key(cloud::KEYCHAIN_REFRESH_KEY)
-        {
-            let proxy_restore = proxy.clone();
-            let region = state.settings.region.clone();
-            let cached =
-                settings_store::get::<cloud::UserProfile>(&state.conn, cloud::PROFILE_CACHE_KEY)
+        let proxy_restore = proxy.clone();
+        let region = state.settings.region.clone();
+        let cached =
+            settings_store::get::<cloud::UserProfile>(&state.conn, cloud::PROFILE_CACHE_KEY)
+                .ok()
+                .flatten();
+        rt.spawn(async move {
+            let refresh_token = tokio::task::spawn_blocking(|| {
+                storage::keychain::get_api_key(cloud::KEYCHAIN_REFRESH_KEY)
                     .ok()
-                    .flatten();
-            rt.spawn(async move {
-                if let Ok(session) = cloud::auth::refresh(&refresh_token).await {
-                    let (session, profile) =
-                        cloud::finalize_sign_in(session, None, None, region, cached).await;
-                    let pull_session = session.clone();
-                    let _ = proxy_restore.send_event(AppEvent::AuthApplied {
-                        session,
-                        profile,
-                        message: String::new(),
-                    });
-                    let snap = cloud::pull_all(&pull_session).await;
-                    let _ = proxy_restore.send_event(AppEvent::SyncPulled {
-                        bookmarks: snap.bookmarks,
-                        history: snap.history,
-                        settings: snap.settings,
-                    });
-                }
-            });
-        }
+                    .flatten()
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(refresh_token) = refresh_token else {
+                return;
+            };
+            if let Ok(session) = cloud::auth::refresh(&refresh_token).await {
+                let (session, profile) =
+                    cloud::finalize_sign_in(session, None, None, region, cached).await;
+                let pull_session = session.clone();
+                let _ = proxy_restore.send_event(AppEvent::AuthApplied {
+                    session,
+                    profile,
+                    message: String::new(),
+                });
+                let snap = cloud::pull_all(&pull_session).await;
+                let _ = proxy_restore.send_event(AppEvent::SyncPulled {
+                    bookmarks: snap.bookmarks,
+                    history: snap.history,
+                    settings: snap.settings,
+                });
+            }
+        });
     }
     // Periodic proactive cookie snapshot (backs up cookies even between navigations).
     let mut cookie_save_at = Instant::now() + COOKIE_SAVE_EVERY;
+    let mut last_cookie_snap_at: Option<Instant> = None;
+    let mut last_edge_watch_key: Option<((u32, u32), u64, bool, bool, bool, bool, bool, bool)> =
+        None;
     let search_suggestion_client = reqwest::Client::builder()
         .user_agent(crate::version::USER_AGENT)
         .timeout(Duration::from_secs(4))

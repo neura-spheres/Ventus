@@ -3,18 +3,23 @@ use chrono::{DateTime, Utc};
 
 use crate::browser::omnibox::Trend;
 
+fn trends_http_client() -> Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .user_agent(crate::version::USER_AGENT)
+        .timeout(std::time::Duration::from_secs(8))
+        .pool_idle_timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
 pub async fn fetch(region: &str) -> Result<Vec<Trend>> {
     let region = clean_region(region);
     let url = format!("https://trends.google.com/trending/rss?geo={region}");
-    let text = reqwest::Client::builder()
-        .user_agent(crate::version::USER_AGENT)
-        .timeout(std::time::Duration::from_secs(8))
-        .build()?
-        .get(url)
-        .send()
-        .await?
-        .text()
-        .await?;
+    let text = trends_http_client()?.get(url).send().await?.text().await?;
     Ok(parse(&text))
 }
 

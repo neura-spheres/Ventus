@@ -228,15 +228,108 @@ fn attach_csp_translate_check(
         Ok(w) => w,
         Err(_) => return,
     };
-    let Ok(wv2) = webview.cast::<ICoreWebView2_2>() else {
+    if webview.cast::<ICoreWebView2_2>().is_err() {
         return;
-    };
+    }
 
+    // Register WebResourceResponseReceived ONLY while a top-level HTTP(S) document response is
+    // pending, and remove it immediately once the document response (or NavigationCompleted) fires.
+    // Leaving it attached forever marshals a cross-process COM IPC callback to the UI thread for
+    // every single image/JS/CSS/XHR/media subresource on every open tab.
     let nav_url = Arc::new(Mutex::new(String::new()));
-    let nav_url_start = Arc::clone(&nav_url);
     let checked = Arc::new(AtomicBool::new(true));
+    let resp_token = Arc::new(Mutex::new(None));
+
+    let nav_url_response = Arc::clone(&nav_url);
+    let checked_response = Arc::clone(&checked);
+    let resp_token_response = Arc::clone(&resp_token);
+    let resp_handler =
+        WebResourceResponseReceivedEventHandler::create(Box::new(move |sender, args| {
+            if checked_response.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let Some(args) = args else {
+                return Ok(());
+            };
+            unsafe {
+                let Ok(request) = args.Request() else {
+                    return Ok(());
+                };
+                let mut uptr = PWSTR::null();
+                if request.Uri(&mut uptr).is_err() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uptr);
+                if !(uri.starts_with("http://") || uri.starts_with("https://")) {
+                    return Ok(());
+                }
+                let Some(key) = doc_url_key(&uri) else {
+                    return Ok(());
+                };
+                let current = nav_url_response
+                    .lock()
+                    .ok()
+                    .map(|value| value.clone())
+                    .unwrap_or_default();
+                if current != key {
+                    return Ok(());
+                }
+                let mut mptr = PWSTR::null();
+                if request.Method(&mut mptr).is_ok() {
+                    let method = take_pwstr(mptr);
+                    if method.eq_ignore_ascii_case("OPTIONS") || method.eq_ignore_ascii_case("HEAD")
+                    {
+                        return Ok(());
+                    }
+                }
+                let Ok(response) = args.Response() else {
+                    return Ok(());
+                };
+                let mut status = 0i32;
+                if response.StatusCode(&mut status).is_ok()
+                    && matches!(status, 300..=399 | 401 | 407)
+                {
+                    return Ok(());
+                }
+                checked_response.store(true, Ordering::Release);
+                if let Some(wv2) = sender.and_then(|s| s.cast::<ICoreWebView2_2>().ok()) {
+                    if let Ok(mut guard) = resp_token_response.lock() {
+                        if let Some(tok) = guard.take() {
+                            let _ = wv2.remove_WebResourceResponseReceived(tok);
+                        }
+                    }
+                }
+
+                let Ok(headers) = response.Headers() else {
+                    return Ok(());
+                };
+                let name_ptr = wv2core::w!("Content-Security-Policy");
+                let mut has = wv2win::Win32::Foundation::BOOL::default();
+                if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
+                    return Ok(());
+                }
+                let mut vptr = PWSTR::null();
+                if headers.GetHeader(name_ptr, &mut vptr).is_err() {
+                    return Ok(());
+                }
+                let csp = take_pwstr(vptr);
+                if app::csp_blocks_translate(&csp) {
+                    if let Some(host) = url::Url::parse(&uri)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
+                    {
+                        let _ =
+                            proxy.send_event(AppEvent::TranslateUnavailable { host, silent: true });
+                    }
+                }
+            }
+            Ok(())
+        }));
+
+    let nav_url_start = Arc::clone(&nav_url);
     let checked_start = Arc::clone(&checked);
-    let start_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+    let resp_token_start = Arc::clone(&resp_token);
+    let start_handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
             return Ok(());
         };
@@ -249,11 +342,31 @@ fn attach_csp_translate_check(
                     *current = key;
                 }
                 checked_start.store(false, Ordering::Release);
+                if let Some(wv2) = sender.and_then(|s| s.cast::<ICoreWebView2_2>().ok()) {
+                    if let Ok(mut guard) = resp_token_start.lock() {
+                        if guard.is_none() {
+                            let mut tok = Default::default();
+                            if wv2
+                                .add_WebResourceResponseReceived(&resp_handler, &mut tok)
+                                .is_ok()
+                            {
+                                *guard = Some(tok);
+                            }
+                        }
+                    }
+                }
             } else {
                 if let Ok(mut current) = nav_url_start.lock() {
                     current.clear();
                 }
                 checked_start.store(true, Ordering::Release);
+                if let Some(wv2) = sender.and_then(|s| s.cast::<ICoreWebView2_2>().ok()) {
+                    if let Ok(mut guard) = resp_token_start.lock() {
+                        if let Some(tok) = guard.take() {
+                            let _ = wv2.remove_WebResourceResponseReceived(tok);
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -264,91 +377,23 @@ fn attach_csp_translate_check(
     }
 
     let checked_done = Arc::clone(&checked);
-    let done_handler = NavigationCompletedEventHandler::create(Box::new(move |_sender, _args| {
+    let resp_token_done = Arc::clone(&resp_token);
+    let done_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, _args| {
         checked_done.store(true, Ordering::Release);
+        unsafe {
+            if let Some(wv2) = sender.and_then(|s| s.cast::<ICoreWebView2_2>().ok()) {
+                if let Ok(mut guard) = resp_token_done.lock() {
+                    if let Some(tok) = guard.take() {
+                        let _ = wv2.remove_WebResourceResponseReceived(tok);
+                    }
+                }
+            }
+        }
         Ok(())
     }));
     let mut done_token = Default::default();
     unsafe {
         let _ = webview.add_NavigationCompleted(&done_handler, &mut done_token);
-    }
-
-    let nav_url_response = Arc::clone(&nav_url);
-    let handler = WebResourceResponseReceivedEventHandler::create(Box::new(move |_sender, args| {
-        if checked.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let Some(args) = args else {
-            return Ok(());
-        };
-        unsafe {
-            let Ok(request) = args.Request() else {
-                return Ok(());
-            };
-            let mut uptr = PWSTR::null();
-            if request.Uri(&mut uptr).is_err() {
-                return Ok(());
-            }
-            let uri = take_pwstr(uptr);
-            if !(uri.starts_with("http://") || uri.starts_with("https://")) {
-                return Ok(());
-            }
-            let Some(key) = doc_url_key(&uri) else {
-                return Ok(());
-            };
-            let current = nav_url_response
-                .lock()
-                .ok()
-                .map(|value| value.clone())
-                .unwrap_or_default();
-            if current != key {
-                return Ok(());
-            }
-            let mut mptr = PWSTR::null();
-            if request.Method(&mut mptr).is_ok() {
-                let method = take_pwstr(mptr);
-                if method.eq_ignore_ascii_case("OPTIONS") || method.eq_ignore_ascii_case("HEAD") {
-                    return Ok(());
-                }
-            }
-            let Ok(response) = args.Response() else {
-                return Ok(());
-            };
-            let mut status = 0i32;
-            if response.StatusCode(&mut status).is_ok()
-                && matches!(status, 300..=399 | 401 | 407)
-            {
-                return Ok(());
-            }
-            checked.store(true, Ordering::Release);
-
-            let Ok(headers) = response.Headers() else {
-                return Ok(());
-            };
-            let name_ptr = wv2core::w!("Content-Security-Policy");
-            let mut has = wv2win::Win32::Foundation::BOOL::default();
-            if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
-                return Ok(());
-            }
-            let mut vptr = PWSTR::null();
-            if headers.GetHeader(name_ptr, &mut vptr).is_err() {
-                return Ok(());
-            }
-            let csp = take_pwstr(vptr);
-            if app::csp_blocks_translate(&csp) {
-                if let Some(host) = url::Url::parse(&uri)
-                    .ok()
-                    .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
-                {
-                    let _ = proxy.send_event(AppEvent::TranslateUnavailable { host, silent: true });
-                }
-            }
-        }
-        Ok(())
-    }));
-    let mut token = Default::default();
-    unsafe {
-        let _ = wv2.add_WebResourceResponseReceived(&handler, &mut token);
     }
 }
 

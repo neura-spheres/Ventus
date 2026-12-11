@@ -1942,12 +1942,73 @@ fn set_window_shadow(window: &tao::window::Window, enabled: bool) {
 fn set_window_shadow(_window: &tao::window::Window, _enabled: bool) {}
 
 #[cfg(windows)]
+thread_local! {
+    static LAST_BG_BRUSH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static LAST_AFFINITY: std::cell::Cell<Option<(isize, bool)>> = const { std::cell::Cell::new(None) };
+    static LAST_CHROME_BOUNDS: std::cell::Cell<Option<(isize, u32, u32)>> = const { std::cell::Cell::new(None) };
+    static LAST_CHROME_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static LAST_DEVTOOLS_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static LAST_CHROME_CLIP: std::cell::RefCell<Option<ChromeClipCacheKey>> = const { std::cell::RefCell::new(None) };
+    static LAST_CONTENT_CLIP: std::cell::RefCell<HashMap<isize, (u32, u32, u32)>> = std::cell::RefCell::new(HashMap::new());
+    static LAST_CONTENT_BOUNDS: std::cell::RefCell<HashMap<isize, (i32, i32, i32, i32)>> = std::cell::RefCell::new(HashMap::new());
+    static LAST_CONTENT_VISIBLE: std::cell::RefCell<HashMap<isize, bool>> = std::cell::RefCell::new(HashMap::new());
+    static LAST_FULLSCREEN_SENT: std::cell::RefCell<HashMap<isize, bool>> = std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+struct ChromeClipCacheKey {
+    hwnd: isize,
+    window_w: u32,
+    window_h: u32,
+    sidebar_w: u32,
+    toolbar_h: u32,
+    ai_sidebar_w: u32,
+    ai_open: bool,
+    overlay_open: bool,
+    app_w: u32,
+    app_open: bool,
+    app_header_h: u32,
+    app_body_chrome_owned: bool,
+    floating_rects: Vec<(i32, i32, i32, i32, i32, bool)>,
+}
+
+fn reset_chrome_layout_caches() {
+    #[cfg(windows)]
+    {
+        LAST_CHROME_BOUNDS.with(|c| c.set(None));
+        LAST_CHROME_LAYOUT_JS.with(|c| c.borrow_mut().clear());
+        LAST_DEVTOOLS_LAYOUT_JS.with(|c| c.borrow_mut().clear());
+        LAST_CHROME_CLIP.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+fn clear_content_hwnd_caches(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        LAST_CONTENT_CLIP.with(|c| c.borrow_mut().remove(&hwnd));
+        LAST_CONTENT_BOUNDS.with(|c| c.borrow_mut().remove(&hwnd));
+        LAST_CONTENT_VISIBLE.with(|c| c.borrow_mut().remove(&hwnd));
+        LAST_FULLSCREEN_SENT.with(|c| c.borrow_mut().remove(&hwnd));
+    }
+    #[cfg(not(windows))]
+    let _ = hwnd;
+}
+
+fn clear_all_content_visibility_cache() {
+    #[cfg(windows)]
+    {
+        LAST_CONTENT_VISIBLE.with(|c| c.borrow_mut().clear());
+    }
+}
+
+#[cfg(windows)]
 fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
     use windows::Win32::{
         Foundation::{BOOL, COLORREF, HWND},
         Graphics::{
             Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE,
-            Gdi::{CreateSolidBrush, InvalidateRect},
+            Gdi::{CreateSolidBrush, DeleteObject, InvalidateRect, HGDIOBJ},
         },
         UI::WindowsAndMessaging::{SetClassLongPtrW, GET_CLASS_LONG_INDEX},
     };
@@ -1962,6 +2023,12 @@ fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
         let hwnd = HWND(window.hwnd());
         let brush = CreateSolidBrush(COLORREF(color));
         SetClassLongPtrW(hwnd, GET_CLASS_LONG_INDEX(-10i32), brush.0 as isize);
+        LAST_BG_BRUSH.with(|prev| {
+            let old = prev.replace(brush.0 as isize);
+            if old != 0 && old != brush.0 as isize {
+                let _ = DeleteObject(HGDIOBJ(old));
+            }
+        });
         let _ = InvalidateRect(hwnd, None, true);
     }
 }
@@ -1973,6 +2040,10 @@ fn set_window_theme(_window: &tao::window::Window, _theme: WebViewTheme) {}
 /// Uses WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+). Silently no-ops on older builds.
 #[cfg(windows)]
 fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
+    let unchanged = LAST_AFFINITY.with(|c| c.get() == Some((hwnd_val, protect)));
+    if unchanged {
+        return;
+    }
     use windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
@@ -1984,7 +2055,9 @@ fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
         } else {
             WDA_NONE
         };
-        let _ = SetWindowDisplayAffinity(hwnd, affinity);
+        if SetWindowDisplayAffinity(hwnd, affinity).is_ok() {
+            LAST_AFFINITY.with(|c| c.set(Some((hwnd_val, protect))));
+        }
     }
 }
 
@@ -2072,7 +2145,7 @@ fn sync_content_views(
     if state.minimized {
         let low_memory = state.settings.performance.memory_saver_enabled;
         for wv in content_views.values() {
-            let _ = wv.set_visible(false);
+            set_content_visible_cached(wv, false);
             if low_memory {
                 set_content_memory_low(wv);
             }
@@ -2091,9 +2164,8 @@ fn sync_content_views(
             set_content_bounds(wv, layout.content);
             if !resize_only {
                 set_content_memory_normal(wv);
-                let _ = wv.set_visible(true);
-                let js = format!("window.__neuraContentFullscreen={}", state.content_fullscreen);
-                eval_page(wv, &js);
+                set_content_visible_cached(wv, true);
+                sync_content_fullscreen_flag(wv, state.content_fullscreen);
             }
         }
     }
@@ -2107,13 +2179,49 @@ fn sync_content_views(
         if (id == active_id && !active_is_neura_page) || held == Some(id.as_str()) {
             continue;
         }
-        let _ = wv.set_visible(false);
+        set_content_visible_cached(wv, false);
     }
+}
+
+fn set_content_visible_cached(wv: &WebView, visible: bool) {
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        let unchanged = LAST_CONTENT_VISIBLE.with(|c| c.borrow().get(&hwnd).copied() == Some(visible));
+        if unchanged {
+            return;
+        }
+        if wv.set_visible(visible).is_ok() {
+            LAST_CONTENT_VISIBLE.with(|c| {
+                c.borrow_mut().insert(hwnd, visible);
+            });
+        }
+        return;
+    }
+    let _ = wv.set_visible(visible);
+}
+
+fn sync_content_fullscreen_flag(wv: &WebView, fullscreen: bool) {
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        let unchanged = LAST_FULLSCREEN_SENT.with(|c| c.borrow().get(&hwnd).copied() == Some(fullscreen));
+        if unchanged {
+            return;
+        }
+        LAST_FULLSCREEN_SENT.with(|c| {
+            c.borrow_mut().insert(hwnd, fullscreen);
+        });
+    }
+    let js = if fullscreen {
+        "window.__neuraContentFullscreen=true"
+    } else {
+        "window.__neuraContentFullscreen=false"
+    };
+    eval_page(wv, js);
 }
 
 fn set_content_bounds(wv: &WebView, rect: Rect) {
     #[cfg(windows)]
-    if set_content_bounds_win(wv, rect).is_ok() {
+    if set_content_bounds_win(wv, rect, false).is_ok() {
         return;
     }
 
@@ -2121,7 +2229,7 @@ fn set_content_bounds(wv: &WebView, rect: Rect) {
 }
 
 #[cfg(windows)]
-fn set_content_bounds_win(wv: &WebView, rect: Rect) -> anyhow::Result<()> {
+fn set_content_bounds_win(wv: &WebView, rect: Rect, force: bool) -> anyhow::Result<()> {
     use windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER},
@@ -2131,15 +2239,21 @@ fn set_content_bounds_win(wv: &WebView, rect: Rect) -> anyhow::Result<()> {
     let width = rect.width.max(1) as i32;
     let height = rect.height.max(1) as i32;
     unsafe {
+        let Some(hwnd) = webview_hwnd(wv) else {
+            anyhow::bail!("missing webview hwnd");
+        };
+        let key = (rect.x, rect.y, width, height);
+        if !force
+            && LAST_CONTENT_BOUNDS.with(|c| c.borrow().get(&hwnd).copied() == Some(key))
+        {
+            return Ok(());
+        }
         wv.controller().SetBounds(RECT {
             left: 0,
             top: 0,
             right: width,
             bottom: height,
         })?;
-        let Some(hwnd) = webview_hwnd(wv) else {
-            anyhow::bail!("missing webview hwnd");
-        };
         SetWindowPos(
             HWND(hwnd),
             HWND(0),
@@ -2150,6 +2264,9 @@ fn set_content_bounds_win(wv: &WebView, rect: Rect) -> anyhow::Result<()> {
             SWP_NOACTIVATE | SWP_NOZORDER,
         )?;
         let _ = wv.controller().NotifyParentWindowPositionChanged();
+        LAST_CONTENT_BOUNDS.with(|c| {
+            c.borrow_mut().insert(hwnd, key);
+        });
     }
     Ok(())
 }
@@ -2161,13 +2278,30 @@ fn sync_chrome(
     layout: AppLayout,
     window: &tao::window::Window,
 ) {
-    let _ = chrome.set_bounds(Rect {
-        x: 0,
-        y: 0,
-        width: layout.window_w,
-        height: layout.window_h,
-    });
-    let _ = chrome.evaluate_script(&format!(
+    let bounds_changed = {
+        #[cfg(windows)]
+        {
+            let key = (chrome_hwnd.unwrap_or(0), layout.window_w, layout.window_h);
+            LAST_CHROME_BOUNDS.with(|c| c.replace(Some(key)) != Some(key))
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
+    if bounds_changed {
+        let _ = chrome.set_bounds(Rect {
+            x: 0,
+            y: 0,
+            width: layout.window_w,
+            height: layout.window_h,
+        });
+        #[cfg(windows)]
+        if let Some(hwnd) = chrome_hwnd {
+            move_child_window(hwnd, 0, 0, layout.window_w, layout.window_h);
+        }
+    }
+    let layout_js = format!(
         "window.__neura&&window.__neura.setLayout({:.3},{:.3},{:.3},{:.3},{},{},{:.3},{})",
         layout.sidebar_css_w,
         layout.toolbar_css_h,
@@ -2179,29 +2313,69 @@ fn sync_chrome(
         !state.content_fullscreen
             && state.sidebar_clip_w_override.is_some()
             && !matches!(state.settings.appearance.sidebar_mode, config::SidebarMode::AutoHide)
-    ));
-    sync_devtools_layout(chrome, layout);
-    #[cfg(windows)]
-    if let Some(hwnd) = chrome_hwnd {
-        move_child_window(hwnd, 0, 0, layout.window_w, layout.window_h);
+    );
+    let send_layout_js = {
+        #[cfg(windows)]
+        {
+            LAST_CHROME_LAYOUT_JS.with(|c| {
+                let mut prev = c.borrow_mut();
+                if *prev == layout_js {
+                    false
+                } else {
+                    *prev = layout_js.clone();
+                    true
+                }
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
+    if send_layout_js {
+        let _ = chrome.evaluate_script(&layout_js);
     }
+    sync_devtools_layout(chrome, layout);
     sync_chrome_clip(chrome_hwnd, state, layout, window);
 }
 
 fn sync_devtools_layout(chrome: &WebView, layout: AppLayout) {
-    let dock = layout.devtools_header.map(|rect| serde_json::json!({
-        "x": rect.x as f64 / layout.scale_factor,
-        "y": rect.y as f64 / layout.scale_factor,
-        "width": rect.width as f64 / layout.scale_factor,
-        "dividerY": layout.devtools_divider.unwrap().y as f64 / layout.scale_factor,
-        "bottom": (layout.devtools.unwrap().y as f64 + layout.devtools.unwrap().height as f64) / layout.scale_factor,
-    }));
-    let _ = chrome.evaluate_script(&format!(
-        "window.__neura&&window.__neura.setDevtoolsLayout({})",
-        dock.map(|value| value.to_string())
-            .unwrap_or_else(|| "null".into())
-    ));
-
+    let dock_str = match layout.devtools_header {
+        Some(rect) => format!(
+            "{{\"x\":{},\"y\":{},\"width\":{},\"dividerY\":{},\"bottom\":{}}}",
+            rect.x as f64 / layout.scale_factor,
+            rect.y as f64 / layout.scale_factor,
+            rect.width as f64 / layout.scale_factor,
+            layout.devtools_divider.unwrap().y as f64 / layout.scale_factor,
+            (layout.devtools.unwrap().y as f64 + layout.devtools.unwrap().height as f64)
+                / layout.scale_factor,
+        ),
+        None => "null".to_string(),
+    };
+    let send_devtools_js = {
+        #[cfg(windows)]
+        {
+            LAST_DEVTOOLS_LAYOUT_JS.with(|c| {
+                let mut prev = c.borrow_mut();
+                if *prev == dock_str {
+                    false
+                } else {
+                    *prev = dock_str.clone();
+                    true
+                }
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
+    if send_devtools_js {
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura&&window.__neura.setDevtoolsLayout({})",
+            dock_str
+        ));
+    }
 }
 
 fn sync_chrome_clip(
@@ -2608,6 +2782,7 @@ thread_local! {
 }
 
 #[cfg(windows)]
+#[inline(always)]
 fn rounded_rect_sdf(
     fx: f32,
     fy: f32,
@@ -2629,7 +2804,12 @@ fn rounded_rect_sdf(
     };
     let qx = (fx - cx).abs() - (hx - r_eff);
     let qy = (fy - cy).abs() - (hy - r_eff);
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r_eff
+    let outside = if qx > 0.0 && qy > 0.0 {
+        (qx * qx + qy * qy).sqrt()
+    } else {
+        qx.max(qy).max(0.0)
+    };
+    outside + qx.max(qy).min(0.0) - r_eff
 }
 
 #[cfg(windows)]
@@ -2928,10 +3108,30 @@ fn sync_popup_shadow(
                 })
                 .collect();
 
+            // CreateDIBSection zero-initializes pixel memory, so we can skip interior spans
+            // completely (for a typical popup, ~85% of pixels are strictly inside the opaque rect).
+            let single_rect = (pre.len() == 1).then(|| &pre[0]);
             for py in 0..bmp_h {
                 let fy = (by0 + py) as f32 + 0.5;
                 let row_offset = (py * bmp_w) as usize;
-                for px in 0..bmp_w {
+                let skip_span = single_rect.and_then(|r| {
+                    let top_inner = if r.flat_top { r.top } else { r.top + r.rad };
+                    if fy >= top_inner && fy <= r.bottom - r.rad {
+                        let skip_start = ((r.left - bx0 as f32).ceil() as i32).clamp(0, bmp_w);
+                        let skip_end = ((r.right - bx0 as f32).floor() as i32).clamp(skip_start, bmp_w);
+                        (skip_end > skip_start).then_some((skip_start, skip_end))
+                    } else {
+                        None
+                    }
+                });
+                let mut px = 0i32;
+                while px < bmp_w {
+                    if let Some((skip_start, skip_end)) = skip_span {
+                        if px == skip_start {
+                            px = skip_end;
+                            continue;
+                        }
+                    }
                     let fx = (bx0 + px) as f32 + 0.5;
 
                     let mut inside = false;
@@ -2992,11 +3192,11 @@ fn sync_popup_shadow(
                         alpha = 1.0 - (1.0 - alpha) * (1.0 - a);
                     }
 
-                    pixels[row_offset + px as usize] = if inside || alpha <= 0.002 {
-                        0
-                    } else {
-                        ((alpha * 255.0).round().clamp(0.0, 255.0) as u32) << 24
-                    };
+                    if !inside && alpha > 0.002 {
+                        pixels[row_offset + px as usize] =
+                            ((alpha * 255.0).round().clamp(0.0, 255.0) as u32) << 24;
+                    }
+                    px += 1;
                 }
             }
 
@@ -3230,6 +3430,31 @@ fn set_chrome_clip_region(
         toolbar
     }
 
+    let mut sorted_rects: Vec<(i32, i32, i32, i32, i32, bool)> = floating_rects
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height, r.radius, r.flat_top))
+        .collect();
+    sorted_rects.sort_unstable();
+    let cache_key = ChromeClipCacheKey {
+        hwnd,
+        window_w,
+        window_h,
+        sidebar_w,
+        toolbar_h,
+        ai_sidebar_w,
+        ai_open,
+        overlay_open,
+        app_w,
+        app_open,
+        app_header_h,
+        app_body_chrome_owned,
+        floating_rects: sorted_rects,
+    };
+    let unchanged = LAST_CHROME_CLIP.with(|c| c.borrow().as_ref() == Some(&cache_key));
+    if unchanged {
+        return;
+    }
+
     unsafe {
         let spec = ClipSpec {
             window_w,
@@ -3248,10 +3473,22 @@ fn set_chrome_clip_region(
         let region = create_region(spec);
         let _ = SetWindowRgn(HWND(hwnd), region, false);
     }
+    LAST_CHROME_CLIP.with(|c| {
+        *c.borrow_mut() = Some(cache_key);
+    });
 }
 
 #[cfg(windows)]
 fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32) {
+    let key = if cut_w == 0 {
+        (0, 0, 0)
+    } else {
+        (width, height, cut_w)
+    };
+    let unchanged = LAST_CONTENT_CLIP.with(|c| c.borrow().get(&hwnd).copied() == Some(key));
+    if unchanged {
+        return;
+    }
     use windows::Win32::{
         Foundation::HWND,
         Graphics::Gdi::{CreateRectRgn, SetWindowRgn, HRGN},
@@ -3260,6 +3497,9 @@ fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32) {
     unsafe {
         if cut_w == 0 {
             let _ = SetWindowRgn(HWND(hwnd), HRGN(0), false);
+            LAST_CONTENT_CLIP.with(|c| {
+                c.borrow_mut().insert(hwnd, key);
+            });
             return;
         }
         let w = width.max(1) as i32;
@@ -3267,6 +3507,9 @@ fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32) {
         let left = cut_w.min(width).max(1) as i32;
         let region = CreateRectRgn(left, 0, w, h);
         let _ = SetWindowRgn(HWND(hwnd), region, false);
+        LAST_CONTENT_CLIP.with(|c| {
+            c.borrow_mut().insert(hwnd, key);
+        });
     }
 }
 
@@ -3314,7 +3557,16 @@ fn nudge_active_content(
     wake_content_webview(wv);
     let _ = wv.set_visible(false);
     let _ = wv.set_visible(true);
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        LAST_CONTENT_VISIBLE.with(|c| {
+            c.borrow_mut().insert(hwnd, true);
+        });
+    }
     let _ = wv.focus();
+    #[cfg(windows)]
+    let _ = set_content_bounds_win(wv, layout.content, true);
+    #[cfg(not(windows))]
     set_content_bounds(wv, layout.content);
     if let Some(&hwnd) = content_hwnds.get(id) {
         repaint_content_webview(hwnd);

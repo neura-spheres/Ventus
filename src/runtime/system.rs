@@ -431,11 +431,8 @@ fn percent_decode(s: &str) -> Vec<u8> {
 /// blanket 403s some CDNs return for unknown clients. Errors on any non-success status so
 /// the caller can mark the download Failed instead of writing an HTML error page to disk.
 async fn fetch_image_bytes(url: &str, referer: &str) -> anyhow::Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .user_agent(crate::version::USER_AGENT)
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
-    let mut req = client.get(url);
+    let client = shared_http_client().ok_or_else(|| anyhow::anyhow!("http client unavailable"))?;
+    let mut req = client.get(url).timeout(std::time::Duration::from_secs(30));
     if !referer.trim().is_empty() && referer.starts_with("http") {
         req = req.header(reqwest::header::REFERER, referer);
     }

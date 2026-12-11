@@ -254,6 +254,22 @@ async fn cache_notification_icon(icons: Vec<String>) -> String {
     String::new()
 }
 
+/// Shared pooled HTTP client for Ventus background requests (feed, rates, Wikipedia, DDG, icons).
+/// Keeps `cookie_store(false)` (default) so cookies never leak across unrelated origins.
+fn shared_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(crate::version::USER_AGENT)
+                .timeout(Duration::from_secs(10))
+                .pool_idle_timeout(Duration::from_secs(60))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 async fn cache_notification_icon_url(icon: &str) -> Option<String> {
     let url = url::Url::parse(icon).ok()?;
     if url.scheme() == "file" {
@@ -267,16 +283,21 @@ async fn cache_notification_icon_url(icon: &str) -> Option<String> {
         return notification_icon_file_url(&path);
     }
     let bytes = download_notification_icon(icon).await?;
-    write_notification_icon(&path, &bytes)
+    tokio::task::spawn_blocking(move || write_notification_icon(&path, &bytes))
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn download_notification_icon(icon: &str) -> Option<Vec<u8>> {
-    let client = reqwest::Client::builder()
+    let client = shared_http_client()?;
+    let resp = client
+        .get(icon)
         .timeout(Duration::from_secs(3))
-        .user_agent(browser_user_agent())
-        .build()
+        .header(reqwest::header::USER_AGENT, browser_user_agent())
+        .send()
+        .await
         .ok()?;
-    let resp = client.get(icon).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }

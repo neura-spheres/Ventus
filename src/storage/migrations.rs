@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_url ON history(url);
 CREATE INDEX IF NOT EXISTS idx_history_visited ON history(visited_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_url_visited_title ON history(url, visited_at DESC, title);
 
 CREATE TABLE IF NOT EXISTS favicons (
     domain TEXT PRIMARY KEY NOT NULL,

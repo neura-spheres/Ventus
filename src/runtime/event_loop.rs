@@ -18,6 +18,7 @@
                     return;
                 }
                 chrome_ready_done = true;
+                reset_chrome_layout_caches();
                 let js = state.chrome_state_json();
                 let _ = chrome
                     .evaluate_script(&format!("window.__neura&&window.__neura.setState({})", js));
@@ -102,17 +103,16 @@
                 tracing::info!(target: "ventus::feature", action = "load_neura_feed", "feature action");
                 let proxy_feed = proxy_main.clone();
                 rt.spawn(async move {
-                    let client = reqwest::Client::builder()
-                        .user_agent(crate::version::USER_AGENT)
-                        .build();
-                    let res = match client {
-                        Ok(client) => {
+                    let res = match shared_http_client() {
+                        Some(client) => {
                             client
                                 .get("https://feed.neuraspheres.com/api/recent-news?limit=15")
+                                .timeout(std::time::Duration::from_secs(10))
                                 .send()
                                 .await
+                                .map_err(|e| e.to_string())
                         }
-                        Err(e) => Err(e),
+                        None => Err("http client unavailable".to_string()),
                     };
                     match res {
                         Ok(resp) => match resp.json::<serde_json::Value>().await {
@@ -145,16 +145,17 @@
                 tracing::info!(target: "ventus::feature", action = "fetch_currency_rates", "feature action");
                 let proxy_cur = proxy_main.clone();
                 rt.spawn(async move {
-                    let client = reqwest::Client::builder()
-                        .user_agent(crate::version::USER_AGENT)
-                        .timeout(std::time::Duration::from_secs(10))
-                        .build();
-                    let res = match client {
-                        Ok(c) => c.get("https://open.er-api.com/v6/latest/USD").send().await,
-                        Err(e) => Err(e),
+                    let res = match shared_http_client() {
+                        Some(c) => c
+                            .get("https://open.er-api.com/v6/latest/USD")
+                            .timeout(std::time::Duration::from_secs(10))
+                            .send()
+                            .await
+                            .ok(),
+                        None => None,
                     };
                     match res {
-                        Ok(resp) => match resp.json::<serde_json::Value>().await {
+                        Some(resp) => match resp.json::<serde_json::Value>().await {
                             Ok(json) => {
                                 if let Some(rates) = json.get("rates").cloned() {
                                     let _ = proxy_cur
@@ -167,7 +168,7 @@
                                 let _ = proxy_cur.send_event(AppEvent::CurrencyRatesFailed);
                             }
                         },
-                        Err(_) => {
+                        None => {
                             let _ = proxy_cur.send_event(AppEvent::CurrencyRatesFailed);
                         }
                     }
@@ -1048,6 +1049,7 @@
                     );
                     if fatal {
                         chrome_ready_done = false;
+                        reset_chrome_layout_caches();
                         if !reload_chrome_html(&chrome) {
                             tracing::error!(
                                 target: "ventus::content",
@@ -1661,11 +1663,17 @@
                     if state.is_stale_nav_id(tab_id, *nav_id) {
                         return;
                     }
-                    // Snapshot cookies after each page load into our isolated store.
-                    // Skip internal pages and incognito tabs (they never share cookies).
+                    // Snapshot cookies after page loads into our isolated store (throttled so
+                    // redirect chains / rapid browsing don't run full-profile COM cookie dumps
+                    // on the UI thread back-to-back; periodic timer + shutdown still flush all).
                     if !url.starts_with("neura://") && !state.tab_manager.tab_is_incognito(tab_id) {
-                        if let Some(wv) = content_views.get(tab_id.as_str()) {
-                            browser::cookie_manager::trigger_save(wv, cookie_tx.clone());
+                        let due = last_cookie_snap_at
+                            .map_or(true, |t| t.elapsed() >= Duration::from_secs(15));
+                        if due {
+                            if let Some(wv) = content_views.get(tab_id.as_str()) {
+                                last_cookie_snap_at = Some(Instant::now());
+                                browser::cookie_manager::trigger_save(wv, cookie_tx.clone());
+                            }
                         }
                     }
                 }
@@ -1963,12 +1971,8 @@
                         action => (action, None),
                     };
                     if persist_session {
-                        if defer_session {
-                            queue_session_save(&rt, &proxy_main, &mut save_id);
-                        } else {
-                            save_id = 0;
-                            save_session(&state);
-                        }
+                        let _ = defer_session;
+                        queue_session_save(&rt, &proxy_main, &mut save_id);
                     }
                     if matches!(action, TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth) {
                         let layout = AppLayout::calculate(
@@ -2002,26 +2006,55 @@
                         return;
                     }
 
+                    let cover_before = state.content_cover_open;
                     let cover = action_content_cover(&action, &state, &content_views);
                     state.set_content_cover(&chrome, cover);
                     if cover {
                         arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
                     }
-                    apply_layout(
-                        &chrome,
-                        chrome_hwnd,
-                        &content_views,
-                        &state,
-                        &layout_config,
-                        &window,
+                    let pure_non_layout_action = matches!(
+                        action,
+                        TabAction::CacheFavicon { .. }
+                            | TabAction::ResolvePermission { .. }
+                            | TabAction::SendReport(_)
+                            | TabAction::ContentScript(_)
+                            | TabAction::ContentScriptOnTab { .. }
+                            | TabAction::SetTabMuted { .. }
+                            | TabAction::ReadClipboardForOmnibox
+                            | TabAction::WriteClipboardText(_)
+                            | TabAction::EditPageText { .. }
+                            | TabAction::FindInPage { .. }
+                            | TabAction::SetZoom(_)
+                            | TabAction::SetZoomFor { .. }
+                            | TabAction::SetZoomAll(_)
+                            | TabAction::SetDefaultZoom(_)
+                            | TabAction::ExtendLoadWatch { .. }
+                            | TabAction::DownloadControl { .. }
+                            | TabAction::DownloadKeep { .. }
+                            | TabAction::DownloadCancelAll
+                            | TabAction::DownloadUpdate(_)
+                            | TabAction::ApplyUpdate(_)
+                            | TabAction::SaveImageAs { .. }
+                            | TabAction::CopyImageToClipboard { .. }
+                            | TabAction::AppPanelReload
                     );
-                    sync_app_panel_views(
-                        &app_panel_views,
-                        &mut app_panel_suspended,
-                        &state,
-                        &window,
-                        &layout_config,
-                    );
+                    if !pure_non_layout_action || state.content_cover_open != cover_before {
+                        apply_layout(
+                            &chrome,
+                            chrome_hwnd,
+                            &content_views,
+                            &state,
+                            &layout_config,
+                            &window,
+                        );
+                        sync_app_panel_views(
+                            &app_panel_views,
+                            &mut app_panel_suspended,
+                            &state,
+                            &window,
+                            &layout_config,
+                        );
+                    }
                     let layout = AppLayout::calculate(
                         layout_size(&window, &state),
                         window.scale_factor(),
@@ -3295,7 +3328,7 @@
                         if let Some(ref id) = current_active {
                             if let Some(wv) = content_views.get(id) {
                                 if !chrome_owns_content(&state) {
-                                    wake_content_webview(wv);
+                                    let _ = wv.set_visible(true);
                                     let _ = wv.focus();
                                 }
                             }
@@ -3304,8 +3337,12 @@
                                 let is_neura = tab.is_neura_page();
                                 let loading =
                                     tab.status == crate::browser::tab::TabStatus::Loading;
+                                let already_queued = pending_wake_build
+                                    .as_ref()
+                                    .map(|(pid, _)| pid.as_str() == id.as_str())
+                                    .unwrap_or(false);
                                 let missing = tab_needs_content(tab, content_views.contains_key(id));
-                                if missing {
+                                if missing && !already_queued {
                                     state.tab_manager.wake_tab(id);
                                     state.set_content_cover(&chrome, true);
                                     state.push_state_to_chrome(&chrome);
@@ -3331,12 +3368,8 @@
                     }
                 } else {
                     if persist_session {
-                        if defer_session {
-                            queue_session_save(&rt, &proxy_main, &mut save_id);
-                        } else {
-                            save_id = 0;
-                            save_session(&state);
-                        }
+                        let _ = defer_session;
+                        queue_session_save(&rt, &proxy_main, &mut save_id);
                     }
                     if cover_cleared {
                         apply_layout(
@@ -3431,16 +3464,35 @@
                     }
                 }
                 cover_was_open = state.content_cover_open;
-                sync_edge_watch(
-                    &edge_watch,
-                    &state,
-                    AppLayout::calculate(
-                        layout_size(&window, &state),
-                        window.scale_factor(),
-                        &state,
-                        &layout_config,
-                    ),
+                SIDEBAR_AUTO_HIDE_PEEKING.store(
+                    state.sidebar_auto_hide_open && !state.sidebar_pinned,
+                    Ordering::Relaxed,
                 );
+                let ew_size = layout_size(&window, &state);
+                let ew_scale = window.scale_factor().to_bits();
+                let ew_key = (
+                    (ew_size.width, ew_size.height),
+                    ew_scale,
+                    matches!(state.settings.appearance.tab_layout, config::TabLayout::Horizontal),
+                    matches!(state.settings.appearance.sidebar_mode, config::SidebarMode::AutoHide),
+                    state.sidebar_auto_hide_open,
+                    state.sidebar_pinned,
+                    state.content_fullscreen,
+                    state.minimized,
+                );
+                if last_edge_watch_key != Some(ew_key) {
+                    last_edge_watch_key = Some(ew_key);
+                    sync_edge_watch(
+                        &edge_watch,
+                        &state,
+                        AppLayout::calculate(
+                            ew_size,
+                            window.scale_factor(),
+                            &state,
+                            &layout_config,
+                        ),
+                    );
+                }
 
                 let code = shortcut_msg.swap(SC_NONE, Ordering::SeqCst);
                 if code != SC_NONE {
@@ -3560,6 +3612,7 @@
                     if let Some(id) = active_id {
                         if !state.tab_manager.tab_is_incognito(&id) {
                             if let Some(wv) = content_views.get(&id) {
+                                last_cookie_snap_at = Some(Instant::now());
                                 browser::cookie_manager::trigger_save(wv, cookie_tx.clone());
                             }
                         }
