@@ -1111,3 +1111,35 @@ async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
         Some(parts.join("\n\n"))
     }
 }
+
+#[cfg(test)]
+mod page_script_tests {
+    use super::evaluated_value;
+
+    #[test]
+    fn devtools_reply_reads_like_an_execute_script_result() {
+        let ok = r#"{"result":{"type":"object","value":{"total":3}}}"#;
+        assert_eq!(evaluated_value(ok), r#"{"total":3}"#);
+        assert_eq!(evaluated_value(r#"{"result":{"type":"boolean","value":true}}"#), "true");
+        assert_eq!(evaluated_value(r#"{"result":{"type":"undefined"}}"#), "null");
+        let threw = r#"{"result":{"type":"object","value":{}},"exceptionDetails":{}}"#;
+        assert_eq!(evaluated_value(threw), "null");
+    }
+
+    #[test]
+    fn web_pages_never_get_scripts_that_count_as_a_click() {
+        for source in [
+            include_str!("event_loop.rs"),
+            include_str!("layout.rs"),
+            include_str!("native_events.rs"),
+            include_str!("startup.rs"),
+            include_str!("webviews.rs"),
+            include_str!("assistant.rs"),
+        ] {
+            let code: String = source.split_whitespace().collect();
+            // Use eval_page or run_in_page for a web page.
+            assert!(!code.contains("wv.evaluate_script"));
+            assert!(!code.contains(".ExecuteScript("));
+        }
+    }
+}

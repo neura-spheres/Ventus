@@ -2092,10 +2092,8 @@ fn sync_content_views(
             if !resize_only {
                 set_content_memory_normal(wv);
                 let _ = wv.set_visible(true);
-                let _ = wv.evaluate_script(&format!(
-                    "window.__neuraContentFullscreen={}",
-                    state.content_fullscreen
-                ));
+                let js = format!("window.__neuraContentFullscreen={}", state.content_fullscreen);
+                eval_page(wv, &js);
             }
         }
     }

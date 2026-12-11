@@ -55,7 +55,7 @@ fn content_initialization_script(
   // page after such a crash; only a page that really lost something asks to be reloaded.
   try {
     const failed = [];
-    // Not navigator.userActivation: scripts Ventus runs in the page switch that on too.
+    // Not navigator.userActivation: media keys and notification clicks switch that on too.
     let used = false;
     for (const type of ['pointerdown', 'keydown']) {
       window.addEventListener(type, e => { if (e.isTrusted) used = true; }, {capture: true, passive: true});
