@@ -4,7 +4,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
 
-const rust = fs.readFileSync(path.join(__dirname, '../src/runtime/scripts.rs'), 'utf8');
+const rust = fs.readFileSync(path.join(__dirname, '../src/runtime/scripts.rs'), 'utf8')
+  .replace(/\r\n/g, '\n');
 const notificationStart = rust.indexOf('  (() => {\n    const Native = window.Notification;');
 const responseStart = rust.indexOf("  (() => {\n    if (location.origin !== 'https://chatgpt.com') return;");
 const findStart = rust.indexOf('  const findApi =');

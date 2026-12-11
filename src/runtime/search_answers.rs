@@ -300,11 +300,24 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn content_zoom_wheel_runs_before_page_handlers() {
+    fn content_zoom_wheel_yields_to_page_handlers() {
         let script = content_initialization_script(1.0, "", false, "test-seed");
-        assert!(script.contains("window.addEventListener('wheel'"));
-        assert!(script.contains("e.stopImmediatePropagation()"));
-        assert!(!script.contains("document.addEventListener('wheel'"));
+        let start = script.find("window.addEventListener('wheel'").unwrap();
+        let wheel = &script[start..start + script[start..].find("passive").unwrap()];
+        assert!(wheel.contains("if (!e.defaultPrevented) post"));
+        assert!(!wheel.contains("preventDefault()"));
+        assert!(!wheel.contains("Propagation()"));
+    }
+
+    #[test]
+    fn content_zoom_keys_yield_to_page_handlers() {
+        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let keys = &script[script.find("// Zoom keys").unwrap()..];
+        let keys = &keys[..keys.find("}, true);").unwrap()];
+        assert!(keys.contains("window.addEventListener('keydown'"));
+        assert!(keys.contains("if (!e.defaultPrevented) post(zoom)"));
+        assert!(keys.contains("{cmd:'zoom_reset'}"));
+        assert!(!keys.contains("preventDefault()"));
     }
 
     #[test]
@@ -820,6 +833,45 @@ mod shortcut_tests {
         assert_eq!(msg_shortcut(0x54, MOD_CTRL, true), SC_NONE);
         assert_eq!(msg_shortcut(0x54, 0, false), SC_NONE);
     }
+
+    #[test]
+    fn held_tab_keys_keep_repeating() {
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL, true), SC_NEXT_TAB);
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL | MOD_SHIFT, true), SC_PREV_TAB);
+        assert_eq!(msg_shortcut(0x54, MOD_CTRL | MOD_SHIFT, true), SC_REOPEN_TAB);
+        assert_eq!(msg_shortcut(0x09, 0, true), SC_NONE);
+    }
+
+    #[test]
+    fn altgr_never_zooms() {
+        for vk in [0xbb, 0x6b, 0xbd, 0x6d, 0x30, 0x60] {
+            assert_eq!(msg_shortcut(vk, MOD_CTRL | MOD_ALT, false), SC_NONE, "vk {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn pages_cannot_send_fullscreen_or_tab_commands() {
+        let allowed = |json: &str| content_command_allowed(&serde_json::from_str(json).unwrap());
+        for forged in [
+            r#"{"cmd":"toggle_fullscreen"}"#,
+            r#"{"cmd":"content_fullscreen_change","active":true}"#,
+            r#"{"cmd":"begin_spotlight"}"#,
+            r#"{"cmd":"reopen_tab"}"#,
+            r#"{"cmd":"switch_tab_offset","delta":1}"#,
+            r#"{"cmd":"open_history_panel"}"#,
+            r#"{"cmd":"open_downloads_panel"}"#,
+        ] {
+            assert!(!allowed(forged), "{forged}");
+        }
+        for needed in [
+            r#"{"cmd":"content_fullscreen_change","active":false}"#,
+            r#"{"cmd":"zoom_delta","delta":0.1}"#,
+            r#"{"cmd":"zoom_reset"}"#,
+            r#"{"cmd":"sidebar_auto_close"}"#,
+        ] {
+            assert!(allowed(needed), "{needed}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1057,5 +1109,37 @@ async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
         None
     } else {
         Some(parts.join("\n\n"))
+    }
+}
+
+#[cfg(test)]
+mod page_script_tests {
+    use super::evaluated_value;
+
+    #[test]
+    fn devtools_reply_reads_like_an_execute_script_result() {
+        let ok = r#"{"result":{"type":"object","value":{"total":3}}}"#;
+        assert_eq!(evaluated_value(ok), r#"{"total":3}"#);
+        assert_eq!(evaluated_value(r#"{"result":{"type":"boolean","value":true}}"#), "true");
+        assert_eq!(evaluated_value(r#"{"result":{"type":"undefined"}}"#), "null");
+        let threw = r#"{"result":{"type":"object","value":{}},"exceptionDetails":{}}"#;
+        assert_eq!(evaluated_value(threw), "null");
+    }
+
+    #[test]
+    fn web_pages_never_get_scripts_that_count_as_a_click() {
+        for source in [
+            include_str!("event_loop.rs"),
+            include_str!("layout.rs"),
+            include_str!("native_events.rs"),
+            include_str!("startup.rs"),
+            include_str!("webviews.rs"),
+            include_str!("assistant.rs"),
+        ] {
+            let code: String = source.split_whitespace().collect();
+            // Use eval_page or run_in_page for a web page.
+            assert!(!code.contains("wv.evaluate_script"));
+            assert!(!code.contains(".ExecuteScript("));
+        }
     }
 }

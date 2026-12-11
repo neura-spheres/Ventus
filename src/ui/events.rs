@@ -389,9 +389,15 @@ pub enum ChromeCommand {
     ZoomSet {
         level: f64,
     },
-    ZoomReset,
+    // `from_tab` is the content tab that asked; Rust overwrites whatever the page sent.
+    ZoomReset {
+        #[serde(default)]
+        from_tab: Option<String>,
+    },
     ZoomDelta {
         delta: f64,
+        #[serde(default)]
+        from_tab: Option<String>,
     },
     ZoomGlobal {
         level: f64,
@@ -642,7 +648,7 @@ impl ChromeCommand {
             ChromeCommand::InstallUpdate => Some("install_update"),
             ChromeCommand::RestartToUpdate => Some("restart_to_update"),
             ChromeCommand::ZoomSet { .. } => Some("zoom_set"),
-            ChromeCommand::ZoomReset => Some("zoom_reset"),
+            ChromeCommand::ZoomReset { .. } => Some("zoom_reset"),
             ChromeCommand::ZoomDelta { .. } => Some("zoom_delta"),
             ChromeCommand::ZoomGlobal { .. } => Some("zoom_global"),
             ChromeCommand::ToggleFullscreen => Some("toggle_fullscreen"),
@@ -1033,6 +1039,8 @@ pub enum AppEvent {
         call_id: String,
         tab_id: String,
         js: String,
+        /// The script clicks for the user, so the page gets user activation.
+        click: bool,
     },
     /// Content WebView IPC → main thread: result of an AI page-tool JS execution
     AiToolResult {

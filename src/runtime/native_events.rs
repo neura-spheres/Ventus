@@ -394,9 +394,7 @@ fn reload_webview(_wv: &WebView, _url: &str, _bypass_cache: bool) -> bool {
 #[cfg(windows)]
 fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdit) {
     use ui::events::PageTextEdit;
-    use webview2_com::{
-        CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler,
-    };
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 
     let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
         return;
@@ -414,10 +412,9 @@ fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdi
         PageTextEdit::SelectAll => "SelectAll",
     };
     let callback_core = core.clone();
-    let prepared = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
-        status?;
+    let prepared = move |result: String| {
         if result != "true" || unsafe { webview_source(&callback_core) } != source {
-            return Ok(());
+            return;
         }
         let (method, _method_wide) = pcwstr("Input.dispatchKeyEvent");
         let params = serde_json::json!({"type": "rawKeyDown", "commands": [command]}).to_string();
@@ -428,11 +425,13 @@ fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdi
             }
             Ok(())
         }));
-        unsafe { callback_core.CallDevToolsProtocolMethod(method, params, &done) }
-    }));
+        if let Err(error) = unsafe { callback_core.CallDevToolsProtocolMethod(method, params, &done) }
+        {
+            tracing::warn!(target: "ventus::context", %error, "text edit command failed");
+        }
+    };
     let _ = wv.focus();
-    let (script, _script_wide) = pcwstr(&script);
-    if let Err(error) = unsafe { core.ExecuteScript(script, &prepared) } {
+    if let Err(error) = run_in_core(&core, &script, false, prepared) {
         tracing::warn!(target: "ventus::context", %error, "could not prepare text field");
     }
 }
@@ -1058,6 +1057,26 @@ fn is_local_http_host(host: Option<&str>) -> bool {
     matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
 }
 
+/// The content script zooms for unclaimed keys, but never sees keys typed inside a frame or on
+/// a page it does not run on (PDF viewer), so Ventus zooms those itself.
+// shortcut: a frame's own app cannot claim zoom keys; needs a bridge into frames.
+#[cfg(windows)]
+unsafe fn zoom_if_page_cannot(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    code: usize,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) -> windows::core::Result<()> {
+    let script = "(()=>{let a=document.activeElement;\
+         while(a?.shadowRoot?.activeElement)a=a.shadowRoot.activeElement;\
+         return !window.__neuraContentBridgeInstalled\
+         ||/^(IFRAME|FRAME|EMBED|OBJECT)$/.test(a?.tagName)})()";
+    run_in_core(core, script, false, move |result| {
+        if result != "false" {
+            let _ = proxy.send_event(AppEvent::Shortcut { code: code as u32 });
+        }
+    })
+}
+
 #[cfg(windows)]
 fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppEvent>) {
     use webview2_com::{
@@ -1070,7 +1089,7 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
     let controller = wv.controller();
-    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
             return Ok(());
         };
@@ -1100,7 +1119,12 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
                 mods |= MOD_ALT;
             }
             let code = msg_shortcut(vk, mods, repeat);
-            if code != SC_NONE {
+            if matches!(code, SC_ZOOM_IN | SC_ZOOM_OUT | SC_ZOOM_RESET) {
+                // Left unhandled so the page can claim it, as in other browsers.
+                if let Some(sender) = sender {
+                    zoom_if_page_cannot(&sender.CoreWebView2()?, code, proxy.clone())?;
+                }
+            } else if code != SC_NONE {
                 args.SetHandled(true)?;
                 let _ = proxy.send_event(AppEvent::Shortcut { code: code as u32 });
             }

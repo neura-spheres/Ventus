@@ -13,7 +13,7 @@ function pageContextMenu() {
   const window = new EventTarget();
   const document = new EventTarget();
   const start = contentScript.indexOf('  const contextTextField =');
-  const end = contentScript.indexOf('  // Relay native fullscreen changes', start);
+  const end = contentScript.indexOf('  // Audio/video playback detection', start);
   assert(start >= 0 && end > start);
   vm.runInNewContext(contentScript.slice(start, end), {
     window, document, crypto: webcrypto,

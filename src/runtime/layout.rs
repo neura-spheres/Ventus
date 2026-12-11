@@ -1254,12 +1254,13 @@ fn update_msg_mods(mods: &AtomicUsize, vk: u32, down: bool) {
 }
 
 fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
-    if repeat {
-        return SC_NONE;
-    }
     let ctrl = mods & MOD_CTRL != 0;
     let shift = mods & MOD_SHIFT != 0;
     let alt = mods & MOD_ALT != 0;
+    // Holding Ctrl+Tab or Ctrl+Shift+T keeps going, as in other browsers.
+    if repeat && !(ctrl && (vk == 0x09 || (shift && vk == 0x54))) {
+        return SC_NONE;
+    }
     if alt && !ctrl {
         return SC_NONE;
     }
@@ -1291,11 +1292,10 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
             0x52 if shift => SC_HARD_RELOAD,
             0x52 => SC_RELOAD,
             0x74 | 0xa8 => SC_HARD_RELOAD,
-            0xbb if !shift => SC_ZOOM_IN,
-            0x6b if !shift => SC_ZOOM_IN,
-            0xbd if !shift => SC_ZOOM_OUT,
-            0x6d if !shift => SC_ZOOM_OUT,
-            0x30 | 0x60 => SC_ZOOM_RESET,
+            // Not with Alt: AltGr is Ctrl+Alt and types characters, e.g. `}` on AltGr+0.
+            0xbb | 0x6b if !shift && !alt => SC_ZOOM_IN,
+            0xbd | 0x6d if !shift && !alt => SC_ZOOM_OUT,
+            0x30 | 0x60 if !alt => SC_ZOOM_RESET,
             n @ 0x31..=0x39 if !shift => SC_TAB_1 + (n as usize - 0x31),
             n @ 0x61..=0x69 if !shift => SC_TAB_1 + (n as usize - 0x61),
             _ => SC_NONE,
@@ -1517,9 +1517,9 @@ fn run_shortcut(code: usize, proxy: &tao::event_loop::EventLoopProxy<AppEvent>, 
         SC_SETTINGS => Some(ChromeCommand::OpenSettings),
         SC_RELOAD => Some(ChromeCommand::Reload),
         SC_HARD_RELOAD => Some(ChromeCommand::HardReload),
-        SC_ZOOM_IN => Some(ChromeCommand::ZoomDelta { delta: 0.1 }),
-        SC_ZOOM_OUT => Some(ChromeCommand::ZoomDelta { delta: -0.1 }),
-        SC_ZOOM_RESET => Some(ChromeCommand::ZoomReset),
+        SC_ZOOM_IN => Some(ChromeCommand::ZoomDelta { delta: 0.1, from_tab: None }),
+        SC_ZOOM_OUT => Some(ChromeCommand::ZoomDelta { delta: -0.1, from_tab: None }),
+        SC_ZOOM_RESET => Some(ChromeCommand::ZoomReset { from_tab: None }),
         SC_BACK => Some(ChromeCommand::Back),
         SC_FORWARD => Some(ChromeCommand::Forward),
         SC_FULLSCREEN => Some(ChromeCommand::ToggleFullscreen),
@@ -2092,10 +2092,8 @@ fn sync_content_views(
             if !resize_only {
                 set_content_memory_normal(wv);
                 let _ = wv.set_visible(true);
-                let _ = wv.evaluate_script(&format!(
-                    "window.__neuraContentFullscreen={}",
-                    state.content_fullscreen
-                ));
+                let js = format!("window.__neuraContentFullscreen={}", state.content_fullscreen);
+                eval_page(wv, &js);
             }
         }
     }

@@ -104,6 +104,19 @@ fn is_busy_message(msg: &str) -> bool {
     m.contains("0x800700aa") || m.contains("requested resource is in use")
 }
 
+/// What a content page may send through window.ipc without its own handler.
+/// Pages can fake any message, so shortcuts and entering fullscreen stay off this list: Rust
+/// gets those natively (attach_accelerators, attach_fullscreen_handler).
+fn content_command_allowed(cmd: &ChromeCommand) -> bool {
+    matches!(
+        cmd,
+        ChromeCommand::SidebarAutoClose                  // mousemove auto-hide signal
+            | ChromeCommand::ContentFullscreenChange { active: false } // Escape
+            | ChromeCommand::ZoomDelta { .. } // Ctrl+wheel, Ctrl +/-
+            | ChromeCommand::ZoomReset { .. }             // Ctrl+0
+    )
+}
+
 fn build_content_webview_once(
     window: &tao::window::Window,
     tab_id: &str,
@@ -456,16 +469,6 @@ fn build_content_webview_once(
                     }
                     return;
                 }
-                if value.get("cmd").and_then(|v| v.as_str()) == Some("begin_resize") {
-                    let edge = value
-                        .get("edge")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("right")
-                        .to_string();
-                    let _ =
-                        proxy_ipc.send_event(AppEvent::Chrome(ChromeCommand::BeginResize { edge }));
-                    return;
-                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("tab_audio_state") {
                     let playing = value
                         .get("playing")
@@ -525,20 +528,13 @@ fn build_content_webview_once(
             //
             // When adding a new content→Rust command to the content init script, it MUST be
             // added to this whitelist too, otherwise it will be silently ignored here.
-            if let Ok(cmd) = serde_json::from_str::<ChromeCommand>(body) {
-                let allowed = matches!(
-                    cmd,
-                    ChromeCommand::SidebarAutoClose                  // mousemove auto-hide signal
-                        | ChromeCommand::ToggleFullscreen            // F11 inside page content
-                        | ChromeCommand::ContentFullscreenChange { .. } // video-player fullscreen
-                        | ChromeCommand::BeginSpotlight              // Ctrl+T
-                        | ChromeCommand::ReopenTab                   // Ctrl+Shift+T
-                        | ChromeCommand::SwitchTabOffset { .. }
-                        | ChromeCommand::OpenHistoryPanel            // Ctrl+H
-                        | ChromeCommand::OpenDownloadsPanel          // Ctrl+J
-                        | ChromeCommand::ZoomDelta { .. } // Ctrl+wheel zoom
-                );
-                if allowed {
+            if let Ok(mut cmd) = serde_json::from_str::<ChromeCommand>(body) {
+                if content_command_allowed(&cmd) {
+                    if let ChromeCommand::ZoomDelta { from_tab, .. }
+                    | ChromeCommand::ZoomReset { from_tab } = &mut cmd
+                    {
+                        *from_tab = Some(tab_id_ipc.clone());
+                    }
                     let _ = proxy_ipc.send_event(AppEvent::Chrome(cmd));
                 } else {
                     tracing::debug!("blocked untrusted content IPC command");
@@ -682,10 +678,77 @@ fn disable_default_content_context_menu(wv: &WebView) {
     }
 }
 
+// Web pages only get scripts through the functions below. `evaluate_script` and `ExecuteScript`
+// count as a click in the page, which unlocks fullscreen, popups and file pickers.
+
+fn eval_page(wv: &WebView, js: &str) {
+    let _ = run_in_page(wv, js, false, |_| {});
+}
+
+/// For a script that stands for a real click: notification, media key, the AI agent's click.
+fn eval_page_as_click(wv: &WebView, js: &str) {
+    let _ = run_in_page(wv, js, true, |_| {});
+}
+
+/// `done` gets the script's value as JSON, "null" if it has none, as `ExecuteScript` does.
+#[cfg(windows)]
+fn run_in_page(
+    wv: &WebView,
+    js: &str,
+    user_gesture: bool,
+    done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
+    run_in_core(&unsafe { wv.controller().CoreWebView2() }?, js, user_gesture, done)
+}
+
+#[cfg(windows)]
+fn run_in_core(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    js: &str,
+    user_gesture: bool,
+    done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
+    let (method, _method_wide) = pcwstr("Runtime.evaluate");
+    // returnByValue also keeps DevTools from holding on to returned objects.
+    let params = serde_json::json!({
+        "expression": js,
+        "userGesture": user_gesture,
+        "returnByValue": true,
+    });
+    let (params, _params_wide) = pcwstr(&params.to_string());
+    let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |status, reply| {
+            done(if status.is_ok() { evaluated_value(&reply) } else { "null".into() });
+            Ok(())
+        },
+    ));
+    unsafe { core.CallDevToolsProtocolMethod(method, params, &done) }
+}
+
+#[cfg(not(windows))]
+fn run_in_page(
+    view: &WebView,
+    js: &str,
+    _user_gesture: bool,
+    done: impl Fn(String) + Send + 'static,
+) -> wry::Result<()> {
+    view.evaluate_script_with_callback(js, done)
+}
+
+/// The script's value in a DevTools `Runtime.evaluate` reply.
+fn evaluated_value(reply: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(reply)
+        .ok()
+        .filter(|reply| reply.get("exceptionDetails").is_none())
+        .and_then(|reply| reply.get("result")?.get("value").map(|value| value.to_string()))
+        .unwrap_or_else(|| "null".into())
+}
+
 fn wake_content_webview(wv: &WebView) {
     let _ = wv.set_visible(true);
     resume_content_webview(wv);
-    let _ = wv.evaluate_script(
+    eval_page(
+        wv,
         "try{window.focus();window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('resize'));document.dispatchEvent(new Event('visibilitychange'));}catch(_){ }",
     );
 }

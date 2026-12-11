@@ -192,14 +192,13 @@ async fn execute_tool(
         }
         "click_element" => {
             let eid = args["element_id"].as_str().unwrap_or("").to_string();
-            execute_page_js(
-                js_click_element(&tc.id, &eid),
-                &tc.id,
-                &snapshot.tab_id,
-                pending,
-                proxy,
-            )
-            .await
+            let event = AppEvent::AiExecutePageJs {
+                call_id: tc.id.clone(),
+                tab_id: snapshot.tab_id.clone(),
+                js: js_click_element(&tc.id, &eid),
+                click: true,
+            };
+            ask_main_thread(event, &tc.id, pending, proxy).await
         }
         "type_text" => {
             let eid = args["element_id"].as_str().unwrap_or("");
@@ -253,6 +252,7 @@ async fn execute_page_js(
         call_id: call_id.to_string(),
         tab_id: tab_id.to_string(),
         js,
+        click: false,
     };
     ask_main_thread(event, call_id, pending, proxy).await
 }
