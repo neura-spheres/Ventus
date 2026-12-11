@@ -3451,8 +3451,8 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   width:35%;animation:dl-indeterminate 1.1s ease-in-out infinite;
 }
 @keyframes dl-indeterminate{
-  0%{margin-left:-35%}
-  100%{margin-left:100%}
+  0%{transform:translateX(-100%)}
+  100%{transform:translateX(300%)}
 }
 .dl-pi-actions{display:flex;gap:2px;flex-shrink:0;align-items:center;justify-content:flex-end;opacity:.78}
 .dl-panel-item:hover .dl-pi-actions{opacity:1}
@@ -3987,10 +3987,10 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   backdrop-filter:blur(24px) saturate(180%);
   border:1px solid var(--border);border-radius:11px;
   box-shadow:var(--shadow);
-  z-index:1200;opacity:0;pointer-events:none;
-  transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.25,1);
+  z-index:1200;opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.25,1),visibility 0s linear .16s;
 }
-#zoom-toast.visible{opacity:1;transform:translateX(-50%) translateY(0) scale(1)}
+#zoom-toast.visible{opacity:1;visibility:visible;transform:translateX(-50%) translateY(0) scale(1);transition:opacity .16s ease,transform .18s cubic-bezier(.2,.8,.25,1),visibility 0s}
 .zoom-toast-val{font-size:14px;font-weight:600;line-height:1;color:var(--text);
   letter-spacing:.2px;font-variant-numeric:tabular-nums}
 
@@ -6729,23 +6729,31 @@ const TOOLBAR_ACTIONS = [
 // ============================================================
 // IPC  (auto-converts PascalCase cmd to snake_case for Rust)
 // ============================================================
+const _cmdSnakeCache = Object.create(null);
 function send(cmd, data={}) {
-  const sc = cmd.replace(/([A-Z])/g, (m, c, i) => (i > 0 ? '_' : '') + c.toLowerCase());
+  let sc = _cmdSnakeCache[cmd];
+  if (!sc) {
+    sc = cmd.replace(/([A-Z])/g, (m, c, i) => (i > 0 ? '_' : '') + c.toLowerCase());
+    _cmdSnakeCache[cmd] = sc;
+  }
   window.ipc.postMessage(JSON.stringify({cmd: sc, ...data}));
 }
 
+const _chromeOverlayCache = Object.create(null);
 function setChromeOverlay(owner, rect) {
   const visible = !!rect && rect.width > 0 && rect.height > 0;
-  send('SuggestionOverlay', {
-    owner,
-    visible,
-    x: visible ? rect.x : 0,
-    y: visible ? rect.y : 0,
-    width: visible ? rect.width : 0,
-    height: visible ? rect.height : 0,
-    radius: visible ? (rect.radius || 0) : 0,
-    flat_top: !!(visible && rect.flat_top)
-  });
+  const x = visible ? rect.x : 0;
+  const y = visible ? rect.y : 0;
+  const width = visible ? rect.width : 0;
+  const height = visible ? rect.height : 0;
+  const radius = visible ? (rect.radius || 0) : 0;
+  const flat_top = !!(visible && rect.flat_top);
+  const key = visible
+    ? `1|${Math.round(x * 2)}|${Math.round(y * 2)}|${Math.round(width * 2)}|${Math.round(height * 2)}|${Math.round(radius * 2)}|${flat_top ? 1 : 0}`
+    : '0';
+  if (_chromeOverlayCache[owner] === key) return;
+  _chromeOverlayCache[owner] = key;
+  send('SuggestionOverlay', { owner, visible, x, y, width, height, radius, flat_top });
 }
 
 function setChromeOverlayForEl(owner, el, opts = {}) {
@@ -7118,11 +7126,25 @@ function startDevtoolsResize(event) {
   const divider = event.currentTarget;
   divider.setPointerCapture(event.pointerId);
   divider.classList.add('dragging');
+  let resizeRaf = 0;
+  let pendingH = null;
+  const flush = () => {
+    resizeRaf = 0;
+    if (pendingH !== null) {
+      const h = pendingH;
+      pendingH = null;
+      send('ResizeDevtools', {height: h});
+    }
+  };
   const move = e => {
     const layout = window.__ventusDevtoolsLayout;
-    if (layout) send('ResizeDevtools', {height: layout.bottom - e.clientY});
+    if (!layout) return;
+    pendingH = layout.bottom - e.clientY;
+    if (!resizeRaf) resizeRaf = requestAnimationFrame(flush);
   };
   const stop = () => {
+    if (resizeRaf) { cancelAnimationFrame(resizeRaf); resizeRaf = 0; }
+    flush();
     divider.classList.remove('dragging');
     divider.removeEventListener('pointermove', move);
     divider.removeEventListener('pointerup', stop);
@@ -7232,27 +7254,35 @@ window.__neura = {
   },
   appendAiChunk(text, done) {
     if (aiStreamStopped) {
+      if (window._aiStreamRaf) { cancelAnimationFrame(window._aiStreamRaf); window._aiStreamRaf = 0; }
       if (done) finishAiBusy();
       return;
     }
     if (done && !text && !currentStreamEl && !currentThinkingEl && !aiStreamRawText) {
+      if (window._aiStreamRaf) { cancelAnimationFrame(window._aiStreamRaf); window._aiStreamRaf = 0; }
       finishAiBusy();
       return;
     }
     aiStreamRawText += text || '';
-    const parsed = parseAiResponseStream(aiStreamRawText);
-    const finalStarted = !!parsed.final.trim();
-    if (parsed.thinking.trim() || finalStarted || text) removeAiThinkingDots();
-    if (finalStarted || done) removeAiToolStatuses();
-    if (parsed.thinking.trim() && !aiThinkingFrozen) {
-      scheduleThinkingRender(parsed.thinking, !finalStarted && !done, finalStarted || done);
-    }
-    if (finalStarted) {
-      freezeAiThinkingSummary();
-      renderAiFinalAnswer(parsed.final);
-    }
-    scrollAiToBottom();
+    const renderStreamFrame = (isFinal) => {
+      window._aiStreamRaf = 0;
+      if (aiStreamStopped && !isFinal) return;
+      const parsed = parseAiResponseStream(aiStreamRawText);
+      const finalStarted = !!parsed.final.trim();
+      if (parsed.thinking.trim() || finalStarted || aiStreamRawText) removeAiThinkingDots();
+      if (finalStarted || isFinal) removeAiToolStatuses();
+      if (parsed.thinking.trim() && !aiThinkingFrozen) {
+        scheduleThinkingRender(parsed.thinking, !finalStarted && !isFinal, finalStarted || isFinal);
+      }
+      if (finalStarted) {
+        freezeAiThinkingSummary();
+        renderAiFinalAnswer(parsed.final);
+      }
+      scrollAiToBottom();
+    };
     if (done) {
+      if (window._aiStreamRaf) { cancelAnimationFrame(window._aiStreamRaf); window._aiStreamRaf = 0; }
+      renderStreamFrame(true);
       flushThinkingRender();
       freezeAiThinkingSummary();
       if (currentStreamEl) currentStreamEl.classList.remove('ai-streaming-response');
@@ -7262,6 +7292,8 @@ window.__neura = {
       aiStreamRawText = '';
       aiThinkingFrozen = false;
       finishAiBusy();
+    } else if (!window._aiStreamRaf) {
+      window._aiStreamRaf = requestAnimationFrame(() => renderStreamFrame(false));
     }
   },
   appendAiToolCall(label) {
@@ -7315,11 +7347,16 @@ window.__neura = {
   showOnboarding() { openOnboarding(); },
   openFolderModalAndRename(folderId) { openFolderModalAndRename(folderId); },
   updateNavState(canBack, canForward, loading) {
-    document.getElementById('btn-back').disabled = !canBack;
-    document.getElementById('btn-forward').disabled = !canForward;
-    const reloadBtn = document.getElementById('btn-reload');
+    const backBtn = document.getElementById('btn-back');
+    const fwdBtn = document.getElementById('btn-forward');
+    if (backBtn.disabled !== !canBack) backBtn.disabled = !canBack;
+    if (fwdBtn.disabled !== !canForward) fwdBtn.disabled = !canForward;
     setAddressLoading(loading);
-    if (loading) {
+    const nextLoading = !!loading;
+    if (window._lastNavLoading === nextLoading) return;
+    window._lastNavLoading = nextLoading;
+    const reloadBtn = document.getElementById('btn-reload');
+    if (nextLoading) {
       reloadBtn.innerHTML = xIcon(16);
       reloadBtn.onclick = () => nav('Stop');
       reloadBtn.title = 'Stop loading';
@@ -7568,6 +7605,7 @@ window.__neura = {
     if (!tspAiMode || !tspAiTurns.length) return;
     const turn = tspAiTurns[tspAiTurns.length - 1];
     if (done) {
+      if (window._tspAiStreamRaf) { cancelAnimationFrame(window._tspAiStreamRaf); window._tspAiStreamRaf = 0; }
       tspAiStreaming = false;
       turn.done = true;
       // Commit this turn to the conversation history so follow-ups have context.
@@ -7582,10 +7620,17 @@ window.__neura = {
       return;
     }
     turn.a += text;
-    const el = document.querySelector('#tsp-ai-thread .tsp-ai-turn:last-child .tsp-ai-a');
-    if (el) el.innerHTML = renderAiMarkdown(turn.a);
-    const thread = document.getElementById('tsp-ai-thread');
-    if (thread) thread.scrollTop = thread.scrollHeight;
+    if (!window._tspAiStreamRaf) {
+      window._tspAiStreamRaf = requestAnimationFrame(() => {
+        window._tspAiStreamRaf = 0;
+        if (!tspAiMode || !tspAiTurns.length) return;
+        const cur = tspAiTurns[tspAiTurns.length - 1];
+        const el = document.querySelector('#tsp-ai-thread .tsp-ai-turn:last-child .tsp-ai-a');
+        if (el) el.innerHTML = renderAiMarkdown(cur.a);
+        const thread = document.getElementById('tsp-ai-thread');
+        if (thread) thread.scrollTop = thread.scrollHeight;
+      });
+    }
   },
   spotlightAiError(msg) {
     if (!tspAiMode || !tspAiTurns.length) return;
@@ -7615,20 +7660,23 @@ window.__neura = {
 // RENDER
 // ============================================================
 function render() {
+  const settingsOpen = document.getElementById('settings-overlay').classList.contains('open');
   renderWorkspaces();
   renderTabs();
   renderAddressBar();
   syncPermissionPrompt();
   renderIncognitoBadge();
   renderToolbarButtons();
-  renderSearchSettings();
-  renderBookmarks();
+  if (settingsOpen) {
+    renderSearchSettings();
+    renderBookmarks();
+    renderDownloads();
+  }
   if (_activeFolderId) {
     const folder = (state.bookmark_folders || []).find(f => f.id === _activeFolderId);
     if (folder) renderFolderModalBody(_activeFolderId);
     else closeFolderModal();
   }
-  renderDownloads();
   applyNewtabSettings();
   if (document.getElementById('download-panel') && document.getElementById('download-panel').classList.contains('open')) {
     renderDownloadPanel();
@@ -7646,7 +7694,7 @@ function render() {
     placeFolderModal(_activeFolderAnchor);
     syncFolderModalClip();
   });
-  if (document.getElementById('settings-overlay').classList.contains('open')) {
+  if (settingsOpen) {
     populateSettingsPanel();
   }
   window.__neura.updateNavState(!!state.can_go_back, !!state.can_go_fwd, !!state.is_loading);
@@ -7654,7 +7702,6 @@ function render() {
   renderZoomBtn();
   updateTranslateBtn(state.active_url);
   if (siteInfoOpen) renderSiteInfoPopover();
-  _syncAdBlockModal();
   refreshMoreAttention();
   // renderBookmarksBar is called inside applySidebarMode after class toggle
 }
@@ -7868,9 +7915,18 @@ function renderIncognitoBadge() {
   badge.classList.toggle('visible', !!(ws && ws.is_incognito));
 }
 
+let _lastWorkspacesSig = null;
 function renderWorkspaces() {
   const wsList = state.workspaces || [];
   const activeId = state.active_workspace_id;
+  const switcher = document.getElementById('ws-switcher-modal');
+  const switcherOpen = !!(switcher && switcher.classList.contains('open'));
+  const sig = `${activeId || ''}|${wsList.map(w => `${w.id}:${w.name}:${w.icon || ''}:${w.accent_color || ''}:${w.is_incognito ? 1 : 0}`).join(',')}`;
+  if (sig === _lastWorkspacesSig) {
+    if (switcherOpen) renderWsSwitcher();
+    return;
+  }
+  _lastWorkspacesSig = sig;
   const activeIdx = wsList.findIndex(w => w.id === activeId);
   const multi = wsList.length > 1;
   const activeWs = wsList.find(w => w.id === activeId);
@@ -7903,8 +7959,7 @@ function renderWorkspaces() {
   }
 
   renderWsCompactBtn();
-  const switcher = document.getElementById('ws-switcher-modal');
-  if (switcher && switcher.classList.contains('open')) renderWsSwitcher();
+  if (switcherOpen) renderWsSwitcher();
 }
 
 function renderHorizontalWorkspace(ws) {
@@ -8220,7 +8275,7 @@ function patchTabEl(el, html, isActive) {
   el.className = next.className;
   el.classList.toggle('active', isActive);
   el.dataset.navUrl = next.dataset.navUrl || '';
-  el.innerHTML = next.innerHTML;
+  el.replaceChildren(...next.childNodes);
 }
 function renderTabs() {
   if (tabDrag && !tabDropPending) {
@@ -8240,7 +8295,8 @@ function renderTabs() {
   const enteringIds = sameWorkspace
     ? new Set(nextIds.filter(id => !priorIds.has(id)))
     : new Set();
-  if (sameWorkspace) animateClosedHorizontalTabs(nextIdSet);
+  const hasClosedTabs = sameWorkspace && hTabIds.some(id => !nextIdSet.has(id));
+  if (hasClosedTabs) animateClosedHorizontalTabs(nextIdSet);
   hTabIds = nextIds;
   hTabWorkspace = state.active_workspace_id || '';
   hTabsReady = true;
@@ -8264,15 +8320,22 @@ function renderTabs() {
 
   const structural = tabDropPending || !sameWorkspace || !tabIdsEqual(nextIds, lastRenderedIds);
   if (!structural) {
+    const vMap = new Map(tabListItems(list).map(el => [el.dataset.reorderId, el]));
+    const hMap = horizontalList
+      ? new Map(tabListItems(horizontalList).map(el => [el.dataset.reorderId, el]))
+      : null;
     for (let i = 0; i < tabs.length; i++) {
       const id = tabs[i].id;
       const isActive = id === state.active_tab_id;
       const changed = sigRows[i] !== lastRowSig[id];
       if (changed) lastRowSig[id] = sigRows[i];
-      for (const c of [list, horizontalList]) {
-        const el = tabById(id, c);
-        if (changed) patchTabEl(el, sigRows[i], isActive);
-        else if (el) el.classList.toggle('active', isActive);
+      const vEl = vMap.get(id);
+      if (changed) patchTabEl(vEl, sigRows[i], isActive);
+      else if (vEl) vEl.classList.toggle('active', isActive);
+      if (hMap) {
+        const hEl = hMap.get(id);
+        if (changed) patchTabEl(hEl, sigRows[i], isActive);
+        else if (hEl) hEl.classList.toggle('active', isActive);
       }
     }
     lastTabsHtml = html;
@@ -8983,15 +9046,22 @@ function renderNewtabLinksEditor() {
     </div>
   `).join('');
 }
+let _lastNewtabShortcutsSig = null;
 function renderNewtabShortcuts() {
   const list = document.getElementById('newtab-shortcuts');
   if (!list) return;
   const nt = newtabSettings();
   if (nt.show_quick_links === false) {
-    list.innerHTML = '';
+    if (_lastNewtabShortcutsSig !== '__hidden__') {
+      _lastNewtabShortcutsSig = '__hidden__';
+      list.innerHTML = '';
+    }
     return;
   }
   const links = newtabQuickLinks().filter(item => item && item.url);
+  const sig = links.map(item => `${item.name || ''}|${item.url}|${shortcutIconUrl(item.url)}`).join('\n');
+  if (sig === _lastNewtabShortcutsSig) return;
+  _lastNewtabShortcutsSig = sig;
   let html = links.map(item => `
     <button class="newtab-shortcut" draggable="true" data-nav-url="${escAttr(item.url)}">
       <div class="newtab-shortcut-icon"><img src="${escAttr(shortcutIconUrl(item.url))}" loading="lazy" alt="" onerror="appIconError(this)"><span class="newtab-shortcut-letter" style="display:none">${escHtml(siteInitial(item.name || shortcutDomain(item.url)))}</span></div>
@@ -9013,6 +9083,7 @@ function newtabSettings() {
   return s.new_tab || {};
 }
 
+let _lastNewtabSettingsSig = null;
 function applyNewtabSettings() {
   const root = document.getElementById('newtab-placeholder');
   if (!root) return;
@@ -9020,6 +9091,12 @@ function applyNewtabSettings() {
   window.__ntState = nt;
   const layout = nt.feed_layout === 'headlines' || nt.feed_layout === 'compact' ? nt.feed_layout : 'cards';
   const bg = nt.show_background !== false && nt.wallpaper_source !== 'none';
+  const theme = nt.theme || 'focus';
+  const cStyle = clockStyle(nt.clock_style);
+  const customFontColor = customNewtabFontColor(nt.font_color) || '';
+  const sig = `${layout}|${bg}|${nt.show_search !== false}|${nt.show_quick_links !== false}|${nt.wallpaper_source || ''}|${nt.wallpaper_url || ''}|${nt.wallpaper_color || ''}|${newtabWallpaperData.length}|${theme}|${cStyle}|${customFontColor}|${effectiveTheme()}`;
+  if (sig === _lastNewtabSettingsSig) return;
+  _lastNewtabSettingsSig = sig;
   root.classList.toggle('nt-hide-background', !bg);
   root.classList.toggle('nt-hide-search', nt.show_search === false);
   root.classList.toggle('nt-hide-shortcuts', nt.show_quick_links === false);
@@ -9027,11 +9104,9 @@ function applyNewtabSettings() {
   root.classList.toggle('nt-feed-headlines', layout === 'headlines');
   root.classList.toggle('nt-feed-compact', layout === 'compact');
   ['nt-theme-minimal','nt-theme-focus','nt-theme-horizon','nt-theme-informative'].forEach(c => root.classList.remove(c));
-  const theme = nt.theme || 'focus';
   root.classList.add('nt-theme-' + theme);
   ['nt-clock-sf','nt-clock-rounded','nt-clock-mono','nt-clock-serif'].forEach(c => root.classList.remove(c));
-  root.classList.add('nt-clock-' + clockStyle(nt.clock_style));
-  const customFontColor = customNewtabFontColor(nt.font_color);
+  root.classList.add('nt-clock-' + cStyle);
   if (customFontColor) {
     root.style.setProperty('--nt-hero-text', customFontColor);
     root.style.setProperty('--nt-hero-soft', customFontColor);
@@ -9075,13 +9150,24 @@ function requestNeuraFeed(force) {
   send('LoadNeuraFeed');
 }
 
+let _lastNeuraFeedSig = null;
+let _lastNeuraFeedRef = null;
 function renderNeuraFeed() {
   const main = document.getElementById('newtab-feed-main');
   if (!main) return;
-  if (!newtabShowsFeed()) {
-    main.innerHTML = '';
+  const shows = newtabShowsFeed();
+  if (!shows) {
+    if (_lastNeuraFeedSig !== '__off__') {
+      _lastNeuraFeedSig = '__off__';
+      _lastNeuraFeedRef = null;
+      main.innerHTML = '';
+    }
     return;
   }
+  const sig = `${neuraFeedLoading ? 1 : 0}|${neuraFeedError || ''}|${neuraFeed.length}`;
+  if (sig === _lastNeuraFeedSig && neuraFeed === _lastNeuraFeedRef) return;
+  _lastNeuraFeedSig = sig;
+  _lastNeuraFeedRef = neuraFeed;
   if (neuraFeedLoading && !neuraFeed.length) {
     main.innerHTML = `<div class="newtab-empty-feed">Loading Neura Feed...</div>`;
     return;
@@ -9211,10 +9297,18 @@ function clearAutoNewtabFontColorOverride() {
   send('SaveSettings', {key: 'new_tab_font_color', value: ''});
 }
 
+let _lastThemeSig = null;
 function applyTheme() {
-  document.documentElement.setAttribute('data-theme', effectiveTheme());
+  const theme = effectiveTheme();
   const ap = (state.settings && state.settings.appearance) || {};
-  document.documentElement.classList.toggle('reduce-motion', !!ap.reduce_motion);
+  const rm = !!ap.reduce_motion;
+  const sig = `${theme}|${rm ? 1 : 0}`;
+  if (sig === _lastThemeSig) return;
+  _lastThemeSig = sig;
+  abRgb = '';
+  _abBarBgCacheKey = '';
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.classList.toggle('reduce-motion', rm);
 }
 
 function motionReduced() {
@@ -9223,9 +9317,12 @@ function motionReduced() {
   return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 
+let _lastFontKey = null;
 function applyFontFamily() {
   const app = (state.settings && state.settings.appearance) || {};
   const key = fontFamilyKey(app.font_family || 'system');
+  if (key === _lastFontKey) return;
+  _lastFontKey = key;
   const stack = BROWSER_FONT_STACKS[key];
   document.documentElement.dataset.browserFont = key;
   document.documentElement.style.setProperty('--font', stack);
@@ -9301,7 +9398,7 @@ function applySidebarMode() {
   app.classList.toggle('hide-tab-url', !(s.appearance && s.appearance.show_tab_url !== false));
   app.classList.toggle('compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
   app.classList.toggle('show-bookmarks-bar', bookmarksBarVisible());
-  balanceToolbarUrl();
+  scheduleBalanceToolbarUrl();
   if ((!isAutoHide || horizontal) && sidebarPeeking) {
     cancelSidebarHide();
     sidebarPeeking = false;
@@ -9379,22 +9476,25 @@ function moveToolbarButton(id, dir) {
   setToolbarButtons(next);
 }
 
+let _lastToolbarButtonsSig = null;
 function renderToolbarButtons() {
   const wrap = document.getElementById('toolbar-custom-actions');
   if (!wrap) return;
   const buttons = toolbarButtons();
-  const selected = new Set(buttons);
-  TOOLBAR_ACTIONS.forEach(action => {
-    const el = document.getElementById(action.buttonId);
-    if (el) el.classList.toggle('toolbar-hidden', !selected.has(action.id));
-  });
-  buttons.forEach(id => {
-    const action = toolbarAction(id);
-    const el = action && document.getElementById(action.buttonId);
-    if (el) wrap.appendChild(el);
-  });
-  applyAiSidebar();
-  refreshMoreAttention();
+  const sig = buttons.join(',');
+  if (sig !== _lastToolbarButtonsSig) {
+    _lastToolbarButtonsSig = sig;
+    const selected = new Set(buttons);
+    TOOLBAR_ACTIONS.forEach(action => {
+      const el = document.getElementById(action.buttonId);
+      if (el) el.classList.toggle('toolbar-hidden', !selected.has(action.id));
+    });
+    buttons.forEach(id => {
+      const action = toolbarAction(id);
+      const el = action && document.getElementById(action.buttonId);
+      if (el) wrap.appendChild(el);
+    });
+  }
 }
 
 function renderToolbarButtonSettings() {
@@ -10087,10 +10187,15 @@ function animSidebarClip() {
   if (!el) return;
   const startT = performance.now();
   const DUR = 260; // > the 0.2s CSS slide and the 220ms SidebarPeek timeout
+  let lastSentRight = -1;
   function frame(now) {
     if (myId !== sidebarClipAnimId) return; // superseded by a newer show/hide
     const right = Math.max(0, el.getBoundingClientRect().right);
-    send('SidebarClipWidth', {w: right});
+    const rounded = Math.round(right);
+    if (rounded !== lastSentRight) {
+      lastSentRight = rounded;
+      send('SidebarClipWidth', {w: right});
+    }
     if (now - startT < DUR) {
       requestAnimationFrame(frame);
     } else {
@@ -10577,10 +10682,16 @@ function abDistAt(p, laps) {
   return whole * p.total + (lo + (target - t.c[lo]) / span) * t.ds;
 }
 // The bar's current fill (it changes on focus), used to pre-blend the comet's colours.
+let _abBarBgCacheKey = '';
+let _abBarBgCacheVal = [18, 18, 18];
 function abBarRgb(bar) {
+  const key = `${document.documentElement.getAttribute('data-theme') || ''}|${bar.matches(':focus-within') ? 1 : 0}`;
+  if (key === _abBarBgCacheKey) return _abBarBgCacheVal;
   const m = getComputedStyle(bar).backgroundColor.match(/rgba?\(([^)]+)\)/);
   const parts = m ? m[1].split(',').map(x => parseFloat(x)) : [18, 18, 18];
-  return parts.slice(0, 3);
+  _abBarBgCacheKey = key;
+  _abBarBgCacheVal = parts.slice(0, 3);
+  return _abBarBgCacheVal;
 }
 function abRingRgb() {
   const v = getComputedStyle(document.documentElement).getPropertyValue('--load-ring');
@@ -10617,15 +10728,19 @@ function addressLoadFrame(now) {
   // transparent pieces the joins show as seams or a bright ripple.
   const headLaps = (now - abStart) / AB_LAP_MS;
   const ring = rgb.split(',').map(Number);
+  const r0 = ring[0], r1 = ring[1], r2 = ring[2];
   const bg = abBarRgb(bar);
+  const b0 = bg[0], b1 = bg[1], b2 = bg[2];
   ctx.lineCap = 'round';
   for (let i = 0; i < AB_SEGMENTS; i++) {
     const t0 = i / AB_SEGMENTS, t1 = (i + 1) / AB_SEGMENTS;
     const u0 = headLaps - AB_TAIL_LAPS * (1 - t0), u1 = headLaps - AB_TAIL_LAPS * (1 - t1);
     // Starts at the track's brightness, so the tail's end melts into the track.
-    const a = AB_TRACK_ALPHA + Math.pow(t1, 2) * (AB_HEAD_ALPHA - AB_TRACK_ALPHA);
-    const mix = ring.map((c, j) => Math.round(bg[j] + (c - bg[j]) * a));
-    ctx.strokeStyle = `rgb(${mix.join(',')})`;
+    const a = AB_TRACK_ALPHA + (t1 * t1) * (AB_HEAD_ALPHA - AB_TRACK_ALPHA);
+    const cr = Math.round(b0 + (r0 - b0) * a);
+    const cg = Math.round(b1 + (r1 - b1) * a);
+    const cb = Math.round(b2 + (r2 - b2) * a);
+    ctx.strokeStyle = `rgb(${cr},${cg},${cb})`;
     ctx.beginPath();
     for (let k = 0; k <= 4; k++) {
       const [x, y] = abPoint(p, abDistAt(p, u0 + (u1 - u0) * k / 4));
@@ -11381,9 +11496,17 @@ function matchesDomainSegment(query, url) {
   }
   return false;
 }
+let _inlineCandCache = null;
+let _inlineCandRefs = [null, null, null];
 function inlineCandidates() {
+  const ob = state.omnibox || null;
+  const hi = state.history || null;
+  const bm = state.bookmarks || null;
+  if (_inlineCandCache && _inlineCandRefs[0] === ob && _inlineCandRefs[1] === hi && _inlineCandRefs[2] === bm) {
+    return _inlineCandCache;
+  }
   const out = [];
-  (state.omnibox || []).forEach((p, i) => {
+  (ob || []).forEach((p, i) => {
     if (!p || !p.url || p.kind !== 'site') return;
     const site = inlineSite(p.url);
     if (site) out.push({...site, score: 2000 + (p.score || 0) * 1000 - i});
@@ -11392,18 +11515,20 @@ function inlineCandidates() {
     const site = inlineSite(h.url);
     if (site) out.push({...site, score: 600 - i});
   });
-  (state.bookmarks || []).forEach((b, i) => {
+  (bm || []).forEach((b, i) => {
     const site = inlineSite(b.url);
     if (site) out.push({...site, score: 300 - i});
   });
   const seen = new Set();
-  return out
+  _inlineCandRefs = [ob, hi, bm];
+  _inlineCandCache = out
     .sort((a, b) => b.score - a.score)
     .filter(c => {
       if (seen.has(c.host)) return false;
       seen.add(c.host);
       return true;
     });
+  return _inlineCandCache;
 }
 function findInlineCompletion(typed) {
   for (const c of inlineCandidates()) {
@@ -14316,6 +14441,9 @@ function openSettings(section='general') {
   send('CaptureBlurBackdrop');
   send('OpenSettings');
   document.getElementById('settings-overlay').classList.add('open');
+  renderSearchSettings();
+  renderBookmarks();
+  renderDownloads();
   populateSettingsPanel();
   switchSettings(section);
 }
@@ -16044,17 +16172,30 @@ function observeHistorySentinel() {
   historyObserver.observe(sentinel);
 }
 
+const _histWeekdayFmt = new Intl.DateTimeFormat(undefined, {weekday: 'long'});
+const _histFullDateFmt = new Intl.DateTimeFormat(undefined, {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'});
+const _histDayLabelCache = new Map();
+let _histDayCacheToday = 0;
+
 function historyDayLabel(ms) {
-  const d = new Date(ms);
   const now = new Date();
-  const startOf = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const today = startOf(now);
-  const that = startOf(d);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (today !== _histDayCacheToday) {
+    _histDayCacheToday = today;
+    _histDayLabelCache.clear();
+  }
+  const d = new Date(ms);
+  const that = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const cached = _histDayLabelCache.get(that);
+  if (cached !== undefined) return cached;
   const dayMs = 86400000;
-  if (that === today) return 'Today';
-  if (that === today - dayMs) return 'Yesterday';
-  if (today - that < 7 * dayMs) return d.toLocaleDateString(undefined, {weekday: 'long'});
-  return d.toLocaleDateString(undefined, {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'});
+  let label;
+  if (that === today) label = 'Today';
+  else if (that === today - dayMs) label = 'Yesterday';
+  else if (today - that < 7 * dayMs) label = _histWeekdayFmt.format(d);
+  else label = _histFullDateFmt.format(d);
+  _histDayLabelCache.set(that, label);
+  return label;
 }
 
 function historyDayBounds(ms) {
@@ -16965,7 +17106,8 @@ function computeBarEntries() {
   return entries;
 }
 
-function renderBookmarksBar() {
+let _lastBookmarksBarSig = null;
+function renderBookmarksBar(force) {
   const bar = document.getElementById('bookmarks-bar');
   if (!bar) return;
   if (bookmarkDrag && bookmarkDrag.listId === 'bookmarks-bar' && !bookmarkDropPending) {
@@ -16981,12 +17123,26 @@ function renderBookmarksBar() {
   const allBms = state.bookmarks || [];
   const hasUnfiled = allBms.some(b => !b.folder_id);
   if (!hasUnfiled && !folders.length) {
-    bar.innerHTML = '<span class="bm-bar-empty">No bookmarks yet - save pages with Ctrl+D</span>';
+    if (_lastBookmarksBarSig !== '__empty__') {
+      _lastBookmarksBarSig = '__empty__';
+      bar.innerHTML = '<span class="bm-bar-empty">No bookmarks yet - save pages with Ctrl+D</span>';
+    }
     return;
   }
-  const folderSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+  const entries = computeBarEntries();
   const fMap = new Map(folders.map(f => [f.id, f]));
   const bMap = new Map(allBms.map(b => [b.id, b]));
+  const sig = entries.map(e => {
+    if (e.folder) {
+      const f = fMap.get(e.id);
+      return f ? `f:${f.id}:${f.name}` : '';
+    }
+    const b = bMap.get(e.id);
+    return b ? `b:${b.id}:${b.url}:${b.title}:${b.favicon || ''}:${b.icon_only ? 1 : 0}` : '';
+  }).join('|');
+  if (!force && sig === _lastBookmarksBarSig) return;
+  _lastBookmarksBarSig = sig;
+  const folderSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
   const folderChip = f => {
     const label = f.name.length > 18 ? f.name.slice(0,16)+'...' : f.name;
     return `<div class="bm-bar-item" draggable="true" data-folder-id="${escAttr(f.id)}" data-label="${escAttr(f.name)}" title="${escAttr(f.name)}" onclick="openFolderModal('${escAttr(f.id)}',this,false,true)" onmouseenter="bmFolderHoverSwitch('${escAttr(f.id)}',this)" oncontextmenu="bmFolderContextMenu(event,this)">
@@ -17007,7 +17163,7 @@ function renderBookmarksBar() {
   };
   // Folders are unlimited; unfiled bookmarks are capped at 20 chips on the bar.
   let bmShown = 0;
-  bar.innerHTML = computeBarEntries().map(e => {
+  bar.innerHTML = entries.map(e => {
     if (e.folder) { const f = fMap.get(e.id); return f ? folderChip(f) : ''; }
     if (++bmShown > 20) return '';
     const b = bMap.get(e.id); return b ? bmChip(b) : '';
@@ -18765,12 +18921,10 @@ window.addEventListener('resize', () => {
   _resizeRaf = requestAnimationFrame(() => {
     _resizeRaf = 0;
     refreshSuggestionOverlayBounds();
-    syncFindOverlay();
     syncUpdateModalClip();
-    syncSiteInfoPopover();
     sizeHorizontalTabs();
     scrollHorizontalActiveTab();
-    if (appEl && appEl.classList.contains('show-bookmarks-bar')) renderBookmarksBar();
+    if (appEl && appEl.classList.contains('show-bookmarks-bar')) renderBookmarksBar(true);
     if (_activeFolderId) {
       _activeFolderAnchor = folderAnchor(_activeFolderId, _activeFolderAnchor);
       placeFolderModal(_activeFolderAnchor);
@@ -19287,6 +19441,14 @@ function openReleaseLink(e) {
 // group's side by the difference so it is symmetric about the window center. The pad comes
 // out of the bar's width; once the bar is down to minWidth the pad stops growing and the
 // bar drifts instead of getting unusably small.
+let _balanceUrlRaf = 0;
+function scheduleBalanceToolbarUrl() {
+  if (_balanceUrlRaf) return;
+  _balanceUrlRaf = requestAnimationFrame(() => {
+    _balanceUrlRaf = 0;
+    balanceToolbarUrl();
+  });
+}
 function balanceToolbarUrl() {
   const minWidth = 360; // URL area width (CSS px), padding included
   const toolbar = document.getElementById('toolbar');
@@ -19311,7 +19473,7 @@ function balanceToolbarUrl() {
 // The window resizing, or buttons showing/hiding in either group, changes the balance.
 // The URL area itself is not observed: its size is the output.
 (function() {
-  const ro = new ResizeObserver(balanceToolbarUrl);
+  const ro = new ResizeObserver(scheduleBalanceToolbarUrl);
   ['toolbar', 'toolbar-nav', 'toolbar-actions'].forEach(id => {
     const el = document.getElementById(id);
     if (el) ro.observe(el);
@@ -19351,12 +19513,15 @@ function balanceToolbarUrl() {
   // For neura:// pages, chrome owns the full window so WM_MOUSELEAVE still won't
   // fire when cursor leaves the sidebar into the content zone. Detect it via
   // document-level mousemove: if cursor is past the sidebar's right edge, hide.
+  const appEl = document.getElementById('app');
+  let _sbMoveThrottle = 0;
   document.addEventListener('mousemove', function(e) {
-    const app = document.getElementById('app');
-    if (!app.classList.contains('sidebar-auto-hide')) return;
-    if (!app.classList.contains('sidebar-floating-open')) return;
-    const rect = sidebar.getBoundingClientRect();
-    if (e.clientX > rect.right) scheduledHide();
+    if (!appEl.classList.contains('sidebar-auto-hide')) return;
+    if (!appEl.classList.contains('sidebar-floating-open')) return;
+    const now = performance.now();
+    if (now - _sbMoveThrottle < 50) return;
+    _sbMoveThrottle = now;
+    if (e.clientX > (sidebar.offsetWidth || 260) && !sidebarHideTimer) scheduledHide();
   }, {passive: true});
 })();
 
@@ -19378,6 +19543,7 @@ updateGreeting();
 updateNewtabDate();
 if (window.__neura_pending_state) {
   window.__neura.setState(window.__neura_pending_state);
+  window.__neura_pending_state = null;
 }
 if (window.__neura_show_onboarding) {
   setTimeout(() => window.__neura.showOnboarding(), 100);
