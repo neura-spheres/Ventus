@@ -56,7 +56,10 @@ pub fn chrome_html() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::chrome_html;
+    // A CRLF checkout would otherwise break the assertions that span lines.
+    fn chrome_html() -> String {
+        super::chrome_html().replace("\r\n", "\n")
+    }
 
     #[test]
     fn secure_dns_options_match_supported_provider_ids() {

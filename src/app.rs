@@ -2300,10 +2300,11 @@ pub fn handle_chrome_command(
                 level: clamped,
             })
         }
-        ChromeCommand::ZoomReset => {
-            let Some(tab_id) = state.tab_manager.active_tab_id.clone() else {
-                return None;
-            };
+        ChromeCommand::ZoomReset { from_tab } => {
+            let tab_id = zoom_target(
+                state.tab_manager.active_tab_id.as_deref(),
+                from_tab.as_deref(),
+            )?;
             state.zoom_levels.remove(&tab_id);
             let level = state.settings.appearance.zoom_level;
             state.push_state_to_chrome(chrome);
@@ -2313,10 +2314,11 @@ pub fn handle_chrome_command(
             ));
             Some(TabAction::SetZoomFor { tab_id, level })
         }
-        ChromeCommand::ZoomDelta { delta } => {
-            let Some(tab_id) = state.tab_manager.active_tab_id.clone() else {
-                return None;
-            };
+        ChromeCommand::ZoomDelta { delta, from_tab } => {
+            let tab_id = zoom_target(
+                state.tab_manager.active_tab_id.as_deref(),
+                from_tab.as_deref(),
+            )?;
             let cur = tab_zoom(state, &tab_id);
             let next = ((cur + delta).clamp(0.25, 3.0) * 10.0).round() / 10.0;
             state.zoom_levels.insert(tab_id.clone(), next);
@@ -2787,6 +2789,15 @@ fn show_error_page(
 
 pub fn tab_zoom(state: &AppState, id: &str) -> f64 {
     effective_tab_zoom(&state.zoom_levels, state.settings.appearance.zoom_level, id)
+}
+
+/// The tab a zoom request acts on. A page may only zoom while its own tab is on screen; app
+/// panels zoom the active tab.
+fn zoom_target(active: Option<&str>, from_tab: Option<&str>) -> Option<String> {
+    let active = active?;
+    from_tab
+        .is_none_or(|from| from == active || from.starts_with("__app__:"))
+        .then(|| active.to_string())
 }
 
 fn effective_tab_zoom(zoom_levels: &HashMap<String, f64>, default_zoom: f64, id: &str) -> f64 {
@@ -5676,9 +5687,20 @@ fn track_https_upgrade(state: &mut AppState, tab_id: &str, before: &str, after: 
 mod tests {
     use super::{
         csp_blocks_translate, effective_tab_zoom, favicon_for_url, load_key, normalize_homepage,
-        should_record_replace_as_visit,
+        should_record_replace_as_visit, zoom_target,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn a_background_tab_cannot_zoom_the_tab_on_screen() {
+        let on_screen = Some("a".to_string());
+        // No sender: Ventus's own UI and keys.
+        assert_eq!(zoom_target(Some("a"), None), on_screen);
+        assert_eq!(zoom_target(Some("a"), Some("a")), on_screen);
+        assert_eq!(zoom_target(Some("a"), Some("__app__:chat")), on_screen);
+        assert_eq!(zoom_target(Some("a"), Some("b")), None);
+        assert_eq!(zoom_target(None, Some("a")), None);
+    }
 
     #[test]
     fn navigation_matching_distinguishes_ports_on_the_same_host() {

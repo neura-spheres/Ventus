@@ -999,6 +999,30 @@ fn is_local_http_host(host: Option<&str>) -> bool {
     matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
 }
 
+/// The content script zooms for unclaimed keys, but never sees keys typed inside a frame or on
+/// a page it does not run on (PDF viewer), so Ventus zooms those itself.
+// shortcut: a frame's own app cannot claim zoom keys; needs a bridge into frames.
+#[cfg(windows)]
+unsafe fn zoom_if_page_cannot(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    code: usize,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) -> windows::core::Result<()> {
+    let (script, _script_wide) = pcwstr(
+        "(()=>{let a=document.activeElement;\
+         while(a?.shadowRoot?.activeElement)a=a.shadowRoot.activeElement;\
+         return !window.__neuraContentBridgeInstalled\
+         ||/^(IFRAME|FRAME|EMBED|OBJECT)$/.test(a?.tagName)})()",
+    );
+    let done = webview2_com::ExecuteScriptCompletedHandler::create(Box::new(move |_, result| {
+        if result != "false" {
+            let _ = proxy.send_event(AppEvent::Shortcut { code: code as u32 });
+        }
+        Ok(())
+    }));
+    core.ExecuteScript(script, &done)
+}
+
 #[cfg(windows)]
 fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppEvent>) {
     use webview2_com::{
@@ -1011,7 +1035,7 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
     let controller = wv.controller();
-    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
             return Ok(());
         };
@@ -1041,7 +1065,12 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
                 mods |= MOD_ALT;
             }
             let code = msg_shortcut(vk, mods, repeat);
-            if code != SC_NONE {
+            if matches!(code, SC_ZOOM_IN | SC_ZOOM_OUT | SC_ZOOM_RESET) {
+                // Left unhandled so the page can claim it, as in other browsers.
+                if let Some(sender) = sender {
+                    zoom_if_page_cannot(&sender.CoreWebView2()?, code, proxy.clone())?;
+                }
+            } else if code != SC_NONE {
                 args.SetHandled(true)?;
                 let _ = proxy.send_event(AppEvent::Shortcut { code: code as u32 });
             }

@@ -300,11 +300,24 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn content_zoom_wheel_runs_before_page_handlers() {
+    fn content_zoom_wheel_yields_to_page_handlers() {
         let script = content_initialization_script(1.0, "", false, "test-seed");
-        assert!(script.contains("window.addEventListener('wheel'"));
-        assert!(script.contains("e.stopImmediatePropagation()"));
-        assert!(!script.contains("document.addEventListener('wheel'"));
+        let start = script.find("window.addEventListener('wheel'").unwrap();
+        let wheel = &script[start..start + script[start..].find("passive").unwrap()];
+        assert!(wheel.contains("if (!e.defaultPrevented) post"));
+        assert!(!wheel.contains("preventDefault()"));
+        assert!(!wheel.contains("Propagation()"));
+    }
+
+    #[test]
+    fn content_zoom_keys_yield_to_page_handlers() {
+        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let keys = &script[script.find("// Zoom keys").unwrap()..];
+        let keys = &keys[..keys.find("}, true);").unwrap()];
+        assert!(keys.contains("window.addEventListener('keydown'"));
+        assert!(keys.contains("if (!e.defaultPrevented) post(zoom)"));
+        assert!(keys.contains("{cmd:'zoom_reset'}"));
+        assert!(!keys.contains("preventDefault()"));
     }
 
     #[test]
@@ -819,6 +832,45 @@ mod shortcut_tests {
     fn ignores_repeats_and_plain_letters() {
         assert_eq!(msg_shortcut(0x54, MOD_CTRL, true), SC_NONE);
         assert_eq!(msg_shortcut(0x54, 0, false), SC_NONE);
+    }
+
+    #[test]
+    fn held_tab_keys_keep_repeating() {
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL, true), SC_NEXT_TAB);
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL | MOD_SHIFT, true), SC_PREV_TAB);
+        assert_eq!(msg_shortcut(0x54, MOD_CTRL | MOD_SHIFT, true), SC_REOPEN_TAB);
+        assert_eq!(msg_shortcut(0x09, 0, true), SC_NONE);
+    }
+
+    #[test]
+    fn altgr_never_zooms() {
+        for vk in [0xbb, 0x6b, 0xbd, 0x6d, 0x30, 0x60] {
+            assert_eq!(msg_shortcut(vk, MOD_CTRL | MOD_ALT, false), SC_NONE, "vk {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn pages_cannot_send_fullscreen_or_tab_commands() {
+        let allowed = |json: &str| content_command_allowed(&serde_json::from_str(json).unwrap());
+        for forged in [
+            r#"{"cmd":"toggle_fullscreen"}"#,
+            r#"{"cmd":"content_fullscreen_change","active":true}"#,
+            r#"{"cmd":"begin_spotlight"}"#,
+            r#"{"cmd":"reopen_tab"}"#,
+            r#"{"cmd":"switch_tab_offset","delta":1}"#,
+            r#"{"cmd":"open_history_panel"}"#,
+            r#"{"cmd":"open_downloads_panel"}"#,
+        ] {
+            assert!(!allowed(forged), "{forged}");
+        }
+        for needed in [
+            r#"{"cmd":"content_fullscreen_change","active":false}"#,
+            r#"{"cmd":"zoom_delta","delta":0.1}"#,
+            r#"{"cmd":"zoom_reset"}"#,
+            r#"{"cmd":"sidebar_auto_close"}"#,
+        ] {
+            assert!(allowed(needed), "{needed}");
+        }
     }
 }
 

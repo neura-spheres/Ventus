@@ -592,21 +592,9 @@ fn content_initialization_script(
     post({cmd:'sidebar_auto_close'});
   }, false);
 
-  const fsChange = function() {
-    post({cmd: 'content_fullscreen_change', active: !!document.fullscreenElement || !!document.webkitFullscreenElement});
-  };
-  const fsNames = ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'msRequestFullscreen'];
-  fsNames.forEach(name => wrapNative(Element.prototype, name, (target, self, args) => {
-    post({cmd: 'content_fullscreen_change', active: true});
-    return Reflect.apply(target, self, args);
-  }));
+  // No shortcut or enter-fullscreen messages from here: pages can fake them. Rust gets both
+  // natively (attach_accelerators, attach_fullscreen_handler).
   document.addEventListener('keydown', function(e) {
-    if (e.key === 'F11') {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'toggle_fullscreen'});
-      return;
-    }
     if (e.key === 'Escape' && window.__neuraContentFullscreen) {
       e.preventDefault();
       e.stopPropagation();
@@ -614,42 +602,27 @@ fn content_initialization_script(
         try { document.exitFullscreen().catch(function() {}); } catch(_) {}
       }
       post({cmd:'content_fullscreen_change', active:false});
-      return;
-    }
-    const ctrl = e.ctrlKey || e.metaKey;
-    if (!ctrl) return;
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'switch_tab_offset', delta:e.shiftKey ? -1 : 1});
-      return;
-    }
-    const key = e.key.toLowerCase();
-    if (key === 't' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'begin_spotlight'});
-    } else if (key === 't' && e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'reopen_tab'});
-    } else if (key === 'h' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'open_history_panel'});
-    } else if (key === 'j' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'open_downloads_panel'});
     }
   }, true);
   window.addEventListener('wheel', function(e) {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    post({cmd:'zoom_delta', delta});
-  }, {capture:true, passive:false});
+    if (!e.isTrusted || (!e.ctrlKey && !e.metaKey)) return;
+    // Decide after dispatch: pages with their own zoom (Figma, maps) call preventDefault.
+    setTimeout(function() {
+      if (!e.defaultPrevented) post({cmd:'zoom_delta', delta: e.deltaY < 0 ? 0.1 : -0.1});
+    }, 0);
+  }, {capture:true, passive:true});
+  // Zoom keys reach the page first too (see attach_accelerators); same keys as msg_shortcut.
+  window.addEventListener('keydown', function(e) {
+    if (!e.isTrusted || !e.ctrlKey || e.altKey || e.repeat) return;
+    const k = e.keyCode;
+    const zoom = k === 48 || k === 96 ? {cmd:'zoom_reset'}
+      : e.shiftKey ? null
+      : k === 187 || k === 107 ? {cmd:'zoom_delta', delta:0.1}
+      : k === 189 || k === 109 ? {cmd:'zoom_delta', delta:-0.1}
+      : null;
+    if (!zoom) return;
+    setTimeout(function() { if (!e.defaultPrevented) post(zoom); }, 0);
+  }, true);
 
   // Signal Rust when cursor enters the content area so the auto-hide sidebar can close.
   // Chrome's SetWindowRgn clip means WM_MOUSELEAVE never fires when cursor moves between
@@ -761,11 +734,6 @@ fn content_initialization_script(
       __neuraPostContextMenu(e, target);
     }, 0);
   });
-
-  // Relay native fullscreen changes (e.g. YouTube player fullscreen button)
-  // so Rust can resize the content WebView to fill the entire window.
-  document.addEventListener('fullscreenchange', fsChange);
-  document.addEventListener('webkitfullscreenchange', fsChange);
 
   // Audio/video playback detection — reports tab_audio_state to Rust via IPC so the
   // sidebar can show a speaker indicator and allow mute from the tab list.

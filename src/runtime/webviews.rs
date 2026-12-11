@@ -104,6 +104,19 @@ fn is_busy_message(msg: &str) -> bool {
     m.contains("0x800700aa") || m.contains("requested resource is in use")
 }
 
+/// What a content page may send through window.ipc without its own handler.
+/// Pages can fake any message, so shortcuts and entering fullscreen stay off this list: Rust
+/// gets those natively (attach_accelerators, attach_fullscreen_handler).
+fn content_command_allowed(cmd: &ChromeCommand) -> bool {
+    matches!(
+        cmd,
+        ChromeCommand::SidebarAutoClose                  // mousemove auto-hide signal
+            | ChromeCommand::ContentFullscreenChange { active: false } // Escape
+            | ChromeCommand::ZoomDelta { .. } // Ctrl+wheel, Ctrl +/-
+            | ChromeCommand::ZoomReset { .. }             // Ctrl+0
+    )
+}
+
 fn build_content_webview_once(
     window: &tao::window::Window,
     tab_id: &str,
@@ -456,16 +469,6 @@ fn build_content_webview_once(
                     }
                     return;
                 }
-                if value.get("cmd").and_then(|v| v.as_str()) == Some("begin_resize") {
-                    let edge = value
-                        .get("edge")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("right")
-                        .to_string();
-                    let _ =
-                        proxy_ipc.send_event(AppEvent::Chrome(ChromeCommand::BeginResize { edge }));
-                    return;
-                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("tab_audio_state") {
                     let playing = value
                         .get("playing")
@@ -525,20 +528,13 @@ fn build_content_webview_once(
             //
             // When adding a new content→Rust command to the content init script, it MUST be
             // added to this whitelist too, otherwise it will be silently ignored here.
-            if let Ok(cmd) = serde_json::from_str::<ChromeCommand>(body) {
-                let allowed = matches!(
-                    cmd,
-                    ChromeCommand::SidebarAutoClose                  // mousemove auto-hide signal
-                        | ChromeCommand::ToggleFullscreen            // F11 inside page content
-                        | ChromeCommand::ContentFullscreenChange { .. } // video-player fullscreen
-                        | ChromeCommand::BeginSpotlight              // Ctrl+T
-                        | ChromeCommand::ReopenTab                   // Ctrl+Shift+T
-                        | ChromeCommand::SwitchTabOffset { .. }
-                        | ChromeCommand::OpenHistoryPanel            // Ctrl+H
-                        | ChromeCommand::OpenDownloadsPanel          // Ctrl+J
-                        | ChromeCommand::ZoomDelta { .. } // Ctrl+wheel zoom
-                );
-                if allowed {
+            if let Ok(mut cmd) = serde_json::from_str::<ChromeCommand>(body) {
+                if content_command_allowed(&cmd) {
+                    if let ChromeCommand::ZoomDelta { from_tab, .. }
+                    | ChromeCommand::ZoomReset { from_tab } = &mut cmd
+                    {
+                        *from_tab = Some(tab_id_ipc.clone());
+                    }
                     let _ = proxy_ipc.send_event(AppEvent::Chrome(cmd));
                 } else {
                     tracing::debug!("blocked untrusted content IPC command");

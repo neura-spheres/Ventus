@@ -18,6 +18,6 @@ The first load requires internet access to `msedgedevtools.microsoft.com`; WebVi
 
 ## Verification
 
-Run `cargo test --locked` and `node --test scripts/test-devtools*.cjs scripts/test-window-resize.cjs`. The Rust tests cover panel geometry, scaling, fullscreen, and shortcut routing. JavaScript tests cover context-menu dispatch, keyboard commands, bridge transport, and fullscreen resize suppression.
+Run `cargo test --locked` and `node --test scripts/test-devtools*.cjs`. The Rust tests cover panel geometry, scaling, fullscreen, and shortcut routing. JavaScript tests cover context-menu dispatch, keyboard commands, and bridge transport.
 
 Live checks also need to confirm that a first-open Inspect request selects the clicked tag, repeated inspection changes the selection, the frontend fills the panel, the picker selects a node, resizing changes page bounds, and fullscreen/closing restore bounds. Console and debugging features are supplied by the actual Microsoft frontend; WebView2 may reject protocol commands it does not support.
