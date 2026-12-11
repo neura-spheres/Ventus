@@ -1652,7 +1652,10 @@
                         return;
                     }
                 }
-                if let AppEvent::ContentLoadEnd { tab_id, url, .. } = &app_event {
+                if let AppEvent::ContentLoadEnd { tab_id, url, nav_id, .. } = &app_event {
+                    if state.is_stale_nav_id(tab_id, *nav_id) {
+                        return;
+                    }
                     // Snapshot cookies after each page load into our isolated store.
                     // Skip internal pages and incognito tabs (they never share cookies).
                     if !url.starts_with("neura://") && !state.tab_manager.tab_is_incognito(tab_id) {
@@ -2581,14 +2584,15 @@
                             }
                         }
                         TabAction::RetryAbortedNav {
+                            retry_url,
                             tab_id,
-                            url,
+                            nav_id,
                             delay_ms,
                         } => {
                             let proxy = proxy_main.clone();
                             rt.spawn(async move {
                                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                                let _ = proxy.send_event(AppEvent::AbortedNavRetry { tab_id, url });
+                                let _ = proxy.send_event(AppEvent::AbortedNavRetry { tab_id, nav_id, retry_url });
                             });
                         }
                         TabAction::ReloadContent { tab_id, url } => {

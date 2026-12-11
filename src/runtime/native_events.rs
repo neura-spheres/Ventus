@@ -1,11 +1,20 @@
+#[derive(Default)]
+struct NavigationAttempt {
+    first: String,
+    latest: String,
+    redirected: bool,
+    initial_get: Option<bool>,
+}
+
 fn attach_navigation_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     tab_id: String,
 ) {
     use webview2_com::{
-        Microsoft::Web::WebView2::Win32::ICoreWebView2, NavigationCompletedEventHandler,
-        NavigationStartingEventHandler,
+        Microsoft::Web::WebView2::Win32::{ICoreWebView2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT},
+        NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        WebResourceRequestedEventHandler,
     };
     use wv2core::PWSTR;
     use wv2win::Win32::Foundation::BOOL;
@@ -18,7 +27,7 @@ fn attach_navigation_handler(
         }
     };
 
-    let navs = Arc::new(Mutex::new(HashMap::<u64, String>::new()));
+    let navs = Arc::new(Mutex::new(HashMap::<u64, NavigationAttempt>::new()));
     let navs_start = Arc::clone(&navs);
     let proxy_start = proxy.clone();
     let tab_start = tab_id.clone();
@@ -53,7 +62,13 @@ fn attach_navigation_handler(
                 return Ok(());
             }
             if let Ok(mut map) = navs_start.lock() {
-                map.insert(id, url.clone());
+                let attempt = map.entry(id)
+                    .and_modify(|attempt| attempt.redirected = true)
+                    .or_insert_with(|| NavigationAttempt {
+                        first: url.clone(),
+                        ..Default::default()
+                    });
+                attempt.latest.clone_from(&url);
             }
             tracing::info!(target: "ventus::nav", tab = %tab_start, nav_id = id, url = %url, "NavigationStarting");
             let _ = proxy_start.send_event(AppEvent::ContentLoadStart {
@@ -70,6 +85,45 @@ fn attach_navigation_handler(
         let _ = webview.add_NavigationStarting(&start_handler, &mut start_token);
     }
 
+    // NavigationStarting has the navigation ID but no HTTP method. Observe only document
+    // requests so an interrupted form submission never becomes an automatic GET.
+    let requests = Arc::clone(&navs);
+    let request_handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let request = args.Request()?;
+            let mut dest = PWSTR::null();
+            let _ = request.Headers()?.GetHeader(wv2core::w!("Sec-Fetch-Dest"), &mut dest);
+            let dest = take_pwstr(dest);
+            if !dest.is_empty() && dest != "document" {
+                return Ok(());
+            }
+            let mut uri = PWSTR::null();
+            request.Uri(&mut uri)?;
+            let url = take_pwstr(uri);
+            let mut method = PWSTR::null();
+            request.Method(&mut method)?;
+            let get = take_pwstr(method) == "GET";
+            if let Ok(mut map) = requests.lock() {
+                let unambiguous = map.len() == 1;
+                for attempt in map.values_mut().filter(|a| {
+                    !a.redirected && a.first.split('#').next() == url.split('#').next()
+                }) {
+                    // With overlapping document requests we cannot attribute a method by URL.
+                    attempt.initial_get = Some(unambiguous && attempt.initial_get.is_none() && get);
+                }
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        if webview
+            .AddWebResourceRequestedFilter(wv2core::w!("http*://*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
+            .is_ok()
+        {
+            let _ = webview.add_WebResourceRequested(&request_handler, &mut Default::default());
+        }
+    }
     let navs_done = Arc::clone(&navs);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let Some(sender) = sender else {
@@ -83,12 +137,14 @@ fn attach_navigation_handler(
             args.IsSuccess(&mut ok)?;
             let mut id = 0u64;
             let _ = args.NavigationId(&mut id);
-            let start_url = navs_done
+            let Some(attempt) = navs_done
                 .lock()
                 .ok()
                 .and_then(|mut map| map.remove(&id))
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or_default();
+            else {
+                return Ok(());
+            };
+            let start_url = attempt.latest;
             let source = webview_source(&sender);
             let url = if is_recoverable_nav_url(&source) {
                 source
@@ -109,6 +165,8 @@ fn attach_navigation_handler(
                 }
                 return Ok(());
             }
+            // Source can still point to the previous page when a request never committed.
+            let url = if start_url.is_empty() { url } else { start_url };
             if !is_recoverable_nav_url(&url) {
                 return Ok(());
             }
@@ -122,6 +180,7 @@ fn attach_navigation_handler(
             let _ = proxy.send_event(AppEvent::ContentNavigationFailed {
                 tab_id: tab_id.clone(),
                 url: url.clone(),
+                original_get: (attempt.initial_get == Some(true)).then_some(attempt.first),
                 status: status.0,
                 nav_id: id,
             });

@@ -1004,7 +1004,6 @@ fn attach_process_failed_handler(
         Microsoft::Web::WebView2::Win32::{
             ICoreWebView2, ICoreWebView2ProcessFailedEventArgs2,
             COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
-            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
             COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED,
@@ -1063,21 +1062,16 @@ fn attach_process_failed_handler(
                 fatal: kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
             });
         } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED
-            || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED
+            && description == "Network Service"
         {
-            let _ = proxy.send_event(AppEvent::ContentSubprocessCrashed {
-                tab_id: tab_id.clone(),
-            });
-            // WebView2 never localizes this description.
-            if description.contains("Network Service") {
-                let script = format!(
-                    "window.__neuraReportLostFiles?.({})",
-                    chrono::Utc::now().timestamp_millis()
-                );
-                let (script, _script_wide) = pcwstr(&script);
-                if let Some(core) = sender {
-                    let _ = unsafe { core.ExecuteScript(script, None) };
-                }
+            let _ = proxy.send_event(AppEvent::NetworkServiceExited { incognito });
+            let script = format!(
+                "window.__neuraReportLostFiles?.({})",
+                chrono::Utc::now().timestamp_millis()
+            );
+            let (script, _script_wide) = pcwstr(&script);
+            if let Some(core) = sender {
+                let _ = unsafe { core.ExecuteScript(script, None) };
             }
         }
         Ok(())

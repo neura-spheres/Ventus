@@ -117,9 +117,8 @@ pub struct AppState {
     /// just slow to fire its final load event (heavy page on a slow device).
     pub load_progress: HashMap<String, f64>,
     pub nav_started_at: HashMap<String, std::time::Instant>,
-    pub last_subprocess_crash: Option<std::time::Instant>,
+    network_crash_at: [Option<std::time::Instant>; 2],
     pub crash_reloads: HashMap<String, u8>,
-    pub crash_rebuilt_tabs: HashSet<String>,
     pub fresh_abort_retries: HashMap<String, u8>,
     pub spotlight_open: bool,
     pub zoom_levels: HashMap<String, f64>,
@@ -360,9 +359,8 @@ impl AppState {
             load_recoveries: HashMap::new(),
             load_progress: HashMap::new(),
             nav_started_at: HashMap::new(),
-            last_subprocess_crash: None,
+            network_crash_at: [None; 2],
             crash_reloads: HashMap::new(),
-            crash_rebuilt_tabs: HashSet::new(),
             fresh_abort_retries: HashMap::new(),
             spotlight_open: false,
             zoom_levels: HashMap::new(),
@@ -655,6 +653,11 @@ impl AppState {
         }
     }
 
+    fn network_crash_age(&self, tab_id: &str) -> Option<std::time::Duration> {
+        self.network_crash_at[usize::from(self.tab_manager.tab_is_incognito(tab_id))]
+            .map(|at| at.elapsed())
+    }
+
     pub fn is_stale_nav_id(&self, tab_id: &str, nav_id: u64) -> bool {
         self.native_nav_ids
             .get(tab_id)
@@ -874,8 +877,9 @@ pub enum TabAction {
         bypass_cache: bool,
     },
     RetryAbortedNav {
+        nav_id: u64,
+        retry_url: String,
         tab_id: String,
-        url: String,
         delay_ms: u64,
     },
     NudgeContent {
@@ -2546,6 +2550,7 @@ fn clear_tab_recoveries(state: &mut AppState, tab_id: &str) {
 
 fn begin_user_nav(state: &mut AppState, chrome: &WebView, tab_id: &str) {
     clear_transient_chrome(state, chrome);
+    state.crash_reloads.remove(tab_id);
     clear_native_nav(state, tab_id);
     clear_tab_recoveries(state, tab_id);
     state.load_progress.remove(tab_id);
@@ -3041,7 +3046,7 @@ fn recover_loading_tab(
         // commit while its network request is very much alive. The decisive signal is whether
         // a NATIVE NAVIGATION is still in flight: `native_nav_ids` holds the tab between
         // NavigationStarting and NavigationCompleted/Failed.
-        let in_flight = state.native_nav_ids.contains_key(&tab_id);
+        let in_flight = state.native_nav_ids.get(&tab_id).is_some_and(|id| *id != 0);
 
         if in_flight {
             if let Some(action) = recover_uncommitted_in_flight(
@@ -3190,14 +3195,8 @@ fn crash_reload_aborted_nav(
     state: &mut AppState,
     tab_id: &str,
     clean_url: &str,
+    retry_url: &str,
 ) -> Option<TabAction> {
-    let recent = state
-        .last_subprocess_crash
-        .map(|t| t.elapsed().as_millis() < CRASH_RELOAD_WINDOW_MS)
-        .unwrap_or(false);
-    if !recent {
-        return None;
-    }
     let loading = state
         .tab_manager
         .get_tab(tab_id)
@@ -3208,6 +3207,7 @@ fn crash_reload_aborted_nav(
     if clean_url.trim().is_empty() || !clean_url.starts_with("http") {
         return None;
     }
+    let nav_id = *state.native_nav_ids.get(tab_id)?;
     let count = state.crash_reloads.get(tab_id).copied().unwrap_or(0);
     if count >= CRASH_RELOAD_MAX {
         return None;
@@ -3217,7 +3217,7 @@ fn crash_reload_aborted_nav(
     state
         .native_loads
         .insert(tab_id.to_string(), clean_url.to_string());
-    state.native_nav_ids.remove(tab_id);
+
     tracing::info!(
         target: "ventus::nav",
         tab = %tab_id,
@@ -3227,8 +3227,9 @@ fn crash_reload_aborted_nav(
         "crash-abort recovery: scheduling delayed reload after subprocess crash"
     );
     Some(TabAction::RetryAbortedNav {
+        nav_id,
         tab_id: tab_id.to_string(),
-        url: clean_url.to_string(),
+        retry_url: retry_url.to_owned(),
         delay_ms: CRASH_RELOAD_DELAY_MS,
     })
 }
@@ -3236,8 +3237,8 @@ fn crash_reload_aborted_nav(
 fn lost_files_reload(state: &mut AppState, tab_id: &str) -> Option<TabAction> {
     // The page only asks; a real crash just now is what allows it.
     let crashed = state
-        .last_subprocess_crash
-        .is_some_and(|at| at.elapsed() < LOST_FILES_REPORT_WINDOW);
+        .network_crash_age(tab_id)
+        .is_some_and(|age| age < LOST_FILES_REPORT_WINDOW);
     let count = state.crash_reloads.get(tab_id).copied().unwrap_or(0);
     let url = state.tab_manager.get_tab(tab_id)?.url.clone();
     if !crashed || count >= CRASH_RELOAD_MAX || !url.starts_with("http") {
@@ -3262,11 +3263,10 @@ fn lost_files_reload(state: &mut AppState, tab_id: &str) -> Option<TabAction> {
 /// crashes the network process every time it loads must not reload forever.
 fn clear_crash_reloads(state: &mut AppState, tab_id: &str) {
     let recent = state
-        .last_subprocess_crash
-        .is_some_and(|at| at.elapsed() < CRASH_RELOAD_COOLDOWN);
+        .network_crash_age(tab_id)
+        .is_some_and(|age| age < CRASH_RELOAD_COOLDOWN);
     if !recent {
         state.crash_reloads.remove(tab_id);
-        state.crash_rebuilt_tabs.remove(tab_id);
     }
 }
 
@@ -3280,6 +3280,7 @@ fn retry_fresh_aborted_nav(
     state: &mut AppState,
     tab_id: &str,
     clean_url: &str,
+    retry_url: &str,
 ) -> Option<TabAction> {
     if state.tab_manager.active_tab_id.as_deref() != Some(tab_id) {
         return None;
@@ -3291,6 +3292,7 @@ fn retry_fresh_aborted_nav(
     if committed {
         return None;
     }
+    let nav_id = *state.native_nav_ids.get(tab_id)?;
     let count = state.fresh_abort_retries.get(tab_id).copied().unwrap_or(0);
     if count >= FRESH_ABORT_RETRY_MAX {
         return None;
@@ -3306,32 +3308,34 @@ fn retry_fresh_aborted_nav(
         attempt = count + 1,
         "fresh-abort recovery: first navigation aborted before committing, retrying unless it was a download"
     );
-    state.native_nav_ids.remove(tab_id);
+
     Some(TabAction::RetryAbortedNav {
+        nav_id,
         tab_id: tab_id.to_string(),
-        url: clean_url.to_string(),
+        retry_url: retry_url.to_owned(),
         delay_ms: ABORT_RETRY_DELAY_MS,
     })
 }
 
-fn aborted_nav_retry_action(state: &AppState, tab_id: String, url: String) -> Option<TabAction> {
-    let url_matches = state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
-        tab.status == crate::browser::tab::TabStatus::Loading
-            && (same_nav(&tab.url, &url)
-                || state
-                    .native_loads
-                    .get(&tab_id)
-                    .is_some_and(|expected| same_nav(expected, &url))
-                || state
-                    .pending_nav_urls
-                    .get(&tab_id)
-                    .is_some_and(|expected| same_nav(expected, &url)))
-    });
-    let committed = state.load_progress.get(&tab_id).copied().unwrap_or(0.0) > 0.0;
-    if !url_matches || committed || state.native_nav_ids.contains_key(&tab_id) {
+fn aborted_nav_retry_action(
+    state: &AppState,
+    tab_id: String,
+    nav_id: u64,
+    retry_url: String,
+) -> Option<TabAction> {
+    if state.native_nav_ids.get(&tab_id) != Some(&nav_id)
+        || !state
+            .tab_manager
+            .get_tab(&tab_id)
+            .is_some_and(|tab| tab.status == crate::browser::tab::TabStatus::Loading)
+    {
         return None;
     }
-    Some(TabAction::ReloadContent { tab_id, url })
+    tracing::info!(target: "ventus::nav", tab = %tab_id, "retrying interrupted navigation");
+    Some(TabAction::ReloadContent {
+        tab_id,
+        url: retry_url,
+    })
 }
 
 fn recover_uncommitted_in_flight(
@@ -3357,37 +3361,6 @@ fn recover_uncommitted_in_flight(
     state.load_recoveries.insert(key.to_string(), tries + 1);
     if active && tries == 0 {
         return Some(TabAction::NudgeContent {
-            tab_id,
-            url: recover_url,
-        });
-    }
-    if tries == 1 {
-        state.load_progress.insert(tab_id.clone(), 0.0);
-        tracing::info!(
-            target: "ventus::nav",
-            tab = %tab_id,
-            url = %log_url,
-            active,
-            "recover: in-flight 12 s with 0 bytes — soft reload to clear stuck WebView2 state"
-        );
-        return Some(TabAction::ReloadContent {
-            tab_id,
-            url: recover_url,
-        });
-    }
-    let recent_crash = state
-        .last_subprocess_crash
-        .is_some_and(|at| at.elapsed() < CRASH_RELOAD_COOLDOWN);
-    if active && tries >= 2 && recent_crash && state.crash_rebuilt_tabs.insert(tab_id.clone()) {
-        state.load_progress.insert(tab_id.clone(), 0.0);
-        tracing::info!(
-            target: "ventus::nav",
-            tab = %tab_id,
-            url = %log_url,
-            tries,
-            "recover: active tab still 0 bytes after subprocess crash and soft reload — rebuilding controller"
-        );
-        return Some(TabAction::RebuildContent {
             tab_id,
             url: recover_url,
         });
@@ -4303,7 +4276,12 @@ pub fn handle_app_event_inner(
                 .unwrap_or(false);
             let current_match = track_url && !cur.is_empty() && same_nav(&cur, &clean_url);
             if let Some(expected) = state.pending_nav_urls.get(&tab_id) {
-                if !same_nav(expected, &clean_url) && !redirect_start {
+                let superseding_start = native
+                    && state
+                        .native_nav_ids
+                        .get(&tab_id)
+                        .is_some_and(|id| *id != 0 && nav_id > *id);
+                if !same_nav(expected, &clean_url) && !redirect_start && !superseding_start {
                     return None;
                 }
             }
@@ -4581,16 +4559,12 @@ pub fn handle_app_event_inner(
             rebuild_black_tab(tab_id, url, state, chrome)
         }
         AppEvent::ContentLostFiles { tab_id } => lost_files_reload(state, &tab_id),
-        AppEvent::ContentSubprocessCrashed { tab_id } => {
-            state.last_subprocess_crash = Some(std::time::Instant::now());
-            tracing::warn!(
-                target: "ventus::nav",
-                tab = %tab_id,
-                "utility/GPU subprocess crashed — arming crash-abort recovery for in-flight navigations"
-            );
+        AppEvent::NetworkServiceExited { incognito } => {
+            state.network_crash_at[usize::from(incognito)] = Some(std::time::Instant::now());
             None
         }
         AppEvent::ContentNavigationFailed {
+            original_get,
             tab_id,
             url,
             status,
@@ -4623,12 +4597,41 @@ pub fn handle_app_event_inner(
                         aborted = %crate::utils::url::log_url(&clean_url),
                         "abort was a redirect handoff — leaving the new navigation alone"
                     );
+                    return None;
                 }
-                if !superseded {
-                    if let Some(action) = crash_reload_aborted_nav(state, &tab_id, &clean_url) {
-                        return Some(action);
+                let recent_crash = state
+                    .network_crash_age(&tab_id)
+                    .is_some_and(|age| age.as_millis() < CRASH_RELOAD_WINDOW_MS);
+                if recent_crash && status == WEB_ERROR_CONNECTION_ABORTED {
+                    if state.native_nav_ids.get(&tab_id) != Some(&nav_id)
+                        || !state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
+                            tab.status == crate::browser::tab::TabStatus::Loading
+                        })
+                    {
+                        return None;
                     }
-                    if let Some(action) = retry_fresh_aborted_nav(state, &tab_id, &clean_url) {
+                    if let Some(retry_url) = &original_get {
+                        if let Some(action) =
+                            crash_reload_aborted_nav(state, &tab_id, &clean_url, retry_url)
+                        {
+                            return Some(action);
+                        }
+                    }
+                    return show_error_page(
+                        tab_id,
+                        original_get.unwrap_or(url),
+                        status,
+                        state,
+                        chrome,
+                    );
+                }
+                if let Some(retry_url) = original_get
+                    .as_deref()
+                    .or_else(|| url.starts_with("blob:").then_some(url.as_str()))
+                {
+                    if let Some(action) =
+                        retry_fresh_aborted_nav(state, &tab_id, &clean_url, retry_url)
+                    {
                         return Some(action);
                     }
                 }
@@ -4647,7 +4650,11 @@ pub fn handle_app_event_inner(
             state.native_nav_ids.remove(&tab_id);
             action
         }
-        AppEvent::AbortedNavRetry { tab_id, url } => aborted_nav_retry_action(state, tab_id, url),
+        AppEvent::AbortedNavRetry {
+            tab_id,
+            nav_id,
+            retry_url,
+        } => aborted_nav_retry_action(state, tab_id, nav_id, retry_url),
         AppEvent::DownloadNavigation {
             tab_id,
             url,
@@ -6655,7 +6662,9 @@ mod held_content_tests {
         // A page cannot cause a reload without a crash.
         assert!(lost_files_reload(&mut state, &first).is_none());
 
-        state.last_subprocess_crash = Some(std::time::Instant::now());
+        state.network_crash_at[1] = Some(std::time::Instant::now());
+        assert!(lost_files_reload(&mut state, &first).is_none());
+        state.network_crash_at[0] = Some(std::time::Instant::now());
         for tab in [&first, &second] {
             assert!(matches!(
                 lost_files_reload(&mut state, tab),
@@ -6817,115 +6826,57 @@ mod held_content_tests {
     }
 
     #[test]
-    fn crash_abort_schedules_delayed_reload_and_handles_redirect_url() {
-        use super::{
-            aborted_nav_retry_action, crash_reload_aborted_nav, TabAction, CRASH_RELOAD_DELAY_MS,
-        };
+    fn interrupted_redirect_restarts_at_the_original_get_and_yields_to_new_navigation() {
         let mut state = test_state();
-        let tab_id = state
-            .tab_manager
-            .new_tab(Some("https://meet.google.com/"))
-            .id
-            .clone();
-        state.tab_manager.set_tab_loading(&tab_id, true);
-        state
-            .native_loads
-            .insert(tab_id.clone(), "https://meet.google.com/home".to_string());
-        state.native_nav_ids.insert(tab_id.clone(), 6);
-        state.last_subprocess_crash = Some(std::time::Instant::now());
-
-        let action = crash_reload_aborted_nav(&mut state, &tab_id, "https://meet.google.com/home");
-        assert!(matches!(
-            action,
-            Some(TabAction::RetryAbortedNav {
-                tab_id: ref id,
-                ref url,
-                delay_ms,
-            }) if id == &tab_id
-                && url == "https://meet.google.com/home"
-                && delay_ms == CRASH_RELOAD_DELAY_MS
-        ));
-        assert!(!state.native_nav_ids.contains_key(&tab_id));
-        assert!(!state.pending_nav_urls.contains_key(&tab_id));
-
-        // Even though tab.url is still the pre-redirect URL, the delayed retry matches via
-        // native_loads and issues ReloadContent.
-        let retry = aborted_nav_retry_action(
-            &state,
-            tab_id.clone(),
-            "https://meet.google.com/home".to_string(),
-        );
-        assert!(matches!(
-            retry,
-            Some(TabAction::ReloadContent { tab_id: ref id, ref url })
-                if id == &tab_id && url == "https://meet.google.com/home"
-        ));
-
-        // If another navigation already started during the delay, the retry becomes a no-op.
-        state.native_nav_ids.insert(tab_id.clone(), 7);
-        assert!(aborted_nav_retry_action(
-            &state,
-            tab_id.clone(),
-            "https://meet.google.com/home".to_string(),
-        )
-        .is_none());
-
-        // A tab that already finished loading must not be armed or leak pending_nav_urls.
-        state.tab_manager.set_tab_loading(&tab_id, false);
-        assert!(
-            crash_reload_aborted_nav(&mut state, &tab_id, "https://meet.google.com/home").is_none()
-        );
-        assert!(!state.pending_nav_urls.contains_key(&tab_id));
+        let start = "https://auth.example/switch?account=2";
+        let end = "https://app.example/home";
+        let tab = state.tab_manager.new_tab(Some(start)).id.clone();
+        state.tab_manager.set_tab_loading(&tab, true);
+        state.native_nav_ids.insert(tab.clone(), 6);
+        for _ in 0..super::CRASH_RELOAD_MAX {
+            let Some(super::TabAction::RetryAbortedNav {
+                nav_id, retry_url, ..
+            }) = super::crash_reload_aborted_nav(&mut state, &tab, end, start)
+            else {
+                panic!("expected delayed retry")
+            };
+            assert_eq!(nav_id, 6);
+            assert_eq!(retry_url, start);
+            assert!(
+                matches!(super::aborted_nav_retry_action(&state, tab.clone(), nav_id, retry_url),
+                Some(super::TabAction::ReloadContent { url, .. }) if url == start)
+            );
+        }
+        assert!(super::crash_reload_aborted_nav(&mut state, &tab, end, start).is_none());
+        state.native_nav_ids.insert(tab.clone(), 7);
+        assert!(super::aborted_nav_retry_action(&state, tab, 6, start.into()).is_none());
     }
 
     #[test]
-    fn uncommitted_in_flight_recovery_handles_background_and_post_crash_wedge() {
+    fn slow_live_requests_survive_every_watchdog_interval_after_a_crash() {
         use super::{load_key, recover_uncommitted_in_flight, TabAction, IN_FLIGHT_PATIENT_TRIES};
         let mut state = test_state();
-        let url = "https://meet.google.com/home?authuser=1&pageId=none".to_string();
-        let tab_id = state.tab_manager.new_tab(Some(&url)).id.clone();
-        let key = load_key(&tab_id, &url);
-
-        // Background 0-byte tab: 6s extends watch, 12s soft-reloads instead of giving up.
-        assert!(matches!(
-            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, false, 0),
-            Some(TabAction::ExtendLoadWatch { .. })
-        ));
-        assert!(matches!(
-            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, false, 1),
-            Some(TabAction::ReloadContent { .. })
-        ));
-
-        // Active 0-byte tab with no recent crash: tries == 2 stays patient (no rebuild).
-        assert!(matches!(
-            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, true, 2),
-            Some(TabAction::ExtendLoadWatch { .. })
-        ));
-
-        // Background tab activated at tries == 3 after a recent subprocess crash still rebuilds
-        // once, then subsequent tries fall back to ExtendLoadWatch.
-        state.last_subprocess_crash = Some(std::time::Instant::now());
-        assert!(matches!(
-            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, true, 3),
-            Some(TabAction::RebuildContent { .. })
-        ));
-        assert!(matches!(
-            recover_uncommitted_in_flight(&mut state, tab_id.clone(), url.clone(), &key, true, 4),
-            Some(TabAction::ExtendLoadWatch { .. })
-        ));
-
-        // At the patience ceiling, returns None without writing load_recoveries.
-        state.load_recoveries.remove(&key);
-        assert!(recover_uncommitted_in_flight(
-            &mut state,
-            tab_id,
-            url,
-            &key,
-            true,
-            IN_FLIGHT_PATIENT_TRIES,
-        )
-        .is_none());
-        assert!(!state.load_recoveries.contains_key(&key));
+        let url = "https://app.example/home".to_owned();
+        let tab = state.tab_manager.new_tab(Some(&url)).id.clone();
+        let key = load_key(&tab, &url);
+        state.network_crash_at[0] = Some(std::time::Instant::now());
+        for active in [false, true] {
+            for tries in 0..=IN_FLIGHT_PATIENT_TRIES {
+                let action = recover_uncommitted_in_flight(
+                    &mut state,
+                    tab.clone(),
+                    url.clone(),
+                    &key,
+                    active,
+                    tries,
+                );
+                match (active, tries) {
+                    (_, IN_FLIGHT_PATIENT_TRIES) => assert!(action.is_none()),
+                    (true, 0) => assert!(matches!(action, Some(TabAction::NudgeContent { .. }))),
+                    _ => assert!(matches!(action, Some(TabAction::ExtendLoadWatch { .. }))),
+                }
+            }
+        }
     }
 
     #[test]

@@ -771,6 +771,7 @@ pub enum AppEvent {
         watch: u64,
     },
     ContentNavigationFailed {
+        original_get: Option<String>,
         tab_id: String,
         url: String,
         status: i32,
@@ -915,8 +916,9 @@ pub enum AppEvent {
     /// Delayed retry of a first load that aborted. A download aborts its navigation too, so the
     /// retry waits to learn whether one started.
     AbortedNavRetry {
+        nav_id: u64,
+        retry_url: String,
         tab_id: String,
-        url: String,
     },
     /// A native download reached a terminal state. `canceled` distinguishes a user
     /// cancel from a real failure.
@@ -1077,8 +1079,8 @@ pub enum AppEvent {
     ContentLostFiles {
         tab_id: String,
     },
-    ContentSubprocessCrashed {
-        tab_id: String,
+    NetworkServiceExited {
+        incognito: bool,
     },
     /// A sized popup (OAuth, share, payment) was requested. The main loop drains the
     /// pending-popup queue and builds a Ventus-wrapped window for each.
@@ -1265,7 +1267,7 @@ impl AppEvent {
             AppEvent::ContentProcessFailed { .. } => "content_process_failed",
             AppEvent::BrowserProcessExited { .. } => "browser_process_exited",
             AppEvent::ContentLostFiles { .. } => "content_lost_files",
-            AppEvent::ContentSubprocessCrashed { .. } => "content_subprocess_crashed",
+            AppEvent::NetworkServiceExited { .. } => "network_service_exited",
             AppEvent::CreatePopupWindow => "create_popup_window",
             AppEvent::CreateTabFromHandoff => "create_tab_from_handoff",
             AppEvent::PopupClose { .. } => "popup_close",
