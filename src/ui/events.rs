@@ -848,6 +848,7 @@ pub enum AppEvent {
     /// a deferral keyed by `id`; chrome shows a prompt and replies with PermissionDecision.
     PermissionPrompt {
         id: String,
+        tab_id: String,
         origin: String,
         key: String,
     },

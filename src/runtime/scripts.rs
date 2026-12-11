@@ -15,6 +15,22 @@ fn content_initialization_script(
     );
     let script = r#"
 (() => {
+  const framePress = 'ventus:frame-pointer-down';
+  const report = () => window.ipc?.postMessage('{"cmd":"content_pointer_down"}');
+  if (window === window.top) {
+    // WebView2's main web-message handler receives IPC from the top frame.
+    window.addEventListener('message', event => {
+      if (event.data === framePress && event.source && event.source !== window &&
+          event.source.top === window) report();
+    });
+  }
+  document.addEventListener('pointerdown', event => {
+    if (!event.isTrusted) return;
+    if (window === window.top) report();
+    else window.top.postMessage(framePress, '*');
+  }, {capture: true, passive: true});
+})();
+(() => {
   let isTop = false;
   try { isTop = window.top === window; } catch (_) {}
   // Iframes get nothing: captcha and sign-in frames must see an untouched page.
@@ -618,13 +634,6 @@ fn content_initialization_script(
     try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
     setTimeout(function() { __sbThrottle = false; }, 300);
   }, {passive: true, capture: true});
-
-  document.addEventListener('mousedown', function() {
-    // A press inside the live page dismisses chrome popovers that are clipped to their
-    // own rect (e.g. the download panel), giving them click-outside-to-close behaviour
-    // without the chrome having to cover — and block — the whole page.
-    try { post({cmd: 'content_pointer_down'}); } catch(_) {}
-  }, {capture: true});
 
   const contextTextField = el => {
     const field = el?.closest?.('input,textarea');

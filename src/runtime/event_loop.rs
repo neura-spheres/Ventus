@@ -1689,9 +1689,16 @@
                     tab_id,
                     url,
                     native,
-                    ..
+                    nav_id,
                 } = &app_event
                 {
+                    #[cfg(windows)]
+                    if *native && *nav_id != 0
+                        && !state.is_stale_nav_id(tab_id, *nav_id)
+                        && state.native_nav_ids.get(tab_id) != Some(nav_id)
+                    {
+                        dismiss_tab_permissions(tab_id, &chrome);
+                    }
                     if *native && !quiet_nav_event {
                         watch_load(
                             &rt,
@@ -1731,6 +1738,12 @@
                         | AppEvent::ContentNavState { .. }
                         | AppEvent::ContentNavigationFailed { .. }
                 );
+                #[cfg(windows)]
+                if let AppEvent::Chrome(ChromeCommand::PermissionDecision { id, origin, permission, .. }) = &app_event {
+                    if !permission_request_matches(id, origin, permission) {
+                        return;
+                    }
+                }
                 let auth_terminal = matches!(
                     &app_event,
                     AppEvent::AuthApplied { .. } | AppEvent::AuthError { .. }
@@ -2047,11 +2060,11 @@
                                 }
                             });
                         }
-                        TabAction::ResolvePermission { origin, key, allow } => {
+                        TabAction::ResolvePermission { id, allow } => {
                             #[cfg(windows)]
-                            resolve_permission(&origin, &key, allow);
+                            resolve_permission(&id, allow);
                             #[cfg(not(windows))]
-                            let _ = (origin, key, allow);
+                            let _ = (id, allow);
                         }
                         TabAction::SendReport(report) => {
                             let proxy_r = proxy_main.clone();
@@ -2132,6 +2145,8 @@
                             }
                         }
                         TabAction::Remove(id) => {
+                            #[cfg(windows)]
+                            dismiss_tab_permissions(&id, &chrome);
                             teardown_content_view(
                                 &id,
                                 &mut content_views,
@@ -2154,6 +2169,8 @@
                         }
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
+                                #[cfg(windows)]
+                                dismiss_tab_permissions(&id, &chrome);
                                 teardown_content_view(
                                     &id,
                                     &mut content_views,
@@ -2176,6 +2193,8 @@
                             );
                         }
                         TabAction::DropContent { tab_id } => {
+                            #[cfg(windows)]
+                            dismiss_tab_permissions(&tab_id, &chrome);
                             if let Some(mc) = media_controls.as_mut() {
                                 let req = mc.clear_tab(&tab_id);
                                 spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
@@ -2431,6 +2450,8 @@
                         }
                         TabAction::ContentNavigate(url) => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
+                                #[cfg(windows)]
+                                dismiss_tab_permissions(id, &chrome);
                                 if url.starts_with("neura://") {
                                     let id = id.clone();
                                     if let Some(mc) = media_controls.as_mut() {
@@ -2807,6 +2828,8 @@
                             }
                         }
                         TabAction::RebuildContent { tab_id, url } => {
+                            #[cfg(windows)]
+                            dismiss_tab_permissions(&tab_id, &chrome);
                             state.native_nav_ids.insert(tab_id.clone(), 0);
                             state.native_loads.remove(&tab_id);
                             state

@@ -645,7 +645,7 @@ fn build_content_webview_once(
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }
-        attach_permission_handler(&wv, proxy.clone(), privacy.site_permissions.clone());
+        attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), privacy.site_permissions.clone());
         attach_download_handler(&wv, proxy.clone(), tab_id.to_string());
         attach_audio_playing_handler(&wv, proxy.clone(), tab_id.to_string());
     }

@@ -842,6 +842,10 @@ button,input,select,textarea{font-family:var(--font)}
 .perm-prompt-head{display:flex;align-items:center;gap:10px}
 .perm-prompt-head svg{color:var(--accent);flex-shrink:0}
 .perm-prompt-title{font-size:13px;font-weight:650}
+.perm-prompt-close{margin-left:auto;display:grid;place-items:center;width:28px;height:28px;
+  flex-shrink:0;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--text-muted);
+  cursor:pointer;font-size:20px;line-height:1}
+.perm-prompt-close:hover{background:var(--bg-hover);color:var(--text)}
 .perm-prompt-body{font-size:12.5px;color:var(--text-muted);line-height:1.4}
 .perm-prompt-host{color:var(--text);font-weight:600}
 .perm-prompt-actions{display:flex;gap:8px;justify-content:flex-end}
@@ -4740,12 +4744,13 @@ svg{display:block;flex-shrink:0}
 </div>
 <div id="url-suggestions" class="suggestions-panel"></div>
 <div id="site-info-popover"></div>
-<div id="perm-prompt">
+<div id="perm-prompt" role="dialog" aria-labelledby="perm-prompt-title" aria-describedby="perm-prompt-body">
   <div class="perm-prompt-head">
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
     <span class="perm-prompt-title" id="perm-prompt-title">Allow notifications?</span>
+    <button type="button" class="perm-prompt-close" aria-label="Dismiss permission request" onclick="decidePermission('dismiss')">&times;</button>
   </div>
-  <div class="perm-prompt-body"><span class="perm-prompt-host" id="perm-prompt-host"></span> <span id="perm-prompt-what"></span></div>
+  <div class="perm-prompt-body" id="perm-prompt-body"><span class="perm-prompt-host" id="perm-prompt-host"></span> <span id="perm-prompt-what"></span></div>
   <div class="perm-prompt-actions">
     <button class="perm-prompt-btn" onclick="decidePermission('block')">Block</button>
     <button class="perm-prompt-btn primary" onclick="decidePermission('allow')">Allow</button>
@@ -7200,7 +7205,11 @@ window.__neura = {
   },
   setWindowMaximized(v) { setWindowMaximized(!!v); },
   focusSpotlight() { focusSpotlightSoon(); },
-  showPermissionPrompt(id, origin, key) { showPermissionPrompt(id, origin, key); },
+  showPermissionPrompt(id, tabId, origin, key) { showPermissionPrompt(id, tabId, origin, key); },
+  forgetPermissionPrompts(ids) {
+    permQueue = permQueue.filter(request => !ids.includes(request.id));
+    syncPermissionPrompt();
+  },
   reportSent(ok) { reportSent(!!ok); },
   setContentBlur(dataUrl) {
     const el = document.getElementById('content-blur');
@@ -7609,6 +7618,7 @@ function render() {
   renderWorkspaces();
   renderTabs();
   renderAddressBar();
+  syncPermissionPrompt();
   renderIncognitoBadge();
   renderToolbarButtons();
   renderSearchSettings();
@@ -10759,7 +10769,7 @@ function reportSent(ok) {
 }
 
 let permQueue = [];
-let permActive = null;
+let permActive;
 const PERM_LABELS = {
   notifications: 'wants to send notifications',
   camera: 'wants to use your camera',
@@ -10774,22 +10784,28 @@ const PERM_LABELS = {
   autoplay: 'wants to autoplay media',
   downloads: 'wants to download multiple files',
 };
-function showPermissionPrompt(id, origin, key) {
-  permQueue.push({id, origin, key});
-  if (!permActive) showNextPerm();
+function showPermissionPrompt(id, tabId, origin, key) {
+  permQueue.push({id, tabId, origin, key});
+  syncPermissionPrompt();
 }
-function showNextPerm() {
-  const next = permQueue.shift();
-  if (!next) { permActive = null; return; }
+function syncPermissionPrompt() {
+  const panelId = state.app_open && state.app_panel_active ? '__app__:' + state.app_panel_active : null;
+  const next = permQueue.find(request => request.tabId === state.active_tab_id || request.tabId === panelId);
+  if (next === permActive) return;
   permActive = next;
+  const pop = document.getElementById('perm-prompt');
+  if (!next) {
+    pop.classList.remove('open');
+    clearChromeOverlay('permission');
+    return;
+  }
   let host = next.origin;
   try { host = new URL(next.origin).hostname.replace(/^www\./, ''); } catch (_) {}
   const title = document.getElementById('perm-prompt-title');
   if (title) title.textContent = next.key === 'notifications' ? 'Allow notifications?' : 'Allow permission?';
   document.getElementById('perm-prompt-host').textContent = host;
   document.getElementById('perm-prompt-what').textContent = PERM_LABELS[next.key] || ('wants ' + next.key + ' access');
-  const pop = document.getElementById('perm-prompt');
-  if (pop) pop.classList.add('open');
+  pop.classList.add('open');
   positionPermPrompt();
 }
 function positionPermPrompt() {
@@ -10813,13 +10829,13 @@ function positionPermPrompt() {
 }
 function decidePermission(decision) {
   if (!permActive) return;
-  const cur = permActive;
-  send('PermissionDecision', {id: cur.id, origin: cur.origin, permission: cur.key, decision});
-  permActive = null;
-  if (permQueue.length) { showNextPerm(); return; }
-  const pop = document.getElementById('perm-prompt');
-  if (pop) pop.classList.remove('open');
-  clearChromeOverlay('permission');
+  const dismissed = decision === 'dismiss';
+  const requests = dismissed ? permQueue.filter(request => request.tabId === permActive.tabId) : [permActive];
+  permQueue = permQueue.filter(request => !requests.includes(request));
+  syncPermissionPrompt();
+  for (const {id, origin, key} of requests) {
+    send('PermissionDecision', {id, origin, permission: key, decision});
+  }
 }
 function openPasswordManager() {
   const o = document.getElementById('pwd-manager-overlay');
@@ -16367,6 +16383,9 @@ function isSelectableAiTarget(target) {
 
 function closeChromePopovers(target) {
   const inside = selector => target && target.closest && target.closest(selector);
+  const tab = inside('.tab-item[data-reorder-id]');
+  const switchingTabs = tab && tab.dataset.reorderId !== state.active_tab_id;
+  if (permActive && !switchingTabs && !inside('#perm-prompt')) decidePermission('dismiss');
   if (inside('.vsel-menu') || inside('.vcal-menu')) return;
   const ctx = document.getElementById('context-menu');
   if (ctx.classList.contains('open') && !inside('#context-menu')) closeContextMenu();

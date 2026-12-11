@@ -950,8 +950,7 @@ pub enum TabAction {
         page_url: String,
     },
     ResolvePermission {
-        origin: String,
-        key: String,
+        id: String,
         allow: bool,
     },
     SendReport(Box<crate::cloud::report::Report>),
@@ -1664,11 +1663,11 @@ pub fn handle_chrome_command(
             set_default_permission(permission, value, state, chrome)
         }
         ChromeCommand::PermissionDecision {
-            id: _,
+            id,
             origin,
             permission,
             decision,
-        } => permission_decision(origin, permission, decision, state, chrome),
+        } => permission_decision(id, origin, permission, decision, state, chrome),
         ChromeCommand::SendReport { message } => {
             tracing::info!(
                 target: "ventus::report",
@@ -3964,6 +3963,7 @@ fn trim_report_text(text: &str, max: usize) -> String {
 }
 
 fn permission_decision(
+    id: String,
     origin: String,
     permission: String,
     decision: String,
@@ -3990,11 +3990,7 @@ fn permission_decision(
             }
         }
     }
-    Some(TabAction::ResolvePermission {
-        origin,
-        key: permission,
-        allow,
-    })
+    Some(TabAction::ResolvePermission { id, allow })
 }
 
 /// Sends the update download's current state (downloading or ready) to the chrome UI.
@@ -4204,7 +4200,12 @@ pub fn handle_app_event_inner(
             let _ = chrome.evaluate_script(js);
             None
         }
-        AppEvent::PermissionPrompt { id, origin, key } => {
+        AppEvent::PermissionPrompt {
+            id,
+            tab_id,
+            origin,
+            key,
+        } => {
             if origin.is_empty() || !valid_site_permission_key(&key) {
                 return None;
             }
@@ -4215,8 +4216,9 @@ pub fn handle_app_event_inner(
                 "permission prompt"
             );
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura&&window.__neura.showPermissionPrompt({},{},{})",
+                "window.__neura&&window.__neura.showPermissionPrompt({},{},{},{})",
                 serde_json::to_string(&id).unwrap_or_default(),
+                serde_json::to_string(&tab_id).unwrap_or_default(),
                 serde_json::to_string(&origin).unwrap_or_default(),
                 serde_json::to_string(&key).unwrap_or_default(),
             ));
