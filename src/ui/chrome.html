@@ -6740,6 +6740,9 @@ function send(cmd, data={}) {
 }
 
 const _chromeOverlayCache = Object.create(null);
+function resetChromeOverlayCache() {
+  for (const k in _chromeOverlayCache) delete _chromeOverlayCache[k];
+}
 function setChromeOverlay(owner, rect) {
   const visible = !!rect && rect.width > 0 && rect.height > 0;
   const x = visible ? rect.x : 0;
@@ -7444,6 +7447,7 @@ window.__neura = {
     refreshOmnibox();
   },
   clearTransientUi() {
+    resetChromeOverlayCache();
     if (_activeFolderId) closeFolderModal();
     hideSuggestions();
     closeSiteInfo();
@@ -7633,6 +7637,7 @@ window.__neura = {
     }
   },
   spotlightAiError(msg) {
+    if (window._tspAiStreamRaf) { cancelAnimationFrame(window._tspAiStreamRaf); window._tspAiStreamRaf = 0; }
     if (!tspAiMode || !tspAiTurns.length) return;
     tspAiStreaming = false;
     tspAiTurns[tspAiTurns.length - 1].error = msg;
@@ -17118,7 +17123,7 @@ function renderBookmarksBar(force) {
     bookmarkRenderPending = false;
   }
   const show = document.getElementById('app').classList.contains('show-bookmarks-bar');
-  if (!show) { closeBmOverflowPanel(); return; }
+  if (!show) { _lastBookmarksBarSig = null; closeBmOverflowPanel(); return; }
   const folders = state.bookmark_folders || [];
   const allBms = state.bookmarks || [];
   const hasUnfiled = allBms.some(b => !b.folder_id);
@@ -17140,7 +17145,8 @@ function renderBookmarksBar(force) {
     const b = bMap.get(e.id);
     return b ? `b:${b.id}:${b.url}:${b.title}:${b.favicon || ''}:${b.icon_only ? 1 : 0}` : '';
   }).join('|');
-  if (!force && sig === _lastBookmarksBarSig) return;
+  const settling = !!(bookmarkSettle && bookmarkSettle.listId === 'bookmarks-bar');
+  if (!force && !settling && sig === _lastBookmarksBarSig) return;
   _lastBookmarksBarSig = sig;
   const folderSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
   const folderChip = f => {
@@ -17417,6 +17423,7 @@ function hideZoomToast() {
 function navigateToUrl(url) {
   if (!url) return;
   hideSuggestions();
+  resetChromeOverlayCache();
   const overlay = document.getElementById('settings-overlay');
   if (overlay) overlay.classList.remove('open');
   send('NavigateFromOverlay', {url});

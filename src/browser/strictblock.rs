@@ -382,9 +382,10 @@ fn extract_regex_host_bucket(pattern: &str) -> Option<HostBucket> {
         }
     }
     // Host label followed by a literal dot (e.g. `topblockchainsolutions\..*` -> label `topblockchainsolutions`).
+    // Exclude "www" since `matches()` strips leading `www.` via `clean_domain` before checking labels.
     if let Some(stem) = host.strip_suffix('.') {
         let label = stem.rsplit('.').next().unwrap_or("");
-        if label.len() >= 3 {
+        if label.len() >= 3 && label != "www" {
             return Some(HostBucket::Label(label.to_string()));
         }
     }

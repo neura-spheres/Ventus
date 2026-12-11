@@ -1108,8 +1108,17 @@ pub fn run() {
     // Periodic proactive cookie snapshot (backs up cookies even between navigations).
     let mut cookie_save_at = Instant::now() + COOKIE_SAVE_EVERY;
     let mut last_cookie_snap_at: Option<Instant> = None;
-    let mut last_edge_watch_key: Option<((u32, u32), u64, bool, bool, bool, bool, bool, bool)> =
-        None;
+    let mut last_edge_watch_key: Option<(
+        (u32, u32),
+        u64,
+        u32,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+    )> = None;
     let search_suggestion_client = reqwest::Client::builder()
         .user_agent(crate::version::USER_AGENT)
         .timeout(Duration::from_secs(4))

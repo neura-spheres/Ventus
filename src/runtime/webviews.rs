@@ -1121,7 +1121,9 @@ fn discard_content_view(
     }
     content_views.remove(id);
     state.clear_held_content_if(id);
-    content_hwnds.remove(id);
+    if let Some(hwnd) = content_hwnds.remove(id) {
+        clear_content_hwnd_caches(hwnd);
+    }
     suspended_tabs.remove(id);
     clear_load_watches(load_watches, id);
     state.pending_nav_urls.remove(id);

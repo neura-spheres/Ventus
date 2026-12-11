@@ -2201,11 +2201,16 @@ fn set_content_visible_cached(wv: &WebView, visible: bool) {
 }
 
 fn sync_content_fullscreen_flag(wv: &WebView, fullscreen: bool) {
+    // Always re-apply `true` when content_fullscreen is active so navigations/reloads inside F11
+    // (which start with `window.__neuraContentFullscreen === undefined`) never lose Escape exit.
     #[cfg(windows)]
     if let Some(hwnd) = webview_hwnd(wv) {
-        let unchanged = LAST_FULLSCREEN_SENT.with(|c| c.borrow().get(&hwnd).copied() == Some(fullscreen));
-        if unchanged {
-            return;
+        if !fullscreen {
+            let unchanged =
+                LAST_FULLSCREEN_SENT.with(|c| c.borrow().get(&hwnd).copied() == Some(false));
+            if unchanged {
+                return;
+            }
         }
         LAST_FULLSCREEN_SENT.with(|c| {
             c.borrow_mut().insert(hwnd, fullscreen);

@@ -1663,6 +1663,11 @@
                     if state.is_stale_nav_id(tab_id, *nav_id) {
                         return;
                     }
+                    if state.content_fullscreen {
+                        if let Some(wv) = content_views.get(tab_id.as_str()) {
+                            sync_content_fullscreen_flag(wv, true);
+                        }
+                    }
                     // Snapshot cookies after page loads into our isolated store (throttled so
                     // redirect chains / rapid browsing don't run full-profile COM cookie dumps
                     // on the UI thread back-to-back; periodic timer + shutdown still flush all).
@@ -2038,7 +2043,10 @@
                             | TabAction::CopyImageToClipboard { .. }
                             | TabAction::AppPanelReload
                     );
-                    if !pure_non_layout_action || state.content_cover_open != cover_before {
+                    if !pure_non_layout_action
+                        || cover_cleared
+                        || state.content_cover_open != cover_before
+                    {
                         apply_layout(
                             &chrome,
                             chrome_hwnd,
@@ -3328,7 +3336,19 @@
                         if let Some(ref id) = current_active {
                             if let Some(wv) = content_views.get(id) {
                                 if !chrome_owns_content(&state) {
-                                    let _ = wv.set_visible(true);
+                                    let was_suspended = suspended_tabs.remove(id);
+                                    let was_sleeping = state
+                                        .tab_manager
+                                        .get_tab(id)
+                                        .map(|tab| tab.sleeping)
+                                        .unwrap_or(false);
+                                    if was_suspended || was_sleeping {
+                                        state.tab_manager.wake_tab(id);
+                                        wake_content_webview(wv);
+                                        state.push_state_to_chrome(&chrome);
+                                    } else {
+                                        set_content_visible_cached(wv, true);
+                                    }
                                     let _ = wv.focus();
                                 }
                             }
@@ -3470,9 +3490,11 @@
                 );
                 let ew_size = layout_size(&window, &state);
                 let ew_scale = window.scale_factor().to_bits();
+                let ew_rows = ui::chrome::ChromeRows::for_state(&state).total();
                 let ew_key = (
                     (ew_size.width, ew_size.height),
                     ew_scale,
+                    ew_rows,
                     matches!(state.settings.appearance.tab_layout, config::TabLayout::Horizontal),
                     matches!(state.settings.appearance.sidebar_mode, config::SidebarMode::AutoHide),
                     state.sidebar_auto_hide_open,
