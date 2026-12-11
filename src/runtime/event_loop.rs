@@ -290,9 +290,14 @@
                 ref call_id,
                 ref tab_id,
                 ref js,
+                click,
             }) => {
                 if let Some(wv) = content_views.get(tab_id) {
-                    let _ = wv.evaluate_script(js);
+                    if click {
+                        eval_page_as_click(wv, js);
+                    } else {
+                        eval_page(wv, js);
+                    }
                 } else if let Ok(mut map) = state.ai_pending_tools.lock() {
                     if let Some(tx) = map.remove(call_id) {
                         let _ = tx.send(r#"{"error":"tab is not available"}"#.to_string());
@@ -348,7 +353,7 @@
                         .ok()
                         .and_then(|url| crate::storage::passwords::page_origin(&url));
                     if here.as_deref() == Some(c.origin.as_str()) {
-                        let _ = wv.evaluate_script(&format!(
+                        eval_page(wv, &format!(
                             "window.__ventusPwd && window.__ventusPwd.fill({},{})",
                             serde_json::to_string(&c.username).unwrap_or_default(),
                             serde_json::to_string(&c.password).unwrap_or_default()
@@ -383,7 +388,7 @@
                         .and_then(|url| crate::storage::passwords::page_origin(&url));
                     // Same check as filling a saved login: only the site it was offered to.
                     if here.as_deref() == Some(origin.as_str()) {
-                        let _ = wv.evaluate_script(&format!(
+                        eval_page(wv, &format!(
                             "window.__ventusPwd && window.__ventusPwd.fillNew({})",
                             serde_json::to_string(&password).unwrap_or_default()
                         ));
@@ -1480,7 +1485,7 @@
                     .map(str::to_string)
                 {
                     if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
-                        let _ = wv.evaluate_script(&format!(
+                        eval_page_as_click(wv, &format!(
                             "window.__neuraMediaAction&&window.__neuraMediaAction({})",
                             serde_json::to_string(&action).unwrap_or_default()
                         ));
@@ -1516,7 +1521,7 @@
                     }
                 }
                 if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
-                    let _ = wv.evaluate_script(&format!(
+                    eval_page_as_click(wv, &format!(
                         "window.__neuraNotifClick&&window.__neuraNotifClick({})",
                         serde_json::to_string(&id).unwrap_or_default()
                     ));
@@ -1530,7 +1535,7 @@
                     "web notification dismissed"
                 );
                 if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
-                    let _ = wv.evaluate_script(&format!(
+                    eval_page(wv, &format!(
                         "window.__neuraNotifClose&&window.__neuraNotifClose({})",
                         serde_json::to_string(&id).unwrap_or_default()
                     ));
@@ -2289,7 +2294,7 @@
                         TabAction::ContentScript(js) => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 if let Some(wv) = content_views.get(id) {
-                                    let _ = wv.evaluate_script(&js);
+                                    eval_page(wv, &js);
                                 }
                             }
                         }
@@ -2302,7 +2307,7 @@
                         }
                         TabAction::ContentScriptOnTab { tab_id, js } => {
                             if let Some(wv) = content_views.get(&tab_id) {
-                                let _ = wv.evaluate_script(&js);
+                                eval_page(wv, &js);
                             }
                         }
                         TabAction::SetTabMuted { tab_id, muted } => {
@@ -2383,14 +2388,13 @@
                             let js = find_page_script(&query, forward);
                             let proxy_find = proxy_main.clone();
                             let tab_id_cb = tab_id.clone();
-                            let failed = wv
-                                .evaluate_script_with_callback(&js, move |result| {
-                                    let _ = proxy_find.send_event(AppEvent::FindResult {
-                                        tab_id: tab_id_cb.clone(),
-                                        result,
-                                    });
-                                })
-                                .is_err();
+                            let failed = run_in_page(wv, &js, false, move |result| {
+                                let _ = proxy_find.send_event(AppEvent::FindResult {
+                                    tab_id: tab_id_cb.clone(),
+                                    result,
+                                });
+                            })
+                            .is_err();
                             if failed {
                                 let _ = proxy_main.send_event(AppEvent::FindResult {
                                     tab_id,
@@ -2781,7 +2785,7 @@
                                     if let Some(TabAction::ContentScriptOnTab { js, .. }) =
                                         app::translate_probe_action(&tab_id, &url, &state)
                                     {
-                                        let _ = wv.evaluate_script(&js);
+                                        eval_page(wv, &js);
                                     }
                                 }
                             } else {
@@ -3070,7 +3074,7 @@
                                         if let Some(wv) =
                                             active.as_ref().and_then(|id| content_views.get(id))
                                         {
-                                            let _ = wv.evaluate_script(&script);
+                                            eval_page(wv, &script);
                                             pending_image_saves.insert(
                                                 save_id,
                                                 PendingImageSave {
@@ -3114,7 +3118,7 @@
                                 .as_ref()
                                 .and_then(|id| content_views.get(id))
                             {
-                                let _ = wv.evaluate_script(&copy_image_fetch_script(&url));
+                                eval_page(wv, &copy_image_fetch_script(&url));
                             } else {
                                 let referer = state
                                     .tab_manager
@@ -3233,7 +3237,7 @@
                         TabAction::AppPanelReload => {
                             if let Some(url) = state.app_panel_active.as_ref() {
                                 if let Some(wv) = app_panel_views.get(url) {
-                                    let _ = wv.evaluate_script("location.reload()");
+                                    eval_page(wv, "location.reload()");
                                 }
                             }
                         }

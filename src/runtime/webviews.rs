@@ -682,10 +682,77 @@ fn disable_default_content_context_menu(wv: &WebView) {
     }
 }
 
+// Web pages only get scripts through the functions below. `evaluate_script` and `ExecuteScript`
+// count as a click in the page, which unlocks fullscreen, popups and file pickers.
+
+fn eval_page(wv: &WebView, js: &str) {
+    let _ = run_in_page(wv, js, false, |_| {});
+}
+
+/// For a script that stands for a real click: notification, media key, the AI agent's click.
+fn eval_page_as_click(wv: &WebView, js: &str) {
+    let _ = run_in_page(wv, js, true, |_| {});
+}
+
+/// `done` gets the script's value as JSON, "null" if it has none, as `ExecuteScript` does.
+#[cfg(windows)]
+fn run_in_page(
+    wv: &WebView,
+    js: &str,
+    user_gesture: bool,
+    done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
+    run_in_core(&unsafe { wv.controller().CoreWebView2() }?, js, user_gesture, done)
+}
+
+#[cfg(windows)]
+fn run_in_core(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    js: &str,
+    user_gesture: bool,
+    done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
+    let (method, _method_wide) = pcwstr("Runtime.evaluate");
+    // returnByValue also keeps DevTools from holding on to returned objects.
+    let params = serde_json::json!({
+        "expression": js,
+        "userGesture": user_gesture,
+        "returnByValue": true,
+    });
+    let (params, _params_wide) = pcwstr(&params.to_string());
+    let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |status, reply| {
+            done(if status.is_ok() { evaluated_value(&reply) } else { "null".into() });
+            Ok(())
+        },
+    ));
+    unsafe { core.CallDevToolsProtocolMethod(method, params, &done) }
+}
+
+#[cfg(not(windows))]
+fn run_in_page(
+    view: &WebView,
+    js: &str,
+    _user_gesture: bool,
+    done: impl Fn(String) + Send + 'static,
+) -> wry::Result<()> {
+    view.evaluate_script_with_callback(js, done)
+}
+
+/// The script's value in a DevTools `Runtime.evaluate` reply.
+fn evaluated_value(reply: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(reply)
+        .ok()
+        .filter(|reply| reply.get("exceptionDetails").is_none())
+        .and_then(|reply| reply.get("result")?.get("value").map(|value| value.to_string()))
+        .unwrap_or_else(|| "null".into())
+}
+
 fn wake_content_webview(wv: &WebView) {
     let _ = wv.set_visible(true);
     resume_content_webview(wv);
-    let _ = wv.evaluate_script(
+    eval_page(
+        wv,
         "try{window.focus();window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('resize'));document.dispatchEvent(new Event('visibilitychange'));}catch(_){ }",
     );
 }

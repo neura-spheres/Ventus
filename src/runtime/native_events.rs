@@ -335,9 +335,7 @@ fn reload_webview(_wv: &WebView, _url: &str, _bypass_cache: bool) -> bool {
 #[cfg(windows)]
 fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdit) {
     use ui::events::PageTextEdit;
-    use webview2_com::{
-        CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler,
-    };
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 
     let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
         return;
@@ -355,10 +353,9 @@ fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdi
         PageTextEdit::SelectAll => "SelectAll",
     };
     let callback_core = core.clone();
-    let prepared = ExecuteScriptCompletedHandler::create(Box::new(move |status, result| {
-        status?;
+    let prepared = move |result: String| {
         if result != "true" || unsafe { webview_source(&callback_core) } != source {
-            return Ok(());
+            return;
         }
         let (method, _method_wide) = pcwstr("Input.dispatchKeyEvent");
         let params = serde_json::json!({"type": "rawKeyDown", "commands": [command]}).to_string();
@@ -369,11 +366,13 @@ fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdi
             }
             Ok(())
         }));
-        unsafe { callback_core.CallDevToolsProtocolMethod(method, params, &done) }
-    }));
+        if let Err(error) = unsafe { callback_core.CallDevToolsProtocolMethod(method, params, &done) }
+        {
+            tracing::warn!(target: "ventus::context", %error, "text edit command failed");
+        }
+    };
     let _ = wv.focus();
-    let (script, _script_wide) = pcwstr(&script);
-    if let Err(error) = unsafe { core.ExecuteScript(script, &prepared) } {
+    if let Err(error) = run_in_core(&core, &script, false, prepared) {
         tracing::warn!(target: "ventus::context", %error, "could not prepare text field");
     }
 }

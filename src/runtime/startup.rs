@@ -1074,9 +1074,8 @@ fn attach_process_failed_handler(
                     "window.__neuraReportLostFiles?.({})",
                     chrono::Utc::now().timestamp_millis()
                 );
-                let (script, _script_wide) = pcwstr(&script);
                 if let Some(core) = sender {
-                    let _ = unsafe { core.ExecuteScript(script, None) };
+                    let _ = run_in_core(&core, &script, false, |_| {});
                 }
             }
         }

@@ -1031,6 +1031,8 @@ pub enum AppEvent {
         call_id: String,
         tab_id: String,
         js: String,
+        /// The script clicks for the user, so the page gets user activation.
+        click: bool,
     },
     /// Content WebView IPC → main thread: result of an AI page-tool JS execution
     AiToolResult {
