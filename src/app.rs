@@ -2709,16 +2709,41 @@ pub(crate) fn translate_probe_action(
 }
 
 fn translate_probe_js() -> String {
-    r#"(function(){if(!/^https?:$/.test(location.protocol))return;var host=location.hostname;if(!host)return;function post(cmd,silent){try{window.ipc.postMessage(JSON.stringify({cmd:cmd,host:host,silent:!!silent}));}catch(e){}}function avail(){if(window.__ventusTransAvailable)return;window.__ventusTransAvailable=true;post('translate_available',false);}function unavail(){if(window.__ventusTransUnavail)return;window.__ventusTransUnavail=true;post('translate_unavailable',true);}function allows(s){return String(s||'').split(/\s+/).some(function(tok){tok=tok.trim();return tok==='*'||tok==='https:'||tok.indexOf('https://*')===0||tok.indexOf('google.com')>=0||tok.indexOf('gstatic.com')>=0||tok.indexOf('googleapis.com')>=0;});}function dir(policy,name){var parts=String(policy||'').toLowerCase().split(';');for(var i=0;i<parts.length;i++){var seg=parts[i].trim();if(!seg)continue;var sp=seg.search(/\s/);var key=sp<0?seg:seg.slice(0,sp);if(key===name)return sp<0?'':seg.slice(sp+1).trim();}return null;}function blocks(csp){return String(csp||'').split(',').some(function(policy){var s=dir(policy,'script-src-elem')||dir(policy,'script-src')||dir(policy,'default-src');return s!=null&&!allows(s);});}function metaBlocked(){try{var nt=document.querySelector('meta[name="google"][content*="notranslate" i]');if(nt)return true;var html=document.documentElement;if(html&&String(html.getAttribute('translate')||'').toLowerCase()==='no')return true;var metas=document.querySelectorAll('meta[http-equiv]');for(var i=0;i<metas.length;i++){if(String(metas[i].getAttribute('http-equiv')||'').toLowerCase()==='content-security-policy'&&blocks(metas[i].getAttribute('content')||''))return true;}}catch(e){}return false;}if(metaBlocked()){unavail();return;}if(window.__ventusTransReady||document.querySelector('.goog-te-combo')){avail();return;}if(window.__ventusTransProbeStarted)return;window.__ventusTransProbeStarted=true;function waitCombo(limit){var n=0,t=setInterval(function(){n++;if(document.querySelector('.goog-te-combo')){clearInterval(t);avail();return;}if(n>limit){clearInterval(t);unavail();}},200);}function start(){if(document.visibilityState&&document.visibilityState==='hidden'){document.addEventListener('visibilitychange',function onv(){if(document.visibilityState!=='hidden'){document.removeEventListener('visibilitychange',onv);start();}});return;}if(metaBlocked()){unavail();return;}if(window.__ventusTransReady||document.querySelector('.goog-te-combo')){avail();return;}var d=document.getElementById('ventus_gt_element');if(!d){d=document.createElement('div');d.id='ventus_gt_element';d.style.display='none';(document.body||document.documentElement).appendChild(d);}if(!document.getElementById('ventus_gt_style')){var st=document.createElement('style');st.id='ventus_gt_style';st.textContent='.goog-te-banner-frame,.skiptranslate{display:none!important}body{top:0!important}';(document.head||document.documentElement).appendChild(st);}try{document.addEventListener('securitypolicyviolation',function(e){if(e&&String(e.blockedURI||'').indexOf('translate.google')>=0)unavail();});}catch(e){}window.googleTranslateElementInit=function(){try{new google.translate.TranslateElement({pageLanguage:'auto',autoDisplay:false},'ventus_gt_element');}catch(e){unavail();return;}window.__ventusTransReady=true;waitCombo(25);};if(!document.getElementById('ventus_gt_script')){var s=document.createElement('script');s.id='ventus_gt_script';s.onerror=function(){unavail();};s.src='https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';(document.head||document.documentElement).appendChild(s);setTimeout(function(){if(!window.__ventusTransReady&&!document.querySelector('.goog-te-combo'))unavail();},6500);}else{waitCombo(25);}}var idle=window.requestIdleCallback?function(fn){window.requestIdleCallback(fn,{timeout:2500});}:function(fn){setTimeout(fn,1500);};idle(start);})();"#
-        .to_string()
+    // Page eligibility is local. Loading the provider here would access page state
+    // and create third-party frames on ordinary navigations.
+    r#"(() => {
+      if (window.top !== window || self.origin === "null" || !/^https?:$/.test(location.protocol)) return;
+      const policies = document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]');
+      const blocked = Array.from(policies).some(meta => meta.content.split(',').some(policy => {
+        const directives = policy.toLowerCase().split(';').map(d => d.trim().split(/\s+/));
+        const sources = ['script-src-elem', 'script-src', 'default-src']
+          .map(name => directives.find(d => d[0] === name)).find(Boolean);
+        return sources && !sources.slice(1).some(s => s === '*' || s === 'https:' ||
+          s.startsWith('https://*') || /google\.com|gstatic\.com|googleapis\.com/.test(s));
+      }));
+      const excluded = document.querySelector('meta[name="google"][content*="notranslate" i], html[translate="no" i]');
+      window.ipc?.postMessage(JSON.stringify({
+        cmd: blocked || excluded ? 'translate_unavailable' : 'translate_available',
+        host: location.hostname, silent: true
+      }));
+    })();"#.to_string()
 }
 
 fn translate_js(lang: &str) -> String {
     if lang == "__original__" {
-        return r#"(function(){var ex='=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';document.cookie='googtrans'+ex;document.cookie='googtrans'+ex+';domain='+location.hostname;document.cookie='googtrans'+ex+';domain=.'+location.hostname;location.reload();})();"#.to_string();
+        return r#"(() => {
+          if (window.top !== window || self.origin === "null" || !/^https?:$/.test(location.protocol)) return;
+          const expired = 'googtrans=; Max-Age=0; Path=/';
+          document.cookie = expired;
+          const labels = location.hostname.split('.');
+          for (let i = 0; i < labels.length - 1; i++) {
+            document.cookie = expired + '; Domain=' + labels.slice(i).join('.');
+          }
+          location.reload();
+        })();"#.to_string();
     }
     let lang_json = serde_json::to_string(lang).unwrap_or_else(|_| "\"en\"".into());
-    let prefix = r#"(function(){var lang="#;
+    let prefix = r#"(function(){if(window.top!==window||self.origin==="null"||!/^https?:$/.test(location.protocol))return;var lang="#;
     let suffix = r#";function post(cmd){try{window.ipc.postMessage(JSON.stringify({cmd:cmd,host:location.hostname}));}catch(e){}}function avail(){window.__ventusTransAvailable=true;post('translate_available');}function unavail(){if(window.__ventusTransUnavail)return;window.__ventusTransUnavail=true;post('translate_unavailable');}function drive(){var c=document.querySelector('.goog-te-combo');if(!c)return false;c.value=lang;c.dispatchEvent(new Event('change'));avail();return true;}if(window.__ventusTransReady){if(!drive())unavail();return;}var d=document.getElementById('ventus_gt_element');if(!d){d=document.createElement('div');d.id='ventus_gt_element';d.style.display='none';(document.body||document.documentElement).appendChild(d);}if(!document.getElementById('ventus_gt_style')){var st=document.createElement('style');st.id='ventus_gt_style';st.textContent='.goog-te-banner-frame,.skiptranslate{display:none!important}body{top:0!important}';(document.head||document.documentElement).appendChild(st);}try{document.addEventListener('securitypolicyviolation',function(e){if(e&&(''+e.blockedURI).indexOf('translate.google')>=0)unavail();});}catch(e){}window.googleTranslateElementInit=function(){try{new google.translate.TranslateElement({pageLanguage:'auto',autoDisplay:false},'ventus_gt_element');}catch(e){unavail();return;}window.__ventusTransReady=true;var n=0,t=setInterval(function(){n++;if(drive()){clearInterval(t);return;}if(n>50){clearInterval(t);unavail();}},200);};if(!document.getElementById('ventus_gt_script')){var s=document.createElement('script');s.id='ventus_gt_script';s.onerror=function(){unavail();};s.src='https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';(document.head||document.documentElement).appendChild(s);}else{var m=0,t2=setInterval(function(){m++;if(drive()){clearInterval(t2);return;}if(m>50){clearInterval(t2);unavail();}},200);}})();"#;
     format!("{prefix}{lang_json}{suffix}")
 }
