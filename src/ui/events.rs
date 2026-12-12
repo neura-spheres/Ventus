@@ -130,6 +130,8 @@ pub enum ChromeCommand {
     },
     AiMessage {
         text: String,
+        #[serde(default)]
+        browse: bool,
     },
     AiProviderChange {
         provider: String,

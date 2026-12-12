@@ -241,10 +241,11 @@
                     ));
                 }
             }
-            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiMessage { text })) => {
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiMessage { text, browse })) => {
                 let attachments = std::mem::take(&mut state.pending_ai_attachments);
                 if let Err(attachments) = handle_ai_message(
                     text,
+                    browse,
                     attachments,
                     &state,
                     &chrome,
@@ -1578,6 +1579,7 @@
             }
             Event::UserEvent(app_event) => {
                 let mut agent_navigation = None;
+                let mut agent_activation = None;
                 let app_event = if let AppEvent::AgentRequest(request) = app_event {
                     let pending = state.ai_pending_tools.clone();
                     if request.generation != ai_generation.load(Ordering::SeqCst) {
@@ -1613,7 +1615,24 @@
                         fail("Sign-in pages are unavailable to the browser agent.");
                         return;
                     }
+                    let active = state.tab_manager.active_tab_id.as_ref() == Some(&tab);
+                    if !active && matches!(&operation, AgentOperation::Protocol(..) | AgentOperation::History { .. } | AgentOperation::Navigate { .. }) {
+                        fail("The active tab changed. Return to the task tab to continue.");
+                        return;
+                    }
                     match operation {
+                        AgentOperation::Activate(expected) => {
+                            if document_url != expected && utils::url::clean_tracking_url(&document_url) != expected {
+                                fail("Page changed during approval.");
+                                return;
+                            }
+                            if active {
+                                reply(agent_json!(true));
+                                return;
+                            }
+                            agent_activation = Some((id,tab.clone()));
+                            AppEvent::Chrome(ChromeCommand::SwitchTab { id:tab })
+                        }
                         AgentOperation::Snapshot(history) => {
                             let mut snapshot = build_agent_snapshot(&state, Some(&tab), history);
                             snapshot.page_url = document_url;
@@ -1661,19 +1680,6 @@
                         AgentOperation::Navigate { url, new_tab, from } => {
                             if document_url != from {
                                 fail("Page changed during approval.");
-                                return;
-                            }
-                            if !new_tab && state.tab_manager.active_tab_id.as_ref() != Some(&tab) {
-                                if !content_views.contains_key(&tab) {
-                                    fail("Activate this sleeping tab before navigating.");
-                                    return;
-                                }
-                                state.tab_manager.set_tab_loading(&tab,true);
-                                state.pending_nav_urls.insert(tab.clone(),url.clone());
-                                load_url_or_gate_ubol(&content_views,&tab,&url,&state,&mut normal_ubol,
-                                    &mut incognito_ubol,ubol_dir.as_deref(),&window,&proxy_main,&rt,
-                                    &mut incognito_web_context,&shared_dl_dir,&browser_args,&mut load_watches,&mut load_watch_next);
-                                reply(agent_json!({"dispatched":true,"tab_id":tab}));
                                 return;
                             }
                             agent_navigation = Some(id);
@@ -1926,6 +1932,14 @@
                     .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
                     .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                if let Some((id,tab)) = agent_activation {
+                    let result = if state.tab_manager.active_tab_id.as_ref() == Some(&tab) {
+                        agent_json!(true)
+                    } else {
+                        agent_json!({"agent_error":"Could not show the requested tab."})
+                    };
+                    agent_reply(&state.ai_pending_tools,&id,result);
+                }
                 if let Some(id) = agent_navigation {
                     let result = match &action_opt {
                         Some(TabAction::Create { tab_id, .. }) => agent_json!({"dispatched":true,"tab_id":tab_id}),

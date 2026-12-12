@@ -11,6 +11,7 @@ pub(crate) struct AgentRequest {
 #[derive(Debug, Clone)]
 enum AgentOperation {
     Snapshot(bool),
+    Activate(String),
     Review(String, AgentValue),
     Resolve(String),
     Navigate {
@@ -275,6 +276,7 @@ impl BrowserAgent {
                 .await?;
                 self.tab = id.to_string();
                 self.context = None;
+                self.request(AgentOperation::Activate(target["url"].as_str().unwrap_or_default().to_owned())).await?;
                 let next = self.ready().await?;
                 anyhow::ensure!(
                     target["url"] == next.page_url
@@ -324,8 +326,9 @@ impl BrowserAgent {
                 self.review(format!(
                     "{}\nFrom {url}\nTo {destination}",
                     if new_tab { "Open new tab" } else { "Navigate" }
-                ), agent_json!({"kind":name,"url":destination}))
+                ), agent_json!({"kind":name,"url":destination,"query":if raw.contains(' ') && !raw.contains("://") {raw} else {""}}))
                 .await?;
+                self.request(AgentOperation::Activate(url.clone())).await?;
                 let result = self
                     .request(AgentOperation::Navigate {
                         url: destination.clone(),
@@ -354,6 +357,7 @@ impl BrowserAgent {
                 ), agent_json!({"kind":name,"url":url}))
                 .await?;
                 self.context = None;
+                self.request(AgentOperation::Activate(url.clone())).await?;
                 self.request(AgentOperation::History { back, from: url })
                     .await
             }
@@ -363,6 +367,7 @@ impl BrowserAgent {
                     return self.recover_control(preview).await;
                 };
                 self.review(format!("{url}\n{review}"), agent_json!({"kind":name,"url":url,"label":preview["label"],"destination":preview["destination"],"text":args["text"],"submit":preview["submit"]})).await?;
+                self.request(AgentOperation::Activate(url.clone())).await?;
                 let result = self.page(&url, name, &args, true).await?;
                 if name == "click_element" && result["dispatched"] == true {
                     // Give redirects a chance to start, then look for a login or verification wall.

@@ -83,7 +83,7 @@ pub fn browser_tool_definitions() -> Vec<Tool> {
                 "properties": {
                     "url": {
                         "type": "string",
-                        "description": "Full URL to navigate to (e.g. https://example.com)"
+                        "description": "A public search query or full URL to open in the visible browser tab"
                     }
                 },
                 "required": ["url"]
@@ -121,7 +121,7 @@ pub fn browser_tool_definitions() -> Vec<Tool> {
         ),
         Tool::function(
             "switch_tab",
-            "Target a different open tab for subsequent tools without changing the user’s selected tab.",
+            "Show another open tab in the foreground and use it for subsequent actions.",
             json!({
                 "type": "object",
                 "properties": {
