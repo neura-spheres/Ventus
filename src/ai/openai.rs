@@ -20,6 +20,7 @@ pub struct OpenAiProvider {
     pub default_model: String,
     pub use_responses_api: bool,
     pub client: Client,
+    plan_connection: Option<String>,
 }
 
 impl OpenAiProvider {
@@ -39,6 +40,7 @@ impl OpenAiProvider {
             default_model: model.into(),
             use_responses_api,
             client: Client::new(),
+            plan_connection: None,
         }
     }
 
@@ -49,6 +51,7 @@ impl OpenAiProvider {
             default_model: model.into(),
             use_responses_api: false,
             client: Client::new(),
+            plan_connection: None,
         }
     }
 
@@ -63,7 +66,110 @@ impl OpenAiProvider {
             default_model: model.into(),
             use_responses_api: false,
             client: Client::new(),
+            plan_connection: None,
         }
+    }
+
+    pub fn chatgpt_plan(connection: String, model: &str) -> Self {
+        let mut provider = Self::compatible("", super::chatgpt::API, model, true);
+        provider.plan_connection = Some(connection);
+        provider
+    }
+
+    fn build_plan_body(&self, request: &ChatRequest) -> Value {
+        let mut body = self.build_responses_body(request, true);
+        body["store"] = json!(false);
+        body.as_object_mut().unwrap().remove("max_output_tokens");
+        if let Some(input) = body["input"].as_array_mut() {
+            for item in input {
+                if item["role"] == "system" {
+                    item["role"] = json!("developer");
+                }
+                if item["type"] == "function_call" {
+                    item["namespace"] = json!("ventus_browser");
+                }
+            }
+        }
+        if let Some(tools) = body.as_object_mut().unwrap().remove("tools") {
+            if tools.as_array().is_some_and(|tools| !tools.is_empty()) {
+                body["tools"] = json!([{
+                    "type": "namespace",
+                    "name": "ventus_browser",
+                    "description": "Tools supported by Ventus for the current browser session.",
+                    "tools": tools
+                }]);
+            }
+        }
+        body
+    }
+
+    async fn plan_events(
+        &self,
+        connection: &str,
+        request: &ChatRequest,
+    ) -> Result<impl futures_util::Stream<Item = Result<Value>> + use<>> {
+        let token = super::chatgpt::token_for_model(connection, &request.model).await?;
+        let body = self.build_plan_body(request);
+        let response = super::chatgpt::client()?
+            .post(format!("{}/responses", super::chatgpt::API))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            let error = super::chatgpt::request_error(response).await;
+            super::chatgpt::record_plan_error(&token, &error);
+            return Err(error);
+        }
+        Ok(Self::completed_response_events(response.bytes_stream()))
+    }
+
+    fn completed_response_events(
+        chunks: impl futures_util::Stream<Item = reqwest::Result<bytes::Bytes>> + Send + 'static,
+    ) -> impl futures_util::Stream<Item = Result<Value>> + Send {
+        async_stream::try_stream! {
+            futures_util::pin_mut!(chunks);
+            let mut pending = Vec::new();
+            while let Some(chunk) = chunks.next().await {
+                pending.extend_from_slice(&chunk?);
+                while let Some(end) = pending.iter().position(|b| *b == b'\n') {
+                    let val = Self::plan_event(&pending[..end])?;
+                    pending.drain(..=end);
+                    if let Some(event) = val {
+                        let completed = event["type"] == "response.completed";
+                        yield event;
+                        if completed { return; }
+                    }
+                }
+                if pending.len() > 8 * 1024 * 1024 { Err(anyhow!("ChatGPT returned an oversized stream event."))?; }
+            }
+            if let Some(event) = Self::plan_event(&pending)? {
+                if event["type"] == "response.completed" {
+                    yield event;
+                    return;
+                }
+            }
+            Err(anyhow!("ChatGPT stream ended before the response completed."))?;
+        }
+    }
+
+    fn plan_event(line: &[u8]) -> Result<Option<Value>> {
+        let line = std::str::from_utf8(line)?.trim();
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            return Ok(None);
+        };
+        if data.is_empty() || data == "[DONE]" {
+            return Ok(None);
+        }
+        let event: Value = serde_json::from_str(data)?;
+        anyhow::ensure!(
+            !matches!(
+                event["type"].as_str(),
+                Some("error" | "response.failed" | "response.incomplete")
+            ),
+            "ChatGPT could not complete this response."
+        );
+        Ok(Some(event))
     }
 
     fn should_use_max_completion_tokens(&self, model: &str) -> bool {
@@ -71,6 +177,7 @@ impl OpenAiProvider {
         let model = model.to_ascii_lowercase();
         base.contains("api.openai.com")
             || model.starts_with("gpt-5")
+            || model.starts_with("gpt-6")
             || model.starts_with("o1")
             || model.starts_with("o3")
             || model.starts_with("o4")
@@ -78,7 +185,9 @@ impl OpenAiProvider {
 
     fn is_reasoning_model(model: &str) -> bool {
         let model = model.to_ascii_lowercase();
+        let model = model.strip_prefix("openai/").unwrap_or(&model);
         model.starts_with("gpt-5")
+            || model.starts_with("gpt-6")
             || model.starts_with("o1")
             || model.starts_with("o3")
             || model.starts_with("o4")
@@ -361,8 +470,9 @@ impl OpenAiProvider {
         body
     }
 
-    fn should_use_responses_api(&self, _req: &ChatRequest) -> bool {
+    fn should_use_responses_api(&self, req: &ChatRequest) -> bool {
         self.use_responses_api
+            || (self.base_url == super::chatgpt::API && req.model.starts_with("gpt-6"))
     }
 
     fn parse_responses_text(data: &Value) -> String {
@@ -603,6 +713,51 @@ mod attachment_tests {
     }
 
     #[test]
+    fn plan_responses_use_stateless_streaming_and_namespace_tools() {
+        let provider = OpenAiProvider::chatgpt_plan("test".into(), "gpt-6.2-sol");
+        let request = ChatRequest {
+            messages: vec![ChatMessage::system("Use local tools when needed.")],
+            model: "gpt-6.2-sol".into(),
+            temperature: 0.5,
+            max_tokens: 2048,
+            stream: false,
+            reasoning_effort: None,
+            tools: Some(crate::ai::browser_tools::browser_tool_definitions()),
+        };
+        let body = provider.build_plan_body(&request);
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert!(body.get("max_output_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        assert_eq!(body["input"][0]["role"], "developer");
+        assert_eq!(body["tools"][0]["type"], "namespace");
+        assert_eq!(body["tools"][0]["tools"][0]["type"], "function");
+    }
+
+    #[tokio::test]
+    async fn plan_stream_requires_completion_and_keeps_split_utf8() {
+        let payload = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"café\"}\r\ndata: {\"type\":\"response.completed\"}";
+        let split = payload.find('é').unwrap() + 1;
+        let input = payload.as_bytes();
+        let chunks = vec![
+            Ok(bytes::Bytes::copy_from_slice(&input[..split])),
+            Ok(bytes::Bytes::copy_from_slice(&input[split..])),
+        ];
+        let stream = OpenAiProvider::completed_response_events(futures_util::stream::iter(chunks));
+        futures_util::pin_mut!(stream);
+        assert_eq!(stream.next().await.unwrap().unwrap()["delta"], "café");
+        assert_eq!(
+            stream.next().await.unwrap().unwrap()["type"],
+            "response.completed"
+        );
+        assert!(stream.next().await.is_none());
+
+        let truncated = OpenAiProvider::completed_response_events(futures_util::stream::empty());
+        futures_util::pin_mut!(truncated);
+        assert!(truncated.next().await.unwrap().is_err());
+    }
+
+    #[test]
     fn openrouter_uses_file_content() {
         let provider = OpenAiProvider::openrouter("key", "model");
         let message = ChatMessage::user_with_attachments("Read", vec![pdf()]);
@@ -615,20 +770,52 @@ mod attachment_tests {
 #[async_trait::async_trait]
 impl AiProvider for OpenAiProvider {
     fn provider_id(&self) -> &'static str {
-        "openai"
+        if self.plan_connection.is_some() {
+            "chatgpt"
+        } else {
+            "openai"
+        }
     }
     fn provider_name(&self) -> &'static str {
-        "OpenAI"
+        if self.plan_connection.is_some() {
+            "ChatGPT plan"
+        } else {
+            "OpenAI"
+        }
     }
     fn supports_streaming(&self) -> bool {
         true
     }
 
     fn supports_native_pdf(&self) -> bool {
-        self.use_responses_api || self.is_openrouter()
+        self.use_responses_api
+            || self.is_openrouter()
+            || (self.base_url == super::chatgpt::API && self.default_model.starts_with("gpt-6"))
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
+        if let Some(connection) = &self.plan_connection {
+            let events = self.plan_events(connection, &request).await?;
+            futures_util::pin_mut!(events);
+            while let Some(event) = events.next().await {
+                let event = event?;
+                if event["type"] == "response.completed" {
+                    let data = &event["response"];
+                    return Ok(ChatResponse {
+                        content: Self::parse_responses_text(data),
+                        model: data["model"].as_str().unwrap_or(&request.model).to_string(),
+                        prompt_tokens: data["usage"]["input_tokens"].as_u64().map(|n| n as u32),
+                        completion_tokens: data["usage"]["output_tokens"]
+                            .as_u64()
+                            .map(|n| n as u32),
+                        tool_calls: Self::parse_responses_tool_calls(data),
+                    });
+                }
+            }
+            return Err(anyhow!(
+                "ChatGPT stream ended before the response completed."
+            ));
+        }
         if self.should_use_responses_api(&request) {
             let body = self.build_responses_body(&request, false);
             let resp = self
@@ -754,6 +941,19 @@ impl AiProvider for OpenAiProvider {
     }
 
     async fn stream_chat(&self, request: ChatRequest) -> Result<ChatStream> {
+        if let Some(connection) = &self.plan_connection {
+            let events = self.plan_events(connection, &request).await?;
+            return Ok(Box::pin(async_stream::try_stream! {
+                futures_util::pin_mut!(events);
+                let mut thinking_open = false;
+                let mut emitted = false;
+                while let Some(event) = events.next().await {
+                    let content = Self::parse_responses_stream_event(&event?, &mut thinking_open, &mut emitted);
+                    if !content.is_empty() { yield content; }
+                }
+                if thinking_open { yield "</thinking>\n".into(); }
+            }));
+        }
         if self.should_use_responses_api(&request) {
             let body = self.build_responses_body(&request, true);
             let resp = self

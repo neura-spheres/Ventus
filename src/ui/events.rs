@@ -143,6 +143,13 @@ pub enum ChromeCommand {
         action: String,
     },
     AiStop,
+    AiPause {
+        paused: bool,
+    },
+    AiDecision {
+        id: String,
+        allow: bool,
+    },
     AiClearChat,
     GetAiSessions,
     LoadAiSession {
@@ -510,6 +517,12 @@ pub enum ChromeCommand {
         new_password: String,
     },
     GetAccountState,
+    GetOllamaModels,
+    ChatGptAccount {
+        action: crate::ai::chatgpt::AccountAction,
+        #[serde(default)]
+        profile: Option<String>,
+    },
     PermissionDecision {
         id: String,
         origin: String,
@@ -576,6 +589,8 @@ impl ChromeCommand {
             ChromeCommand::AiProviderChange { .. } => Some("ai_provider_change"),
             ChromeCommand::AiModelChange { .. } => Some("ai_model_change"),
             ChromeCommand::AiQuickAction { .. } => Some("ai_quick_action"),
+            ChromeCommand::AiPause { .. } => Some("ai_pause"),
+            ChromeCommand::AiDecision { .. } => Some("ai_decision"),
             ChromeCommand::AiStop => Some("ai_stop"),
             ChromeCommand::AiClearChat => Some("ai_clear_chat"),
             ChromeCommand::GetAiSessions => Some("get_ai_sessions"),
@@ -693,6 +708,8 @@ impl ChromeCommand {
             ChromeCommand::AccountSetPhoto { .. } => Some("account_set_photo"),
             ChromeCommand::AccountChangePassword { .. } => Some("account_change_password"),
             ChromeCommand::GetAccountState => Some("get_account_state"),
+            ChromeCommand::ChatGptAccount { .. } => Some("chatgpt_account"),
+            ChromeCommand::GetOllamaModels => Some("get_ollama_models"),
             ChromeCommand::PermissionDecision { .. } => Some("permission_decision"),
             ChromeCommand::SendReport { .. } => Some("send_report"),
         }
@@ -718,6 +735,8 @@ pub enum AppEvent {
         tab_id: String,
         generation: String,
     },
+    ChatGptAccountState(u64, crate::ai::chatgpt::AccountState),
+    OllamaModels(Vec<String>),
     SaveSession {
         id: u64,
     },
@@ -1037,25 +1056,7 @@ pub enum AppEvent {
         can_back: bool,
         editor: Option<TextEditContext>,
     },
-    /// Agent loop → main thread: describe a tab (`None` = the active one), answered through
-    /// `ai_pending_tools`
-    AiSnapshot {
-        call_id: String,
-        tab_id: Option<String>,
-    },
-    /// Agent loop → main thread: execute JS in the active content WebView, result posted back via IPC
-    AiExecutePageJs {
-        call_id: String,
-        tab_id: String,
-        js: String,
-        /// The script clicks for the user, so the page gets user activation.
-        click: bool,
-    },
-    /// Content WebView IPC → main thread: result of an AI page-tool JS execution
-    AiToolResult {
-        call_id: String,
-        result: String,
-    },
+    AgentRequest(crate::runtime::AgentRequest),
     /// Agent loop → chrome UI: display a tool call in the AI sidebar
     AiToolCallDisplay {
         label: String,
@@ -1211,6 +1212,8 @@ impl AppEvent {
             AppEvent::DevtoolsEvent { .. } => "devtools_event",
             AppEvent::DevtoolsReady { .. } => "devtools_ready",
             AppEvent::SaveSession { .. } => "save_session",
+            AppEvent::ChatGptAccountState(..) => "chatgpt_account_state",
+            AppEvent::OllamaModels(_) => "ollama_models",
             AppEvent::AppPanelSleep { .. } => "app_panel_sleep",
             AppEvent::CoverWatchdog { .. } => "cover_watchdog",
             AppEvent::NewtabHoldTimeout { .. } => "newtab_hold_timeout",
@@ -1272,9 +1275,7 @@ impl AppEvent {
             AppEvent::ContentNavState { .. } => "content_nav_state",
             AppEvent::ContentAudioPlaying { .. } => "content_audio_playing",
             AppEvent::ContentContextMenu { .. } => "content_context_menu",
-            AppEvent::AiSnapshot { .. } => "ai_snapshot",
-            AppEvent::AiExecutePageJs { .. } => "ai_execute_page_js",
-            AppEvent::AiToolResult { .. } => "ai_tool_result",
+            AppEvent::AgentRequest(_) => "agent_request",
             AppEvent::AiToolCallDisplay { .. } => "ai_tool_call_display",
             AppEvent::AiSaveMessages { .. } => "ai_save_messages",
             AppEvent::SpotlightAiChunk { .. } => "spotlight_ai_chunk",

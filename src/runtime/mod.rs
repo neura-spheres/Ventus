@@ -917,6 +917,8 @@ pub fn run() {
     let mut cover_was_open = false;
     let mut cover_watch_id = 0u64;
     let mut app_panel_sleep_id = 0u64;
+    let mut chatgpt_account_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut chatgpt_account_request = 0u64;
     let mut app_panel_sleep_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut last_active_tab_id: Option<String> = state.tab_manager.active_tab_id.clone();
     let mut sleep_check_at = Instant::now() + TAB_SLEEP_CHECK_EVERY;
@@ -1060,6 +1062,9 @@ pub fn run() {
     #[cfg(windows)]
     spawn_edge_watch(window.hwnd() as isize, edge_watch.clone(), proxy.clone());
     let ai_generation = Arc::new(AtomicUsize::new(0));
+    let mut agent_paused = false;
+    let mut held_agent_request: Option<AgentRequest> = None;
+    let mut agent_approval: Option<String> = None;
     let mut chrome_shown = true;
     let mut chrome_ready_done = false;
     let mut browser_relaunching = false;

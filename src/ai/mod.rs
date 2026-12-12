@@ -2,6 +2,7 @@ pub mod anthropic;
 pub mod attachments;
 pub mod browser_tools;
 pub mod chat;
+pub mod chatgpt;
 pub mod gemini;
 pub mod ollama;
 pub mod openai;
@@ -26,6 +27,12 @@ fn provider_id(id: &str) -> &str {
 pub fn build_provider(settings: &AppSettings) -> Option<Arc<dyn AiProvider>> {
     let ai = &settings.ai;
     match provider_id(&ai.default_provider) {
+        "chatgpt" => chatgpt::active_connection().map(|connection| {
+            Arc::new(openai::OpenAiProvider::chatgpt_plan(
+                connection,
+                &ai.default_model,
+            )) as Arc<dyn AiProvider>
+        }),
         "openai" => {
             if let Ok(Some(key)) = crate::storage::keychain::get_api_key("openai") {
                 Some(Arc::new(openai::OpenAiProvider::compatible(
@@ -71,7 +78,7 @@ pub fn build_provider(settings: &AppSettings) -> Option<Arc<dyn AiProvider>> {
             }
         }
         "ollama" => {
-            let base_url = "http://localhost:11434";
+            let base_url = ollama::LOCAL_BASE_URL;
             Some(Arc::new(ollama::OllamaProvider::new(
                 base_url,
                 &ai.default_model,

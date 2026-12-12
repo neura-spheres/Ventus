@@ -633,7 +633,7 @@ impl Default for AiSettings {
         Self {
             enabled: true,
             default_provider: "openai".to_string(),
-            default_model: "gpt-4o-mini".to_string(),
+            default_model: "gpt-6.2-sol".to_string(),
             openai_base_url: "https://api.openai.com/v1".to_string(),
             anthropic_base_url: "https://api.anthropic.com/v1".to_string(),
             gemini_base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),

@@ -235,7 +235,7 @@ pub trait AiProvider: Send + Sync {
     async fn test_connection(&self) -> Result<String> {
         let req = ChatRequest {
             messages: vec![ChatMessage::user("Say 'OK' in one word.")],
-            model: "gpt-4o-mini".to_string(),
+            model: "gpt-6.2-sol".to_string(),
             temperature: 0.0,
             max_tokens: 10,
             stream: false,

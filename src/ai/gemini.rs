@@ -156,11 +156,12 @@ impl GeminiProvider {
 
     fn supports_thinking_config(model: &str) -> bool {
         let model = model.to_ascii_lowercase();
-        model.contains("gemini-3") || model.contains("gemini-2.5")
+        model.contains("gemini-4") || model.contains("gemini-3") || model.contains("gemini-2.5")
     }
 
     fn supports_thinking_level(model: &str) -> bool {
-        model.to_ascii_lowercase().contains("gemini-3")
+        let model = model.to_ascii_lowercase();
+        model.contains("gemini-3") || model.contains("gemini-4")
     }
 
     fn supports_thinking_budget(model: &str) -> bool {

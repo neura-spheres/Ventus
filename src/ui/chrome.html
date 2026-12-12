@@ -1974,6 +1974,22 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .ai-page-meta{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
 .ai-page-kicker{font-size:10px;font-weight:650;color:var(--text-dim);letter-spacing:0.03em;text-transform:uppercase;line-height:1.1}
 #ai-page-title{font-size:12px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;line-height:1.3}
+#agent-controls{margin-bottom:8px;font-size:12px;color:var(--text)}
+#agent-controls .agent-bar{display:flex;align-items:center;gap:8px}
+#agent-task{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#agent-controls{max-height:48vh;overflow:auto}
+#agent-review{background:var(--bg-card);padding:14px;border:1px solid var(--border-subtle);border-radius:16px;margin-top:8px;overflow-wrap:anywhere}
+#agent-question{font-size:15px;font-weight:650;line-height:1.35;letter-spacing:-.02em}
+#agent-context:not(:empty){margin-top:5px;color:var(--text-muted);line-height:1.5}
+#agent-more{color:var(--text-muted);margin:9px 0 13px}
+#agent-more summary{cursor:pointer;width:fit-content}
+#agent-details{white-space:pre-wrap;overflow-wrap:anywhere;max-height:18vh;overflow:auto;font:inherit;line-height:1.5;unicode-bidi:plaintext;padding:8px 0}
+.agent-buttons{display:flex;gap:8px}
+.agent-buttons button{flex:1;background:var(--bg-hover);color:var(--text);font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 4px;cursor:pointer}
+#agent-allow{background:var(--primary-btn-bg);color:var(--primary-btn-text)}
+#agent-always{width:100%;font-size:11.5px;margin-top:9px}
+#agent-review button:disabled{opacity:.45}
+#agent-review button:hover{filter:brightness(.9)}
 #ai-input-area{
   padding:10px 12px 12px;flex-shrink:0;margin-top:0;
   display:flex;flex-direction:column;gap:6px;
@@ -2049,13 +2065,13 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 /* ── Model picker modal ────────────────────────────────────────────────────â”€ */
 #model-modal{
   position:fixed;top:var(--top-chrome-h);right:0;width:var(--ai-w);height:calc(100% - var(--top-chrome-h));
-  z-index:9000;display:flex;align-items:stretch;justify-content:flex-end;
+  z-index:9000;display:flex;align-items:flex-start;visibility:hidden;justify-content:flex-end;
   background:transparent;pointer-events:none;padding:8px;
   transition:background .22s cubic-bezier(.2,.8,.2,1);
 }
-#model-modal.open{pointer-events:all;background:transparent}
+#model-modal.open{visibility:visible;pointer-events:all;background:rgba(0,0,0,.16)}
 #model-modal-panel{
-  width:100%;height:100%;min-height:0;
+  width:100%;max-height:100%;min-height:0;
   background:var(--modal-bg);
   border:1px solid var(--modal-border);border-radius:14px;
   box-shadow:var(--modal-shadow);
@@ -2069,19 +2085,10 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   opacity:1;transform:translateX(0);filter:blur(0);pointer-events:all;
 }
 .mm-header{
-  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
   padding:18px 16px 12px;flex-shrink:0;
 }
-.mm-heading{min-width:0;display:flex;flex-direction:column;gap:4px}
-.mm-kicker{
-  color:var(--ai-muted);font-size:10px;font-weight:650;text-transform:uppercase;
-  letter-spacing:.08em;line-height:1;display:none;
-}
-.mm-title{font-size:20px;font-weight:700;color:var(--ai-text);letter-spacing:0;line-height:1.12}
-.mm-current{
-  color:var(--ai-muted);font-size:12px;font-weight:500;line-height:1.35;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px;
-}
+.mm-title{font-size:17px;font-weight:650;letter-spacing:-.03em;color:var(--ai-text)}
 .mm-close{
   width:30px;height:30px;border-radius:50%;border:1px solid transparent;background:transparent;
   color:var(--ai-muted);cursor:pointer;display:flex;align-items:center;justify-content:center;
@@ -2089,29 +2096,16 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   transition:background .14s ease,color .14s ease;
 }
 .mm-close:hover{background:var(--bg-hover);color:var(--ai-text)}
-.mm-providers{
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;
-  margin:0 12px 12px;padding:3px;flex-shrink:0;
-  background:var(--bg);border:1px solid var(--border-subtle);border-radius:12px;
-}
-.mm-tab{
-  height:30px;padding:0 8px;border-radius:9px;border:1px solid transparent;
-  background:transparent;color:var(--ai-muted);font-family:var(--font);
-  font-size:12px;font-weight:650;cursor:pointer;transition:background .14s ease,color .14s ease,box-shadow .14s ease;
-  white-space:nowrap;text-align:center;display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;
-}
-.mm-tab:hover{background:var(--bg-hover);color:var(--ai-text)}
-.mm-tab.active{
-  background:var(--bg-elevated);color:var(--ai-text);
-  box-shadow:0 1px 2px var(--ai-shadow);
-}
+.mm-source{margin:0 14px 12px;display:flex;align-items:center;justify-content:space-between;color:var(--ai-muted);font-size:12px;font-weight:550}
+#mm-providers{font:inherit;color:var(--text);border-radius:9px;background:var(--bg-card);padding:7px 10px;border:1px solid var(--border);cursor:pointer}
+#mm-providers option{background:var(--modal-bg);color:var(--text)}
 .mm-models{
-  flex:1;overflow-y:auto;margin:0 12px 12px;padding:5px;display:flex;flex-direction:column;gap:1px;min-height:0;
+  flex:0 1 auto;overflow-y:auto;margin:0 12px 12px;padding:5px;display:flex;flex-direction:column;gap:1px;min-height:0;
   background:var(--ai-panel);border:1px solid var(--border-subtle);border-radius:14px;
   scrollbar-gutter:stable;
 }
 .mm-model{
-  position:relative;display:flex;align-items:flex-start;gap:10px;min-height:58px;
+  position:relative;display:flex;align-items:center;flex:none;width:100%;font-family:inherit;text-align:left;min-height:40px;
   padding:9px 8px 9px 10px;border-radius:10px;overflow:hidden;
   cursor:pointer;background:transparent;border:1px solid transparent;
   transition:background .14s ease,color .14s ease,opacity .14s ease;
@@ -2127,14 +2121,14 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 }
 .mm-model-info{flex:1;min-width:0}
 .mm-model-top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-.mm-model-name{font-size:13.5px;font-weight:650;color:var(--ai-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.28}
-.mm-model-id{font-size:10.5px;color:var(--ai-dim);font-weight:500;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mm-model-name{font-size:13px;font-weight:550;color:var(--ai-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.28}
+.mm-model-meta:empty{display:none}
 .mm-model-check{
   width:20px;height:20px;border-radius:50%;border:1px solid transparent;
   color:transparent;display:flex;align-items:center;justify-content:center;flex-shrink:0;
   transition:color .14s ease,background .14s ease;
 }
-.mm-model.selected .mm-model-check{background:transparent;color:var(--accent)}
+.mm-model.selected .mm-model-check{background:var(--primary-btn-bg);color:var(--primary-btn-text)}
 .mm-model-meta{display:flex;gap:4px;margin-top:7px;flex-wrap:wrap}
 .mm-tag{
   font-size:10.5px;padding:2px 6px;border-radius:999px;line-height:1.25;
@@ -4608,6 +4602,32 @@ input.settings-input,.settings-select,.acct-fields input,.acct-field input,.acct
 }
 
 svg{display:block;flex-shrink:0}
+/* Assistant access and account settings */
+#plan-card [hidden],#agent-controls [hidden],#agent-controls[hidden],#model-modal [hidden]{display:none!important}
+#plan-card{padding:18px;border:1px solid var(--border-subtle);border-radius:17px;background:var(--bg-card);margin:0 0 28px}
+.plan-head,.plan-profile,.plan-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.plan-head{justify-content:space-between}
+#plan-card h3,.providers-title{font-size:15px;font-weight:650;letter-spacing:-.025em}
+.providers-title{margin-bottom:18px}
+#plan-badge{font-size:11.5px;font-weight:600;display:flex;align-items:center;gap:6px;color:var(--text-muted)}
+#plan-badge:before{content:"";width:7px;height:7px;border-radius:50%;background:#34c759}
+#chatgpt-account-status{font-size:12px;line-height:1.5;color:var(--text-muted);margin-top:5px;overflow-wrap:anywhere}
+.plan-profile{border-block-start:1px solid var(--border-subtle);margin-top:14px;padding-top:14px;font-size:12px;color:var(--text-muted)}
+.plan-avatar{display:grid;place-items:center;border-radius:50%;width:32px;height:32px;background:var(--bg-active);font-weight:650;color:var(--text)}
+.plan-email{font-weight:550;color:var(--text);flex:1 1 140px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plan-actions{margin-top:16px;gap:8px 16px}
+.plan-actions .acct-primary{width:auto}
+.plan-link{font:inherit;font-size:12px;font-weight:550;border:none;background:none;color:var(--text-muted);padding:4px 0;cursor:pointer}
+.plan-link:hover{color:var(--text);text-decoration:underline}
+#chatgpt-usage{margin-left:auto}
+#ai-gate{display:none}
+#ai-sidebar.needs-access :is(.ai-hero,#ai-input-area,#ai-quick-actions,#ai-messages,#ai-history-panel,.ai-top-right button:not(:last-child)){display:none!important}
+#ai-sidebar.needs-access #ai-gate{display:flex;flex:1;overflow:auto;padding:24px 20px}
+.gate-content{margin:auto;text-align:center;max-width:250px}
+.gate-content svg{display:block;color:var(--text);margin:0 auto 15px}
+.gate-content h3{font-size:21px;letter-spacing:-.04em;font-weight:650}
+.gate-content p{color:var(--text-muted);font-size:13px;line-height:1.55;margin:9px 0 22px;overflow-wrap:anywhere}
+.gate-content .plan-link{margin-top:12px}
 </style>
 </head>
 <body>
@@ -5259,6 +5279,15 @@ svg{display:block;flex-shrink:0}
     </div>
     <div id="ai-history-list"></div>
   </div>
+  <section id="ai-gate">
+    <div class="gate-content">
+      <svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8Q22 25 37 26Q22 28 20 44Q18 28 3 26Q18 25 20 8Z"/><path d="M37 3v14M30 10h14M39 35v6M36 38h6"/></svg>
+      <h3 id="gate-title">Sign in to continue</h3>
+      <p id="gate-info" role="status"></p>
+      <button id="gate-primary" class="acct-primary"></button>
+      <button class="plan-link" onclick="openSettings('ai')">AI provider settings</button>
+    </div>
+  </section>
   <div class="ai-hero">
     <div class="ai-hero-badge">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.937A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.582a.5.5 0 0 1 0 .962L15.5 14.063A2 2 0 0 0 14.063 15.5l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4m2-2h-4"/><path d="M4 17v2m1-1H3"/></svg>
@@ -5320,6 +5349,22 @@ svg{display:block;flex-shrink:0}
     </button>
   </div>
   <div id="ai-input-area">
+    <div id="agent-controls" hidden>
+      <div class="agent-bar">
+        <span id="agent-task" role="status">Browser actions enabled</span>
+        <button id="agent-pause" class="settings-btn-sm" onclick="pauseAgent()">Pause</button>
+      </div>
+      <div id="agent-review" hidden>
+        <h4 id="agent-question" aria-live="polite"></h4>
+        <div id="agent-context"></div>
+        <details id="agent-more"><summary>Details</summary><pre id="agent-details" tabindex="0"></pre></details>
+        <div class="agent-buttons">
+          <button id="agent-deny" onclick="decideAgent(false)">Decline</button>
+          <button id="agent-allow" onclick="decideAgent(true)">Allow once</button>
+        </div>
+        <button id="agent-always" class="plan-link" onclick="decideAgent(true,true)" hidden>Always allow visits to this site for this task</button>
+      </div>
+    </div>
     <div class="ai-composer">
       <div id="ai-attachments"></div>
       <textarea id="ai-input" placeholder="Ask about this page…" rows="1" oninput="autoGrowAiInput()" onkeydown="handleAiKey(event)"></textarea>
@@ -5365,14 +5410,12 @@ svg{display:block;flex-shrink:0}
 <div id="model-modal" onclick="handleModelModalBg(event)">
   <div id="model-modal-panel">
     <div class="mm-header">
-      <div class="mm-heading">
-        <span class="mm-kicker">AI model</span>
-        <span class="mm-title">Select model</span>
-        <span class="mm-current" id="mm-current-model">Current: Smart</span>
-      </div>
-      <button class="mm-close" onclick="closeModelModal()">&#x2715;</button>
+      <h3 class="mm-title">Choose a model</h3>
+      <button class="mm-close" aria-label="Close model picker" onclick="closeModelModal()">&#x2715;</button>
     </div>
-    <div class="mm-providers" id="mm-providers"></div>
+    <label class="mm-source">Provider
+      <select id="mm-providers" onchange="switchModalProvider(this.value)"></select>
+    </label>
     <div class="mm-models" id="mm-models"></div>
     <div class="mm-custom">
       <div class="mm-custom-shell">
@@ -5788,7 +5831,19 @@ svg{display:block;flex-shrink:0}
 
       <div class="settings-section" id="section-ai">
         <h2>AI Providers</h2>
-        <p class="subtitle">Connect a compatible provider to use the sidebar assistant</p>
+        <p class="subtitle">Use your ChatGPT subscription, an API key, or a local model.</p>
+        <section id="plan-card">
+          <div class="plan-head"><h3>ChatGPT plan</h3><span id="plan-badge" hidden></span></div>
+          <p id="chatgpt-account-status" role="status"></p>
+          <div id="chatgpt-connections"></div>
+          <div class="plan-actions">
+            <button id="chatgpt-use" class="acct-primary" onclick="useChatGptPlan()" hidden disabled>Use ChatGPT plan</button>
+            <button id="chatgpt-connect" class="acct-primary" onclick="requestChatGptAccount('sign_in')">Continue with ChatGPT</button>
+            <button id="chatgpt-cancel" class="plan-link" onclick="requestChatGptAccount('cancel')" hidden>Cancel</button>
+            <button id="chatgpt-usage" class="plan-link" onclick="send('OpenInNewTab',{url:'https://chatgpt.com/settings/usage'})" hidden>Manage usage &#8599;</button>
+          </div>
+        </section>
+        <h3 class="providers-title">Other providers</h3>
         <div class="settings-group">
           <label>OpenAI Compatible</label>
           <input class="settings-input" id="set-openai-key" type="password" placeholder="sk-...">
@@ -5826,6 +5881,10 @@ svg{display:block;flex-shrink:0}
           <input class="settings-input" id="set-gemini-key" type="password" placeholder="AIza...">
           <input class="settings-input" id="set-gemini-base-url" placeholder="https://generativelanguage.googleapis.com/v1beta" style="margin-top:8px">
           <div class="hint">Use Gemini or a compatible generateContent endpoint.</div>
+        </div>
+        <div class="settings-group">
+          <label for="set-openrouter-key">OpenRouter API key</label>
+          <input class="settings-input" id="set-openrouter-key" type="password" autocomplete="off">
         </div>
         <button class="ob-btn-primary" onclick="saveAiSettings()">Save AI Settings</button>
       </div>
@@ -7302,6 +7361,43 @@ window.__neura = {
     divider.style.top = layout.dividerY + 'px';
     divider.setAttribute('aria-valuenow', Math.round(layout.bottom - layout.dividerY));
   },
+  setOllamaModels(models) {
+    PROVIDER_MODELS.ollama = models.map(name => ({id:name, name}));
+    ollamaModelsFetched = true;
+    if (mmActiveProvider === 'ollama' && document.getElementById('model-modal').classList.contains('open')) {
+      renderModalModels('ollama');
+    }
+  },
+  reviewAgentAction({id, details, prompt}) {
+    if (!aiStreaming || aiStreamStopped) {
+      send('AiDecision', {id, allow:false});
+      return;
+    }
+    agentReviewId = id;
+    showAgentPrompt(prompt);
+    if (agentOrigin && allowedVisits.has(agentOrigin) && !agentPaused) {
+      decideAgent(true);
+      return;
+    }
+    document.getElementById('agent-details').textContent = details;
+    document.getElementById('agent-details').scrollTop = 0;
+    renderAgentControls();
+  },
+  setChatGptAccount(account) {
+    chatgptAccount = account;
+    chatgptAccountPending = null;
+    PROVIDER_MODELS.chatgpt = account.plan_access === 'available' && Array.isArray(account.models)
+      ? account.models.map(m => ({...m, name:(m.name || m.id).replace(/^(GPT-\d+(?:\.\d+)?)-/i,'$1 ')})) : [];
+    if (state.settings?.ai?.default_provider === 'chatgpt' &&
+        PROVIDER_MODELS.chatgpt.length && !modelBelongsToProvider('chatgpt', state.settings.ai.default_model)) {
+      send('AiModelChange', {provider:'chatgpt', model:providerDefaultModel('chatgpt')});
+    }
+    renderChatGptAccount();
+    renderAiSidebar();
+    if (mmActiveProvider === 'chatgpt' && document.getElementById('model-modal').classList.contains('open')) {
+      renderModalModels('chatgpt');
+    }
+  },
   setState(s) {
     const prevTab = state.active_tab_id;
     const prevUrl = state.active_url;
@@ -7417,7 +7513,21 @@ window.__neura = {
     removeAiToolStatuses();
     appendAiActivity(label || 'Using browser tool', 'Running browser activity.');
   },
-  showError(msg) { removeAiToolStatuses(); freezeAiThinkingSummary(); toast(msg, 'error'); finishAiBusy(); },
+  showError(msg) { toast(msg, 'error'); },
+  showAiError(msg) {
+    if (aiStreaming && !aiStreamStopped) {
+      const notice = document.createElement('div');
+      notice.className = 'ai-msg assistant';
+      notice.textContent = msg;
+      document.getElementById('ai-messages').append(notice);
+      scrollAiToBottom();
+    }
+    removeAiToolStatuses();
+    freezeAiThinkingSummary();
+    toast(msg, 'error');
+    finishAiBusy();
+    refreshChatGptAfterPlanError(msg);
+  },
   showSuccess(msg) { toast(msg, 'success'); },
   restartNeeded() { markRestartPending(); },
   showSavePassword(origin, username, isUpdate) { showSavePasswordBanner(origin, username, isUpdate); },
@@ -7750,6 +7860,7 @@ window.__neura = {
     }
   },
   spotlightAiError(msg) {
+    refreshChatGptAfterPlanError(msg);
     if (window._tspAiStreamRaf) { cancelAnimationFrame(window._tspAiStreamRaf); window._tspAiStreamRaf = 0; }
     if (!tspAiMode || !tspAiTurns.length) return;
     tspAiStreaming = false;
@@ -9901,6 +10012,7 @@ function toggleAi() {
 function applyAiSidebar() {
   const app = document.getElementById('app');
   if (app) app.classList.toggle('ai-open', !!state.ai_open);
+  if (!state.ai_open) closeModelModal();
   const btn = document.getElementById('btn-ai');
   if (btn) btn.classList.toggle('active', !!state.ai_open);
 }
@@ -10558,9 +10670,11 @@ function syncAiKeyPlaceholders() {
   const openai = document.getElementById('set-openai-key');
   const anthropic = document.getElementById('set-anthropic-key');
   const gemini = document.getElementById('set-gemini-key');
+  const openrouter = document.getElementById('set-openrouter-key');
   if (openai) openai.placeholder = ks.openai ? 'Saved locally' : 'sk-...';
   if (anthropic) anthropic.placeholder = ks.anthropic ? 'Saved locally' : 'sk-ant-...';
   if (gemini) gemini.placeholder = ks.gemini ? 'Saved locally' : 'AIza...';
+  if (openrouter) openrouter.placeholder = ks.openrouter ? 'Saved locally' : 'sk-or-...';
 }
 function syncSecureDnsSettingsUI() {
   const priv = ((state.settings || {}).privacy) || {};
@@ -13398,7 +13512,7 @@ function aiProviderChange(v) {
   send('AiProviderChange', {provider});
 }
 function aiQuickAction(action) {
-  if (aiStreaming) return;
+  if (aiStreaming || !canUseSelectedAi()) return;
   startAiChat();
   resetAiStreamState();
   addAiMessage('user', actionLabel(action));
@@ -13410,18 +13524,122 @@ function aiQuickAction(action) {
 function actionLabel(a) {
   return {summarize:'Summarize page',explain:'Explain this topic',key_points:'Extract key points',ask_anything:'What can you help with on this page?'}[a]||a;
 }
+let chatgptAccount = null;
+let chatgptAccountPending = null;
+
+function requestChatGptAccount(action='status', profile=null) {
+  if (chatgptAccountPending && action !== 'cancel') return;
+  chatgptAccountPending = action;
+  renderChatGptAccount();
+  if (action !== 'status') renderAiSidebar();
+  send('ChatGptAccount', {action, profile});
+}
+
+function chatGptPlanReady() {
+  return (!chatgptAccountPending || chatgptAccountPending === 'status') && chatgptAccount?.plan_access === 'available' &&
+    PROVIDER_MODELS.chatgpt.length > 0;
+}
+
+function chatGptPlanStatus() {
+  if (chatgptAccountPending && !(chatgptAccountPending === 'status' && chatgptAccount)) return 'Waiting for ChatGPT…';
+  switch (chatgptAccount?.plan_access) {
+    case 'available': return 'Your subscription is ready to use.';
+    case 'ineligible': return 'Signed in. This account or workspace has no eligible ChatGPT subscription for Ventus.';
+    case 'permission_required': return 'To use AI, allow access to an eligible ChatGPT subscription.';
+    case 'unavailable': return 'Signed in. ChatGPT plan models are currently unavailable.';
+    default: return 'Connect ChatGPT to use models included in your plan.';
+  }
+}
+
+function canUseSelectedAi() {
+  if (normalizeAiProvider(state.settings?.ai?.default_provider) !== 'chatgpt' || chatGptPlanReady()) return true;
+  toast(chatGptPlanStatus(), 'error');
+  return false;
+}
+
+function refreshChatGptAfterPlanError(message) {
+  if (state.settings?.ai?.default_provider === 'chatgpt' &&
+      message.includes('subscription_sharing_user_not_eligible')) requestChatGptAccount();
+}
+
+function renderChatGptAccount() {
+  const list = document.getElementById('chatgpt-connections');
+  const status = document.getElementById('chatgpt-account-status');
+  if (!list || !status) return;
+  list.replaceChildren();
+  (chatgptAccount?.profiles || []).forEach((profile, index) => {
+    const row = document.createElement('div');
+    row.className = 'plan-profile';
+    const avatar = document.createElement('span');
+    avatar.className = 'plan-avatar';
+    avatar.textContent = (profile.email || 'C').slice(0,1).toUpperCase();
+    const label = document.createElement('span');
+    label.className = 'plan-email';
+    label.title = label.textContent = profile.email || 'Account ' + (index + 1);
+    row.append(avatar, label);
+    if (profile.id === chatgptAccount.active && chatgptAccount.profiles.length > 1) {
+      const selected = document.createElement('span');
+      selected.textContent = 'Selected';
+      row.append(selected);
+    }
+    const controls = [];
+    if (profile.connected) {
+      if (profile.id !== chatgptAccount.active) controls.push(['Use account','select']);
+      if (!profile.sharing) controls.push(['Enable plan usage','enable_plan']);
+      controls.push(['Sign out','sign_out']);
+    } else {
+      controls.push(['Reconnect','sign_in']);
+    }
+    controls.forEach(([label, action]) => {
+      const button = document.createElement('button');
+      button.className = 'plan-link';
+      button.textContent = label;
+      button.disabled = !!chatgptAccountPending;
+      button.addEventListener('click', () => requestChatGptAccount(action, profile.id));
+      row.append(button);
+    });
+    list.append(row);
+  });
+  const planStatus = chatGptPlanStatus();
+  status.textContent = !chatgptAccountPending && chatgptAccount?.notice
+    ? planStatus + ' ' + chatgptAccount.notice : planStatus;
+  const signedIn = chatgptAccount?.profiles?.some(p => p.connected);
+  const ready = chatGptPlanReady();
+  const selected = state.settings?.ai?.default_provider === 'chatgpt';
+  const badge = document.getElementById('plan-badge');
+  badge.hidden = !signedIn;
+  badge.textContent = ready && selected ? 'In use' : 'Signed in';
+  if (ready && selected && !chatgptAccount.notice) status.textContent = modelDisplayName('chatgpt', state.settings.ai.default_model);
+  const connect = document.getElementById('chatgpt-connect');
+  connect.className = signedIn ? 'plan-link' : 'acct-primary';
+  connect.textContent = signedIn ? 'Add account' : 'Continue with ChatGPT';
+  connect.disabled = !!chatgptAccountPending;
+  const cancel = document.getElementById('chatgpt-cancel');
+  cancel.hidden = !['sign_in','enable_plan'].includes(chatgptAccountPending);
+  connect.hidden = !cancel.hidden;
+  document.getElementById('chatgpt-usage').hidden = !signedIn;
+  const use = document.getElementById('chatgpt-use');
+  use.disabled = !ready;
+  use.hidden = !ready || selected;
+}
+
+function useChatGptPlan() {
+  const model = PROVIDER_MODELS.chatgpt[0];
+  if (model && chatGptPlanReady()) selectModel('chatgpt', model.id, model.name);
+}
+
 function normalizeAiProvider(p) {
-  if (p === 'openai_compatible' || p === 'openai-compatible' || p === 'openrouter' || p === 'ollama') return 'openai';
+  if (p === 'openai_compatible' || p === 'openai-compatible') return 'openai';
   if (p === 'anthropic_compatible' || p === 'anthropic-compatible') return 'anthropic';
   if (p === 'gemini_compatible' || p === 'gemini-compatible') return 'gemini';
   return p || 'openai';
 }
 function providerLabel(p) {
-  return {anthropic:'Anthropic Compatible',openai:'OpenAI Compatible',gemini:'Gemini Compatible'}[normalizeAiProvider(p)] || 'AI';
+  return PROVIDER_LABELS[normalizeAiProvider(p)] || 'AI';
 }
 function providerDefaultModel(provider) {
   const models = PROVIDER_MODELS[normalizeAiProvider(provider)] || [];
-  return models.length ? models[0].id : 'gpt-5.4-mini';
+  return models[0]?.id || '';
 }
 function knownModelProvider(modelId) {
   const id = String(modelId || '').trim();
@@ -13437,8 +13655,35 @@ function knownModelProvider(modelId) {
 function modelBelongsToProvider(provider, modelId) {
   const id = String(modelId || '').trim();
   if (!id) return false;
+  if (provider === 'chatgpt') return PROVIDER_MODELS.chatgpt.some(model => model.id === id);
+  if (provider === 'openrouter' || provider === 'ollama') return true;
   const owner = knownModelProvider(id);
   return owner ? owner === normalizeAiProvider(provider) : true;
+}
+function renderAiGate(saved) {
+  const gated = !saved && !aiStreaming;
+  document.getElementById('ai-sidebar').classList.toggle('needs-access', gated);
+  if (!gated) return;
+  const ready = chatGptPlanReady();
+  const signedIn = chatgptAccount?.profiles?.some(p => p.connected);
+  const needsPermission = chatgptAccount?.plan_access === 'permission_required' && chatgptAccount.active;
+  const waiting = ['sign_in','enable_plan'].includes(chatgptAccountPending);
+  const title = document.getElementById('gate-title');
+  const info = document.getElementById('gate-info');
+  const button = document.getElementById('gate-primary');
+  title.textContent = waiting ? 'Finish signing in' : ready ? 'Your plan is ready' :
+    signedIn ? 'Plan access needed' : 'Sign in to continue';
+  info.textContent = waiting ? 'Complete the connection in the ChatGPT tab.' :
+    ready ? 'Use your ChatGPT subscription with Ventus AI.' :
+    signedIn ? chatGptPlanStatus() : chatgptAccount?.notice || 'Connect an eligible ChatGPT plan to ask questions and get help with this page.';
+  button.disabled = !!chatgptAccountPending && !waiting;
+  button.textContent = waiting ? 'Cancel' : ready ? 'Use ChatGPT plan' : needsPermission ? 'Allow plan access' : signedIn ? 'Check plan again' : 'Continue with ChatGPT';
+  button.onclick = () => {
+    if (waiting) requestChatGptAccount('cancel');
+    else if (ready) useChatGptPlan();
+    else if (needsPermission) requestChatGptAccount('enable_plan', chatgptAccount.active);
+    else requestChatGptAccount(signedIn ? 'status' : 'sign_in');
+  };
 }
 function renderAiSidebar() {
   const ai = state.settings && state.settings.ai ? state.settings.ai : {};
@@ -13447,18 +13692,23 @@ function renderAiSidebar() {
     ? (ai.default_model || providerDefaultModel(provider))
     : providerDefaultModel(provider);
   const status = state.ai_key_status || {};
-  const saved = !!status[provider];
+  const saved = provider === 'chatgpt' ? chatGptPlanReady() : (provider === 'ollama' || !!status[provider]);
   state.ai_provider = provider;
+  if ((provider === 'chatgpt' || (state.ai_open && !saved)) && !chatgptAccount && !chatgptAccountPending) requestChatGptAccount();
+  renderAiGate(saved);
   updateProviderDdUI(provider);
   const dot = document.getElementById('ai-key-dot');
   const text = document.getElementById('ai-key-text');
   const pill = document.getElementById('ai-model-pill');
   const page = document.getElementById('ai-page-title');
   if (dot) dot.classList.toggle('ok', saved);
-  if (text) text.textContent = saved ? providerLabel(provider) + ' key saved locally' : 'Add ' + providerLabel(provider) + ' key locally';
+  if (text) text.textContent = provider === 'chatgpt'
+    ? (saved ? 'Using your ChatGPT plan' : chatGptPlanStatus())
+    : provider === 'ollama' ? 'Using local Ollama'
+    : (saved ? providerLabel(provider) + ' key saved locally' : 'Add ' + providerLabel(provider) + ' key locally');
   if (pill) {
     const label = modelDisplayName(provider, model);
-    pill.textContent = label.length > 22 ? label.slice(0, 20) + '..' : label;
+    pill.textContent = !saved || !model ? 'Choose model' : label.length > 22 ? label.slice(0, 20) + '..' : label;
   }
   const pageTitle = state.active_title || state.active_url || 'Current page';
   if (page) page.textContent = pageTitle;
@@ -13485,49 +13735,36 @@ function renderAiSidebar() {
 // MODEL PICKER MODAL
 // ============================================================
 const PROVIDER_MODELS = {
-  anthropic: [
-    {id:'claude-opus-4-7',       name:'Claude 4.7 Opus',      ctx:'1M',   tags:['flagship','tools']},
-    {id:'claude-sonnet-4-6',     name:'Claude 4.6 Sonnet',    ctx:'1M',   tags:['tools']},
-    {id:'claude-haiku-4-5-20251001', name:'Claude 4.5 Haiku', ctx:'200K', tags:['fast','tools']},
-    {id:'claude-3-7-sonnet-20250219', name:'Claude 3.7 Sonnet',ctx:'200K',tags:['tools']},
-    {id:'claude-3-5-sonnet-20241022', name:'Claude 3.5 Sonnet',ctx:'200K',tags:['tools']},
-    {id:'claude-3-5-haiku-20241022',  name:'Claude 3.5 Haiku', ctx:'200K',tags:['fast','tools']},
-    {id:'claude-3-opus-20240229',     name:'Claude 3 Opus',    ctx:'200K', tags:['tools']},
-  ],
   openai: [
-    {id:'gpt-5.5',     name:'GPT-5.5',          ctx:'1M',   tags:['flagship','tools']},
-    {id:'gpt-5.4',     name:'GPT-5.4',          ctx:'1M',   tags:['tools']},
-    {id:'gpt-5.4-mini',name:'GPT-5.4 Mini',     ctx:'400K', tags:['fast','tools']},
-    {id:'gpt-4.1',     name:'GPT-4.1',          ctx:'1M',   tags:['tools']},
-    {id:'gpt-4o',      name:'GPT-4o',           ctx:'128K', tags:['tools']},
-    {id:'gpt-4o-mini', name:'GPT-4o Mini',      ctx:'128K', tags:['fast','tools']},
+    {id:'gpt-6.2-sol', name:'GPT-6.2 Sol', ctx:'1.05M', tags:['tools']},
+    {id:'gpt-6.3-astra', name:'GPT-6.3 Astra', ctx:'1.05M', tags:['flagship','tools']},
+    {id:'gpt-6.1-terra', name:'GPT-6.1 Terra', ctx:'1.05M', tags:['tools']},
+    {id:'gpt-6-luna', name:'GPT-6 Luna', tags:['fast','tools']},
+  ],
+  anthropic: [
+    {id:'claude-sonnet-5-5', name:'Claude Sonnet 5.5', tags:['tools']},
+    {id:'claude-opus-5-5', name:'Claude Opus 5.5', tags:['flagship','tools']},
+    {id:'claude-haiku-5-5', name:'Claude Haiku 5.5', tags:['fast','tools']},
+    {id:'claude-fable-5-2', name:'Claude Fable 5.2', tags:['tools']},
   ],
   gemini: [
-    {id:'gemini-3.5-flash',    name:'Gemini 3.5 Flash',     ctx:'1M',  tags:['fast','tools']},
-    {id:'gemini-3.1-pro',      name:'Gemini 3.1 Pro',       ctx:'2M',  tags:['flagship','tools']},
-    {id:'gemini-3.1-flash-lite',name:'Gemini 3.1 Flash Lite',ctx:'1M', tags:['fast']},
-    {id:'gemini-2.5-pro',      name:'Gemini 2.5 Pro',       ctx:'1M',  tags:['tools']},
-    {id:'gemini-2.5-flash',    name:'Gemini 2.5 Flash',     ctx:'1M',  tags:['fast','tools']},
-    {id:'gemini-1.5-pro',      name:'Gemini 1.5 Pro',       ctx:'2M',  tags:['tools']},
-    {id:'gemini-1.5-flash',    name:'Gemini 1.5 Flash',     ctx:'1M',  tags:['fast']},
+    {id:'gemini-4-neon', name:'Gemini 4 Neon', ctx:'1M', tags:['tools']},
+    {id:'gemini-4-carbon', name:'Gemini 4 Carbon', ctx:'1M', tags:['flagship','tools']},
+    {id:'gemini-4-hydrogen', name:'Gemini 4 Hydrogen', tags:['fast','tools']},
   ],
   openrouter: [
-    {id:'meta-llama/llama-3.3-70b-instruct', name:'Llama 3.3 70B',      ctx:'128K', tags:['tools']},
-    {id:'deepseek/deepseek-r1',              name:'DeepSeek R1',         ctx:'64K',  tags:['flagship']},
-    {id:'mistralai/mistral-large-2411',      name:'Mistral Large',       ctx:'128K', tags:['tools']},
-    {id:'qwen/qwq-32b',                      name:'QwQ 32B',             ctx:'32K',  tags:[]},
-    {id:'x-ai/grok-3',                       name:'Grok 3',              ctx:'131K', tags:['tools']},
-    {id:'google/gemini-2.5-flash',           name:'Gemini 2.5 Flash (OR)',ctx:'1M',  tags:['fast','tools']},
-    {id:'anthropic/claude-3.5-sonnet',       name:'Claude 3.5 Sonnet (OR)',ctx:'200K',tags:['tools']},
-    {id:'openai/gpt-4o',                     name:'GPT-4o (OR)',         ctx:'128K', tags:['tools']},
-    {id:'liquid/lfm-40b',                    name:'LFM 40B',             ctx:'32K',  tags:[]},
+    {id:'openai/gpt-6.2-sol', name:'GPT-6.2 Sol', tags:['tools']},
+    {id:'openai/gpt-6.3-astra', name:'GPT-6.3 Astra', tags:['flagship','tools']},
+    {id:'anthropic/claude-sonnet-5.5', name:'Claude Sonnet 5.5', tags:['tools']},
+    {id:'anthropic/claude-opus-5.5', name:'Claude Opus 5.5', tags:['tools']},
+    {id:'google/gemini-4-neon', name:'Gemini 4 Neon', tags:['tools']},
   ],
-  ollama: [], // populated dynamically
+  chatgpt: [],
+  ollama: [],
 };
 const PROVIDER_LABELS = {
-  openai:'OpenAI',
-  anthropic:'Anthropic',
-  gemini:'Gemini'
+  openai:'OpenAI API', chatgpt:'ChatGPT plan', anthropic:'Anthropic',
+  gemini:'Gemini', openrouter:'OpenRouter', ollama:'Ollama'
 };
 let mmActiveProvider = null;
 let ollamaModelsFetched = false;
@@ -13538,32 +13775,16 @@ function modelDisplayName(provider, modelId) {
   const found = models.find(m => m.id === id);
   return found ? found.name : id;
 }
-function modelPickerCurrent() {
-  const ai = (state.settings && state.settings.ai) || {};
-  const provider = normalizeAiProvider(ai.default_provider || state.ai_provider || 'openai');
-  const rawModel = ai.default_model || providerDefaultModel(provider);
-  const model = modelBelongsToProvider(provider, rawModel) ? rawModel : providerDefaultModel(provider);
-  return {provider, model, label:modelDisplayName(provider, model)};
-}
-function updateModelPickerHeader(viewProvider) {
-  const current = modelPickerCurrent();
-  const title = document.querySelector('#model-modal .mm-title');
-  const currentEl = document.getElementById('mm-current-model');
-  if (title) title.textContent = (PROVIDER_LABELS[viewProvider] || 'AI') + ' models';
-  if (currentEl) currentEl.textContent = 'Current: ' + current.label;
-}
-function jsSingleQuote(str) {
-  return String(str || '').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n');
-}
-
 function openModelModal(e) {
   if (e) e.stopPropagation();
   const ai = (state.settings && state.settings.ai) || {};
   mmActiveProvider = normalizeAiProvider(ai.default_provider || state.ai_provider || 'openai');
+  if (mmActiveProvider === 'ollama') ollamaModelsFetched = false;
   renderModalProviders();
   renderModalModels(mmActiveProvider);
   document.getElementById('mm-custom-input').value = '';
   document.getElementById('model-modal').classList.add('open');
+  if (mmActiveProvider === 'chatgpt') requestChatGptAccount();
 }
 function closeModelModal() {
   document.getElementById('model-modal').classList.remove('open');
@@ -13573,80 +13794,72 @@ function handleModelModalBg(e) {
 }
 function renderModalProviders() {
   const container = document.getElementById('mm-providers');
-  const providers = ['openai','anthropic','gemini'];
+  const providers = ['openai','chatgpt','anthropic','gemini','openrouter','ollama'];
   container.innerHTML = providers.map(p =>
-    `<button class="mm-tab${p === mmActiveProvider ? ' active' : ''}" onclick="switchModalProvider('${p}')">${PROVIDER_LABELS[p]}</button>`
+    `<option value="${p}"${p === mmActiveProvider ? ' selected' : ''}>${PROVIDER_LABELS[p]}</option>`
   ).join('');
 }
 function switchModalProvider(provider) {
   mmActiveProvider = provider;
+  if (provider === 'ollama') ollamaModelsFetched = false;
   renderModalProviders();
   renderModalModels(provider);
+  if (provider === 'chatgpt') requestChatGptAccount();
 }
 function renderModalModels(provider) {
   const ai = (state.settings && state.settings.ai) || {};
   const currentProvider = normalizeAiProvider(ai.default_provider || '');
   const currentModel = modelBelongsToProvider(currentProvider, ai.default_model || '') ? (ai.default_model || '') : '';
   const listEl = document.getElementById('mm-models');
-  updateModelPickerHeader(provider);
+
+  document.querySelector('#model-modal .mm-custom').hidden = provider === 'chatgpt';
 
   if (provider === 'ollama' && !ollamaModelsFetched) {
     listEl.innerHTML = '<div class="mm-loading">Fetching local models...</div>';
-    fetchOllamaModels().then(() => {
-      ollamaModelsFetched = true;
-      if (mmActiveProvider === 'ollama') renderModalModels('ollama');
-    }).catch(() => {
-      ollamaModelsFetched = true;
-      if (mmActiveProvider === 'ollama') renderModalModels('ollama');
-    });
+    send('GetOllamaModels');
     return;
   }
 
   const models = PROVIDER_MODELS[provider] || [];
+  if (provider === 'chatgpt' && !chatGptPlanReady()) {
+    const message = document.createElement('div');
+    message.className = 'mm-loading';
+    message.textContent = chatGptPlanStatus();
+    listEl.replaceChildren(message);
+    return;
+  }
   if (!models.length) {
-    listEl.innerHTML = '<div class="mm-loading">No models found. Is Ollama running?</div>';
+    listEl.innerHTML = '<div class="mm-loading">No local models found. Check that Ollama is running.</div>';
     return;
   }
 
+  listEl.onclick = event => {
+    const row = event.target.closest('[data-model-id]');
+    if (row) selectModel(provider, row.dataset.modelId, row.dataset.modelName);
+  };
   listEl.innerHTML = models.map(m => {
     const isSelected = provider === currentProvider && m.id === currentModel;
     const tags = (m.tags || []).map(t => {
       const cls = String(t).replace(/[^a-z0-9_-]/gi,'');
       return `<span class="mm-tag ${cls}">${escHtml(tagLabel(t))}</span>`;
     }).join('');
-    return `<div class="mm-model${isSelected ? ' selected' : ''}" role="button" aria-selected="${isSelected ? 'true' : 'false'}" title="${escAttr(m.id)}" onclick="selectModel('${jsSingleQuote(provider)}','${jsSingleQuote(m.id)}','${jsSingleQuote(m.name)}')">
+    return `<button type="button" class="mm-model${isSelected ? ' selected' : ''}" aria-pressed="${isSelected ? 'true' : 'false'}" title="${escAttr(m.id)}" data-model-id="${escAttr(m.id)}" data-model-name="${escAttr(m.name)}">
       <div class="mm-model-info">
         <div class="mm-model-top">
           <div class="mm-model-name">${escHtml(m.name)}</div>
           <div class="mm-model-check"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m20 6-11 11-5-5"/></svg></div>
         </div>
-        <div class="mm-model-id">${escHtml(m.id)}</div>
-        <div class="mm-model-meta"><span class="mm-tag">${escHtml(m.ctx || '?')}</span>${tags}</div>
+        <div class="mm-model-meta">${m.ctx ? '<span class="mm-tag">' + escHtml(m.ctx) + '</span>' : ''}${tags}</div>
       </div>
-    </div>`;
+    </button>`;
   }).join('');
 }
 function tagLabel(t) {
   return {flagship:'Flagship', fast:'Fast', tools:'Tools'}[t] || t;
 }
-async function fetchOllamaModels() {
-  try {
-    const ai = (state.settings && state.settings.ai) || {};
-    const base = (ai.ollama_url || 'http://localhost:11434').replace(/\/$/, '');
-    const resp = await fetch(base + '/api/tags');
-    const data = await resp.json();
-    const models = (data.models || []).map(m => ({
-      id: m.name,
-      name: m.name,
-      ctx: m.details && m.details.parameter_size ? m.details.parameter_size : '',
-      tags: [],
-    }));
-    PROVIDER_MODELS.ollama = models;
-  } catch(e) {
-    PROVIDER_MODELS.ollama = [];
-  }
-}
 function selectModel(provider, modelId, modelName) {
+  if (provider === 'chatgpt' &&
+      (!chatGptPlanReady() || !modelBelongsToProvider(provider, modelId))) return;
   const ai = (state.settings && state.settings.ai) || {};
   const prevProvider = normalizeAiProvider(ai.default_provider || '');
   if (provider !== prevProvider) {
@@ -13661,6 +13874,8 @@ function selectModel(provider, modelId, modelName) {
   const pill = document.getElementById('ai-model-pill');
   if (pill) pill.textContent = modelName.length > 18 ? modelName.slice(0, 16) + '..' : modelName;
   closeModelModal();
+  renderChatGptAccount();
+  renderAiSidebar();
 }
 function applyCustomModel() {
   const input = document.getElementById('mm-custom-input');
@@ -13718,10 +13933,74 @@ function handleAiPrimaryButton() {
 function handleAiKey(e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAiMessage(); }
 }
+const allowedVisits = new Set();
+let agentOrigin = null;
+function showAgentPrompt({kind, url, query, label, text, destination, submit} = {}) {
+  const parse = value => { try { return new URL(value); } catch { return null; } };
+  const site = parse(url);
+  const host = site?.host || 'this page';
+  const target = parse(destination);
+  const short = value => {
+    const clean = String(value || '').replace(/[\u202a-\u202e\u2066-\u2069]/g,'').replace(/\s+/g,' ').trim();
+    return clean.length > 64 ? clean.slice(0,63) + '…' : clean;
+  };
+  let question = 'Allow this action?', context = host;
+  const control = short(label) || 'this control';
+  switch (kind) {
+    case 'navigate': question = 'Open ' + host + '?'; context = ''; break;
+    case 'new_tab': question = site?.host ? 'Open ' + host + ' in a new tab?' : 'Open a new tab?'; context = ''; break;
+    case 'switch_tab': question = 'Work in the ' + host + ' tab?'; context = ''; break;
+    case 'search_history': question = 'Share matching history with AI?'; context = 'Search for “' + short(query) + '”'; break;
+    case 'go_back': question = 'Go back a page?'; break;
+    case 'go_forward': question = 'Go forward a page?'; break;
+    case 'click_element':
+      question = submit ? 'Submit this form?' : 'Click “' + control + '”?';
+      if (submit) context = control + ' · ' + host;
+      if (target && target.origin !== site?.origin) context += ' → ' + target.origin;
+      break;
+    case 'type_text': question = 'Fill in “' + control + '”?'; context = host + ' · “' + short(text) + '”'; break;
+    case 'login': question = 'Sign in on ' + host; context = 'Sign in yourself, then choose Continue.'; break;
+    case 'verify': question = 'Complete the check on ' + host; context = 'Choose Continue when the page is ready.'; break;
+    case 'continue': question = 'Keep working?'; context = 'Allow up to 12 more steps on this task.'; break;
+  }
+  const resume = ['login','verify','continue'].includes(kind);
+  document.getElementById('agent-question').textContent = question;
+  document.getElementById('agent-context').textContent = context;
+  document.getElementById('agent-more').open = false;
+  document.getElementById('agent-allow').textContent = resume ? 'Continue' : 'Allow once';
+  document.getElementById('agent-deny').textContent = resume ? 'Stop' : 'Decline';
+  agentOrigin = kind === 'navigate' && site?.protocol === 'https:' ? site.origin : null;
+  document.getElementById('agent-always').hidden = !agentOrigin;
+}
+let agentPaused = false;
+let agentReviewId = null;
+function renderAgentControls() {
+  document.getElementById('agent-controls').hidden = !aiStreaming;
+  document.getElementById('agent-review').hidden = !agentReviewId;
+  document.getElementById('agent-task').textContent = agentPaused ? 'Browser actions paused' :
+    agentReviewId ? 'Waiting for approval' : 'Browser actions enabled';
+  document.getElementById('agent-pause').textContent = agentPaused ? 'Resume' : 'Pause';
+  document.getElementById('agent-allow').disabled = agentPaused;
+  document.getElementById('agent-always').disabled = agentPaused;
+  if (!agentReviewId) document.getElementById('agent-details').textContent = '';
+}
+function pauseAgent() {
+  agentPaused = !agentPaused;
+  send('AiPause', {paused:agentPaused});
+  renderAgentControls();
+}
+function decideAgent(allow, remember=false) {
+  if (!agentReviewId || (allow && agentPaused)) return;
+  if (remember && allow && agentOrigin) allowedVisits.add(agentOrigin);
+  agentOrigin = null;
+  send('AiDecision', {id:agentReviewId, allow});
+  agentReviewId = null;
+  renderAgentControls();
+}
 function sendAiMessage() {
   const input = document.getElementById('ai-input');
   const text = input.value.trim();
-  if ((!text && !aiAttachments.length) || aiStreaming) return;
+  if ((!text && !aiAttachments.length) || aiStreaming || !canUseSelectedAi()) return;
   startAiChat();
   resetAiStreamState();
   addAiMessage('user', text || 'Analyze the attached files', aiAttachments);
@@ -13729,6 +14008,7 @@ function sendAiMessage() {
   autoGrowAiInput();
   aiStreaming = true;
   setAiPrimaryButtonMode(true);
+  renderAgentControls();
   appendAiActivity('Preparing context', aiAttachments.length ? 'Reading the attached files before answering.' : 'Reading the current page before answering.');
   send('AiMessage', {text});
 }
@@ -14432,6 +14712,12 @@ function finishAiBusy() {
   aiStreaming = false;
   aiStreamStopped = false;
   setAiPrimaryButtonMode(false);
+  agentPaused = false;
+  agentReviewId = null;
+  allowedVisits.clear();
+  agentOrigin = null;
+  renderAgentControls();
+  renderAiSidebar();
 }
 function scrollAiToBottom() {
   const msgs = document.getElementById('ai-messages');
@@ -14608,6 +14894,7 @@ function switchSettings(sec) {
   if (sec === 'downloads') renderDownloads();
   if (sec === 'performance') syncPerformanceSettingsUI();
   if (sec === 'account') { renderAccountPanel(); send('GetAccountState'); }
+  if (sec === 'ai') requestChatGptAccount();
 }
 
 let accountMode = 'signin';
@@ -14959,10 +15246,10 @@ function formatNowTime() {
 }
 
 function hasAiKey() {
-  // true if any of the three compatible providers has a key configured
-  if (!state) return false;
+  const provider = normalizeAiProvider(state.settings?.ai?.default_provider);
+  if (provider === 'chatgpt') return chatGptPlanReady();
   const ks = state.ai_key_status || {};
-  return !!(ks.openai || ks.anthropic || ks.gemini);
+  return provider === 'ollama' || !!ks[provider];
 }
 
 function tspEnterAiMode(query) {
@@ -16144,6 +16431,7 @@ function saveAiSettings() {
     anthropic: document.getElementById('set-anthropic-key').value,
     openai: document.getElementById('set-openai-key').value,
     gemini: document.getElementById('set-gemini-key').value,
+    openrouter: document.getElementById('set-openrouter-key').value,
   };
   send('SaveSettings', {key: 'ai_keys', value: keys});
   send('SaveSettings', {key: 'openai_base_url', value: document.getElementById('set-openai-base-url').value});

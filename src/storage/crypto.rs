@@ -89,6 +89,17 @@ fn object_child<'a>(value: &'a mut Value, key: &str) -> &'a mut serde_json::Map<
     child.as_object_mut().expect("JSON child is an object")
 }
 
+// Account credentials must never use the unprotected non-Windows fallback.
+pub fn protect_local(data: &[u8]) -> Result<Vec<u8>> {
+    anyhow::ensure!(cfg!(windows), "Protected account storage requires Windows.");
+    protect(data)
+}
+
+pub fn unprotect_local(data: &[u8]) -> Result<Vec<u8>> {
+    anyhow::ensure!(cfg!(windows), "Protected account storage requires Windows.");
+    unprotect(data)
+}
+
 #[cfg(windows)]
 fn protect(data: &[u8]) -> Result<Vec<u8>> {
     use windows::Win32::{

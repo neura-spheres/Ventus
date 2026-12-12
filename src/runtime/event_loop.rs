@@ -8,7 +8,32 @@
             label: event_label(&event),
         };
 
+        if matches!(&event, Event::UserEvent(AppEvent::Chrome(
+            ChromeCommand::AiStop | ChromeCommand::AiMessage { .. } |
+            ChromeCommand::AiQuickAction { .. } | ChromeCommand::AiClearChat | ChromeCommand::LoadAiSession { .. }
+        ))) {
+            agent_paused = false;
+            held_agent_request = None;
+            agent_approval = None;
+            ai_generation.fetch_add(1, Ordering::SeqCst);
+            state.ai_pending_tools.lock().unwrap().clear();
+        }
+
         match event {
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiPause { paused })) => {
+                agent_paused = paused;
+                if !paused {
+                    if let Some(request) = held_agent_request.take() {
+                        let _ = proxy_main.send_event(AppEvent::AgentRequest(request));
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiDecision { id, allow })) => {
+                if agent_approval.as_ref() == Some(&id) && (!allow || !agent_paused) {
+                    agent_approval = None;
+                    agent_reply(&state.ai_pending_tools, &id, agent_json!(allow));
+                }
+            }
             Event::UserEvent(AppEvent::ChromeLoadStarted) => {
                 chrome_ready_done = false;
             }
@@ -175,6 +200,47 @@
                 });
             }
 
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::GetOllamaModels)) => {
+                let proxy = proxy_main.clone();
+                rt.spawn(async move {
+                    let models = ai::ollama::installed_models().await.unwrap_or_default();
+                    let _ = proxy.send_event(AppEvent::OllamaModels(models));
+                });
+            }
+            Event::UserEvent(AppEvent::OllamaModels(models)) => {
+                if let Ok(result) = serde_json::to_string(&models) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.setOllamaModels({result})"
+                    ));
+                }
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::ChatGptAccount { action, profile })) => {
+                if action == ai::chatgpt::AccountAction::Cancel {
+                    if let Some(task) = chatgpt_account_task.take() {
+                        task.abort();
+                    }
+                }
+                if chatgpt_account_task.is_none() {
+                    chatgpt_account_request = chatgpt_account_request.wrapping_add(1);
+                    let request = chatgpt_account_request;
+                    let proxy = proxy_main.clone();
+                    chatgpt_account_task = Some(rt.spawn(async move {
+                        let state = ai::chatgpt::account_action(action, profile.as_deref()).await;
+                        let _ = proxy.send_event(AppEvent::ChatGptAccountState(request, state));
+                    }));
+                }
+            }
+            Event::UserEvent(AppEvent::ChatGptAccountState(request, state)) => {
+                if request != chatgpt_account_request {
+                    return;
+                }
+                chatgpt_account_task = None;
+                if let Ok(result) = serde_json::to_string(&state) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.setChatGptAccount({result})"
+                    ));
+                }
+            }
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiMessage { text })) => {
                 let attachments = std::mem::take(&mut state.pending_ai_attachments);
                 if let Err(attachments) = handle_ai_message(
@@ -200,7 +266,6 @@
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiStop)) => {
                 tracing::info!(target: "ventus::ai", "ai stop requested");
-                ai_generation.fetch_add(1, Ordering::SeqCst);
             }
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AuthSignUp { email, password })) => {
@@ -271,38 +336,6 @@
                 #[cfg(windows)]
                 if !state.content_fullscreen && window.fullscreen().is_none() {
                     begin_window_resize(window.hwnd() as isize, &edge);
-                }
-            }
-
-            Event::UserEvent(AppEvent::AiSnapshot {
-                ref call_id,
-                ref tab_id,
-            }) => {
-                let snapshot = build_agent_snapshot(&state, tab_id.as_deref());
-                if let Ok(mut map) = state.ai_pending_tools.lock() {
-                    if let Some(tx) = map.remove(call_id) {
-                        let _ = tx.send(serde_json::to_string(&snapshot).unwrap_or_default());
-                    }
-                }
-            }
-
-            // Execute JS in the given tab's content WebView on behalf of the AI agent loop
-            Event::UserEvent(AppEvent::AiExecutePageJs {
-                ref call_id,
-                ref tab_id,
-                ref js,
-                click,
-            }) => {
-                if let Some(wv) = content_views.get(tab_id) {
-                    if click {
-                        eval_page_as_click(wv, js);
-                    } else {
-                        eval_page(wv, js);
-                    }
-                } else if let Ok(mut map) = state.ai_pending_tools.lock() {
-                    if let Some(tx) = map.remove(call_id) {
-                        let _ = tx.send(r#"{"error":"tab is not available"}"#.to_string());
-                    }
                 }
             }
 
@@ -1544,6 +1577,111 @@
                 }
             }
             Event::UserEvent(app_event) => {
+                let mut agent_navigation = None;
+                let app_event = if let AppEvent::AgentRequest(request) = app_event {
+                    let pending = state.ai_pending_tools.clone();
+                    if request.generation != ai_generation.load(Ordering::SeqCst) {
+                        pending.lock().unwrap().remove(&request.id);
+                        return;
+                    }
+                    if !pending.lock().unwrap().contains_key(&request.id) {
+                        return;
+                    }
+                    if agent_paused {
+                        held_agent_request = Some(request);
+                        return;
+                    }
+                    let AgentRequest { id, tab, operation, .. } = request;
+                    let reply = |value| agent_reply(&pending, &id, value);
+                    let fail = |message: &str| reply(agent_json!({"agent_error":message}));
+                    let Some(target) = state.tab_manager.get_tab(&tab) else {
+                        fail("The target tab was closed.");
+                        return;
+                    };
+                    if target.workspace_id != state.tab_manager.active_workspace_id
+                        || state.tab_manager.tab_is_incognito(&tab)
+                        || utils::url::is_chatgpt_sign_in_url(&target.url) {
+                        fail("This tab is outside the current browser task.");
+                        return;
+                    }
+                    // AppState strips tracking fields. Bind actions to the actual document URL.
+                    let document_url = content_views.get(&tab)
+                        .and_then(|view| view.url().ok())
+                        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                        .unwrap_or_else(|| target.url.clone());
+                    if utils::url::is_chatgpt_sign_in_url(&document_url) {
+                        fail("Sign-in pages are unavailable to the browser agent.");
+                        return;
+                    }
+                    match operation {
+                        AgentOperation::Snapshot(history) => {
+                            let mut snapshot = build_agent_snapshot(&state, Some(&tab), history);
+                            snapshot.page_url = document_url;
+                            reply(agent_json!(snapshot));
+                            return;
+                        }
+                        AgentOperation::Review(details, prompt) => {
+                            agent_approval = Some(id.clone());
+                            let data = agent_json!({"id":id, "details":details, "prompt":prompt});
+                            if chrome.evaluate_script(&format!("window.__neura.reviewAgentAction({data})")).is_err() {
+                                agent_approval = None;
+                                fail("Could not show the approval request.");
+                            }
+                            return;
+                        }
+                        AgentOperation::Resolve(input) => {
+                            reply(agent_json!(app::resolve_navigation_url(&input, &mut state)));
+                            return;
+                        }
+                        AgentOperation::Protocol(method, params) => {
+                            if let Some(view) = content_views.get(&tab) {
+                                let allowed = view.url().is_ok_and(|url| (url.starts_with("https://") || url.starts_with("http://"))
+                                    && !utils::url::is_chatgpt_sign_in_url(url.as_str()));
+                                #[cfg(windows)]
+                                if allowed && agent_protocol(view, method, params, pending.clone(), id.clone()).is_ok() {
+                                    return;
+                                }
+                            }
+                            fail("Open a loaded web page in the target tab to continue.");
+                            return;
+                        }
+                        AgentOperation::History { back, from } => {
+                            if let Some(view) = content_views.get(&tab) {
+                                if document_url == from && !target.is_neura_page() {
+                                    let result = if back { view.go_back() } else { view.go_forward() };
+                                    if result.is_ok() {
+                                        reply(agent_json!({"dispatched":true,"tab_id":tab}));
+                                        return;
+                                    }
+                                }
+                            }
+                            fail("Tab history is unavailable or the page changed.");
+                            return;
+                        }
+                        AgentOperation::Navigate { url, new_tab, from } => {
+                            if document_url != from {
+                                fail("Page changed during approval.");
+                                return;
+                            }
+                            if !new_tab && state.tab_manager.active_tab_id.as_ref() != Some(&tab) {
+                                if !content_views.contains_key(&tab) {
+                                    fail("Activate this sleeping tab before navigating.");
+                                    return;
+                                }
+                                state.tab_manager.set_tab_loading(&tab,true);
+                                state.pending_nav_urls.insert(tab.clone(),url.clone());
+                                load_url_or_gate_ubol(&content_views,&tab,&url,&state,&mut normal_ubol,
+                                    &mut incognito_ubol,ubol_dir.as_deref(),&window,&proxy_main,&rt,
+                                    &mut incognito_web_context,&shared_dl_dir,&browser_args,&mut load_watches,&mut load_watch_next);
+                                reply(agent_json!({"dispatched":true,"tab_id":tab}));
+                                return;
+                            }
+                            agent_navigation = Some(id);
+                            AppEvent::Chrome(if new_tab { ChromeCommand::OpenInNewTab { url } }
+                                else { ChromeCommand::Navigate { url } })
+                        }
+                    }
+                } else { app_event };
                 #[cfg(windows)]
                 if let AppEvent::DownloadDone { id, .. } = &app_event {
                     ACCEL_DOWNLOADS.with(|m| m.borrow_mut().remove(id));
@@ -1788,6 +1926,14 @@
                     .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
                     .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                if let Some(id) = agent_navigation {
+                    let result = match &action_opt {
+                        Some(TabAction::Create { tab_id, .. }) => agent_json!({"dispatched":true,"tab_id":tab_id}),
+                        Some(TabAction::ContentNavigate(_)) => agent_json!({"dispatched":true,"tab_id":state.tab_manager.active_tab_id}),
+                        _ => agent_json!({"agent_error":"Navigation was blocked."}),
+                    };
+                    agent_reply(&state.ai_pending_tools,&id,result);
+                }
                 if persist_session {
                     if defer_session {
                         queue_session_save(

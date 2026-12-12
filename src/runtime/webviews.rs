@@ -312,20 +312,6 @@ fn build_content_webview_once(
                     });
                     return;
                 }
-                if value.get("cmd").and_then(|v| v.as_str()) == Some("ai_tool_result") {
-                    let call_id = value
-                        .get("call_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let result = value
-                        .get("result")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("{}")
-                        .to_string();
-                    let _ = proxy_ipc.send_event(AppEvent::AiToolResult { call_id, result });
-                    return;
-                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("save_image_data") {
                     let id = value
                         .get("save_id")
@@ -695,7 +681,7 @@ fn eval_page(wv: &WebView, js: &str) {
     let _ = run_in_page(wv, js, false, |_| {});
 }
 
-/// For a script that stands for a real click: notification, media key, the AI agent's click.
+/// For a script that stands for a real click: notification or media key.
 fn eval_page_as_click(wv: &WebView, js: &str) {
     let _ = run_in_page(wv, js, true, |_| {});
 }

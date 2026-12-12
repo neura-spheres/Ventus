@@ -131,6 +131,20 @@ pub fn sanitize_url_for_display(url: &str) -> String {
         .to_string()
 }
 
+pub fn is_chatgpt_sign_in_url(raw: &str) -> bool {
+    Url::parse(raw).is_ok_and(|url| is_chatgpt_sign_in(&url))
+}
+fn is_chatgpt_sign_in(url: &Url) -> bool {
+    (url.scheme() == "https"
+        && url.host_str() == Some("auth.openai.com")
+        && url.path() == "/api/accounts/authorize"
+        && url.query_pairs().any(|(key, _)| key == "ext_agent_host_id"))
+        || (url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.path() == "/auth/callback"
+            && url.query_pairs().any(|(key, _)| key == "state"))
+}
+
 pub fn log_url(raw: &str) -> String {
     let raw = raw.trim().replace(['\r', '\n'], " ");
     if raw.is_empty() {
@@ -140,6 +154,9 @@ pub fn log_url(raw: &str) -> String {
         let _ = url.set_username("");
         let _ = url.set_password(None);
         url.set_fragment(None);
+        if is_chatgpt_sign_in(&url) {
+            url.set_query(None);
+        }
         return cut(url.to_string(), 500);
     }
     cut(raw, 300)

@@ -95,7 +95,7 @@ impl CachedAiKeyStatus {
             openai_compatible: openai,
             gemini,
             gemini_compatible: gemini,
-            openrouter: openai,
+            openrouter: keychain::has_api_key("openrouter"),
         }
     }
 }
@@ -354,7 +354,8 @@ impl AppState {
 
     fn adopt_settings(&mut self, merged: serde_json::Value) {
         match serde_json::from_value::<AppSettings>(merged.clone()) {
-            Ok(settings) => {
+            Ok(mut settings) => {
+                migrate_retired_ai_model(&mut settings.ai);
                 self.settings = settings;
                 self.settings_saved = merged;
                 // uBOL site exceptions come from the engine; a stale list here would overwrite other windows' exceptions.
@@ -403,6 +404,8 @@ impl AppState {
         device_id: String,
         session_id: String,
     ) -> Self {
+        let mut settings = settings;
+        migrate_retired_ai_model(&mut settings.ai);
         let ai_provider = settings.ai.default_provider.clone();
         let ad_block_enabled = settings.privacy.ad_blocker_enabled;
         let ad_block_exceptions = settings.privacy.ad_blocker_exceptions.clone();
@@ -1434,9 +1437,12 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::AiProviderChange { provider } => {
             let provider = normalize_ai_provider(&provider).to_string();
+            let provider_changed = state.settings.ai.default_provider != provider;
             state.current_ai_provider = provider.clone();
             state.settings.ai.default_provider = provider.clone();
-            if !ai_model_matches_provider(&provider, &state.settings.ai.default_model) {
+            if (provider_changed && provider == "chatgpt")
+                || !ai_model_matches_provider(&provider, &state.settings.ai.default_model)
+            {
                 state.settings.ai.default_model = ai_model_for(&provider).to_string();
             }
             state.save_settings();
@@ -1518,7 +1524,9 @@ pub fn handle_chrome_command(
             persist_ai_exchange(state, &session_id, &title, &query, &answer, Vec::new());
             None
         }
-        ChromeCommand::AiStop => None,
+        ChromeCommand::AiStop
+        | ChromeCommand::AiPause { .. }
+        | ChromeCommand::AiDecision { .. } => None,
         ChromeCommand::BookmarkAdd => {
             if let Some(tab) = state.tab_manager.active_tab() {
                 let url = tab.url.clone();
@@ -2608,6 +2616,7 @@ pub fn handle_chrome_command(
             );
             None
         }
+        ChromeCommand::ChatGptAccount { .. } | ChromeCommand::GetOllamaModels => None,
         ChromeCommand::GetAccountState => {
             state.push_account(chrome);
             None
@@ -4331,7 +4340,9 @@ pub fn handle_app_event_inner(
             ));
             None
         }
-        AppEvent::SaveSession { .. } => None,
+        AppEvent::SaveSession { .. }
+        | AppEvent::ChatGptAccountState(..)
+        | AppEvent::OllamaModels(_) => None,
         AppEvent::AppPanelSleep { .. } => None,
         AppEvent::PwdRevealVerified { id, error } => {
             match error {
@@ -5014,6 +5025,7 @@ pub fn handle_app_event_inner(
             let in_incognito = state.tab_manager.tab_is_incognito(&tab_id);
             let mut cache_icon = None;
             if !state.settings.privacy.disable_history
+                && !crate::utils::url::is_chatgpt_sign_in_url(&clean_url)
                 && !clean_url.starts_with("neura://")
                 && !clean_url.starts_with("about:")
                 // Page-made content: the address is dead once its page closes.
@@ -5175,7 +5187,7 @@ pub fn handle_app_event_inner(
             );
             let msg_js = serde_json::to_string(&message).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showError({})",
+                "window.__neura && window.__neura.showAiError({})",
                 msg_js
             ));
             // Mark AI as done so the UI stops showing the loading indicator
@@ -5231,16 +5243,7 @@ pub fn handle_app_event_inner(
                 .push(crate::ai::ChatMessage::assistant(assistant_text));
             None
         }
-        AppEvent::AiToolResult { call_id, result } => {
-            if let Ok(mut map) = state.ai_pending_tools.lock() {
-                if let Some(tx) = map.remove(&call_id) {
-                    let _ = tx.send(result);
-                }
-            }
-            None
-        }
-        // Both are handled in the runtime event loop
-        AppEvent::AiSnapshot { .. } | AppEvent::AiExecutePageJs { .. } => None,
+        AppEvent::AgentRequest(_) => None,
         AppEvent::SpotlightAiChunk { text, done } => {
             let text_js = serde_json::to_string(&text).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
@@ -6570,15 +6573,57 @@ fn handle_save_settings(
 
 fn ai_model_for(provider: &str) -> &'static str {
     match normalize_ai_provider(provider) {
-        "anthropic" => "claude-3-5-sonnet-20241022",
-        "gemini" => "gemini-3.5-flash",
-        _ => "gpt-5.4-mini",
+        "anthropic" => "claude-sonnet-5-5",
+        "gemini" => "gemini-4-neon",
+        "openrouter" => "openai/gpt-6.2-sol",
+        "chatgpt" | "ollama" => "",
+        _ => "gpt-6.2-sol",
+    }
+}
+
+fn migrate_retired_ai_model(ai: &mut crate::config::AiSettings) {
+    let provider = normalize_ai_provider(&ai.default_provider);
+    let model = ai.default_model.as_str();
+    let retired = match provider {
+        "openai" if ai.openai_base_url.trim_end_matches('/') == crate::ai::chatgpt::API => {
+            matches!(
+                model,
+                "chatgpt-4o-latest"
+                    | "gpt-4o-2024-05-13"
+                    | "gpt-4.1-nano"
+                    | "gpt-5"
+                    | "gpt-5-mini"
+                    | "gpt-5-nano"
+                    | "gpt-5.1"
+                    | "gpt-5.4-nano"
+                    | "gpt-5.3-codex"
+                    | "o1"
+                    | "o3"
+                    | "o3-mini"
+            )
+        }
+        "anthropic"
+            if ai.anthropic_base_url.trim_end_matches('/') == "https://api.anthropic.com/v1" =>
+        {
+            model.starts_with("claude-3-") || model == "claude-sonnet-4-5-20250929"
+        }
+        "gemini"
+            if ai.gemini_base_url.trim_end_matches('/')
+                == "https://generativelanguage.googleapis.com/v1beta" =>
+        {
+            let model = model.strip_prefix("models/").unwrap_or(model);
+            model.starts_with("gemini-1.5") || model == "gemini-4-argon"
+        }
+        _ => false,
+    };
+    if retired {
+        ai.default_model = ai_model_for(provider).into();
     }
 }
 
 fn normalize_ai_provider(provider: &str) -> &str {
     match provider {
-        "openai_compatible" | "openai-compatible" | "openrouter" | "ollama" => "openai",
+        "openai_compatible" | "openai-compatible" => "openai",
         "anthropic_compatible" | "anthropic-compatible" => "anthropic",
         "gemini_compatible" | "gemini-compatible" => "gemini",
         other => other,
@@ -6608,8 +6653,12 @@ fn clean_reasoning_effort(value: &str) -> &'static str {
 }
 
 fn ai_model_matches_provider(provider: &str, model: &str) -> bool {
+    let provider = normalize_ai_provider(provider);
+    if matches!(provider, "chatgpt" | "openrouter" | "ollama") {
+        return !model.trim().is_empty();
+    }
     match ai_provider_for_model(model) {
-        Some(model_provider) => model_provider == normalize_ai_provider(provider),
+        Some(model_provider) => model_provider == provider,
         None => !model.trim().is_empty(),
     }
 }
@@ -6652,7 +6701,7 @@ fn get_search_url(state: &AppState) -> String {
     }
 }
 
-fn resolve_navigation_url(input: &str, state: &mut AppState) -> String {
+pub(crate) fn resolve_navigation_url(input: &str, state: &mut AppState) -> String {
     resolve_navigation_url_with_policy(input, state, state.settings.privacy.https_only)
 }
 

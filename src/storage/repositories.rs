@@ -333,6 +333,9 @@ fn safe_id(id: &str) -> bool {
 
 /// Open tabs may also be local files (a PDF opened from Explorer), as in Chromium's session.
 fn safe_tab_url(url: &str) -> bool {
+    if crate::utils::url::is_chatgpt_sign_in_url(url) {
+        return false;
+    }
     safe_url(url) || (url.len() <= 4096 && url.trim().starts_with("file:///"))
 }
 

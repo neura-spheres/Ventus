@@ -70,7 +70,7 @@ fn attach_navigation_handler(
                     });
                 attempt.latest.clone_from(&url);
             }
-            tracing::info!(target: "ventus::nav", tab = %tab_start, nav_id = id, url = %url, "NavigationStarting");
+            tracing::info!(target: "ventus::nav", tab = %tab_start, nav_id = id, url = %crate::utils::url::log_url(&url), "NavigationStarting");
             let _ = proxy_start.send_event(AppEvent::ContentLoadStart {
                 tab_id: tab_start.clone(),
                 url,
@@ -153,7 +153,7 @@ fn attach_navigation_handler(
             };
             if ok.as_bool() {
                 if is_recoverable_nav_url(&url) {
-                    tracing::info!(target: "ventus::nav", tab = %tab_id, nav_id = id, url = %url, "NavigationCompleted OK");
+                    tracing::info!(target: "ventus::nav", tab = %tab_id, nav_id = id, url = %crate::utils::url::log_url(&url), "NavigationCompleted OK");
                     let _ = proxy.send_event(AppEvent::ContentLoadEnd {
                         tab_id: tab_id.clone(),
                         start_url,
@@ -173,9 +173,9 @@ fn attach_navigation_handler(
             let mut status = Default::default();
             let _ = args.WebErrorStatus(&mut status);
             if canceled_web_error_status(status.0) {
-                tracing::debug!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %url, "NavigationCompleted canceled");
+                tracing::debug!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %crate::utils::url::log_url(&url), "NavigationCompleted canceled");
             } else {
-                tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %url, "NavigationCompleted FAILED");
+                tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %crate::utils::url::log_url(&url), "NavigationCompleted FAILED");
             }
             let _ = proxy.send_event(AppEvent::ContentNavigationFailed {
                 tab_id: tab_id.clone(),

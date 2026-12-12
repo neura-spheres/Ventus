@@ -5,6 +5,29 @@ use serde_json::{json, Value};
 
 use super::provider::*;
 
+pub(super) const LOCAL_BASE_URL: &str = "http://127.0.0.1:11434";
+
+pub async fn installed_models() -> Result<Vec<String>> {
+    let catalog: Value = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()?
+        .get(format!("{LOCAL_BASE_URL}/api/tags"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["name"].as_str())
+        .map(str::to_string)
+        .collect())
+}
+
 pub struct OllamaProvider {
     pub base_url: String,
     pub default_model: String,

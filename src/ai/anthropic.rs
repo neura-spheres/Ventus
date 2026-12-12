@@ -205,6 +205,9 @@ impl AnthropicProvider {
         model.contains("claude-fable")
             || model.contains("claude-mythos")
             || model.contains("claude-opus-4")
+            || model.contains("claude-opus-5")
+            || model.contains("claude-sonnet-5")
+            || model.contains("claude-haiku-5")
             || model.contains("claude-sonnet-4-6")
     }
 
@@ -215,6 +218,9 @@ impl AnthropicProvider {
             || model.contains("claude-opus-4-6")
             || model.contains("claude-opus-4-7")
             || model.contains("claude-opus-4-8")
+            || model.contains("claude-opus-5")
+            || model.contains("claude-sonnet-5")
+            || model.contains("claude-haiku-5")
             || model.contains("claude-sonnet-4-6")
     }
 
@@ -223,7 +229,10 @@ impl AnthropicProvider {
         !(model.contains("claude-fable")
             || model.contains("claude-mythos")
             || model.contains("claude-opus-4-7")
-            || model.contains("claude-opus-4-8"))
+            || model.contains("claude-opus-4-8")
+            || model.contains("claude-opus-5")
+            || model.contains("claude-sonnet-5")
+            || model.contains("claude-haiku-5"))
     }
 
     fn parse_content_blocks(data: &Value) -> (String, Option<Vec<ToolCall>>) {
