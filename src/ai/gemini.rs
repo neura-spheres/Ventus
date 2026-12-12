@@ -59,7 +59,7 @@ impl GeminiProvider {
         let mut system = String::new();
         let mut contents = vec![];
 
-        for m in &req.messages {
+        for (index, m) in req.messages.iter().enumerate() {
             match m.role {
                 ChatRole::System => {
                     if !system.is_empty() {
@@ -73,13 +73,28 @@ impl GeminiProvider {
                 })),
                 ChatRole::Assistant => contents.push(json!({
                     "role": "model",
-                    "parts": [{"text": m.content}]
+                    "parts": m.replay().cloned().unwrap_or_else(|| json!([{"text": m.content}]))
                 })),
-                // Gemini doesn't support native tool calls — fold results into user turn
-                ChatRole::Tool => contents.push(json!({
-                    "role": "user",
-                    "parts": [{"text": format!("[Tool result]: {}", m.content)}]
-                })),
+                ChatRole::Tool => {
+                    let Some(call) = m.result_call(&req.messages[..index]) else {
+                        continue;
+                    };
+                    let mut response = json!({"name":call.function.name, "response":{
+                        "result":serde_json::from_str::<Value>(&m.content).unwrap_or_else(|_|json!(m.content))
+                    }});
+                    if !call.id.starts_with("local-") {
+                        response["id"] = json!(call.id);
+                    }
+                    let part = json!({"functionResponse":response});
+                    if index > 0 && req.messages[index - 1].role == ChatRole::Tool {
+                        contents.last_mut().unwrap()["parts"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(part);
+                    } else {
+                        contents.push(json!({"role":"user","parts":[part]}));
+                    }
+                }
             }
         }
 
@@ -101,7 +116,40 @@ impl GeminiProvider {
             });
         }
 
+        if let Some(tools) = &req.tools {
+            let declarations: Vec<_> = tools
+                .iter()
+                .map(|tool| {
+                    let mut declaration = json!(tool.function);
+                    if declaration["parameters"]["properties"] == json!({}) {
+                        declaration.as_object_mut().unwrap().remove("parameters");
+                    }
+                    declaration
+                })
+                .collect();
+            body["tools"] = json!([{"functionDeclarations": declarations}]);
+        }
         body
+    }
+
+    fn parse_calls(data: &Value) -> Option<Vec<ToolCall>> {
+        let parts = &data["candidates"][0]["content"]["parts"];
+        let mut calls: Vec<_> = parts
+            .as_array()?
+            .iter()
+            .filter_map(|part| {
+                let function = &part["functionCall"];
+                let args = function.get("args").cloned().unwrap_or_else(|| json!({}));
+                let mut call = ToolCall::local(function["name"].as_str()?, &args);
+                call.id = function["id"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("local-{}", call.id));
+                Some(call)
+            })
+            .collect();
+        calls.first_mut()?.replay = Some(parts.clone());
+        Some(calls)
     }
 
     fn user_parts(message: &ChatMessage) -> Vec<Value> {
@@ -352,7 +400,7 @@ impl AiProvider for GeminiProvider {
             model: request.model.clone(),
             prompt_tokens,
             completion_tokens,
-            tool_calls: None,
+            tool_calls: Self::parse_calls(&data),
         })
     }
 
@@ -420,6 +468,25 @@ impl AiProvider for GeminiProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parallel_calls_retain_signatures_and_group_responses() {
+        let parts = json!([{"functionCall":{"id":"a","name":"navigate","args":{"url":"mic"}},"thoughtSignature":"signed"},{"functionCall":{"name":"get_page_text","args":{}}}]);
+        let calls =
+            GeminiProvider::parse_calls(&json!({"candidates":[{"content":{"parts":parts}}]}))
+                .unwrap();
+        assert_eq!(calls.len(), 2);
+        let body = GeminiProvider::new("", "").build_body(&crate::ai::agent_task::follow_up(calls));
+        assert_eq!(body["contents"][1]["parts"], parts);
+        assert_eq!(
+            body["contents"][2]["parts"][0]["functionResponse"]["id"],
+            "a"
+        );
+        let second = &body["contents"][2]["parts"][1]["functionResponse"];
+        assert_eq!(second["name"], "get_page_text");
+        assert!(second.get("id").is_none());
+        assert_eq!(second["response"]["result"]["text"], "Rp 25.000");
+        assert!(body["tools"][0]["functionDeclarations"].is_array());
+    }
 
     #[test]
     fn user_parts_include_inline_images_and_text_files() {

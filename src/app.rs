@@ -5182,7 +5182,7 @@ pub fn handle_app_event_inner(
         AppEvent::AiError { message } => {
             tracing::warn!(
                 target: "ventus::ai",
-                message = %trim_report_text(&message, 220),
+                message_bytes = message.len(),
                 "ai error"
             );
             let msg_js = serde_json::to_string(&message).unwrap_or_default();
@@ -5196,11 +5196,7 @@ pub fn handle_app_event_inner(
             None
         }
         AppEvent::AiToolCallDisplay { label } => {
-            tracing::info!(
-                target: "ventus::ai",
-                tool = %trim_report_text(&label, 120),
-                "ai tool call"
-            );
+            // Labels can contain private URLs and queries. The executor logs safe tool metadata.
             let label_js = serde_json::to_string(&label).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura && window.__neura.appendAiToolCall({})",
@@ -6710,6 +6706,14 @@ fn resolve_navigation_url_with_policy(
     state: &mut AppState,
     https_only: bool,
 ) -> String {
+    resolve_navigation_target(input, state, https_only).url
+}
+
+pub(crate) fn resolve_navigation_target(
+    input: &str,
+    state: &mut AppState,
+    https_only: bool,
+) -> crate::browser::navigation::NavigationResult {
     state.refresh_search_engines();
     if state.settings.search.site_shortcuts_enabled {
         let engines_slice: &[crate::browser::search_engine::SearchEngine];
@@ -6726,13 +6730,18 @@ fn resolve_navigation_url_with_policy(
         ) {
             let url =
                 crate::browser::search_engine::add_google_context(&url, &state.settings.region);
-            return secure_nav_url_with_policy(&url, https_only);
+            return crate::browser::navigation::NavigationResult {
+                url: secure_nav_url_with_policy(&url, https_only),
+                is_search: true,
+            };
         }
     }
     let search_url = get_search_url(state);
-    let url = crate::browser::navigation::resolve_input(input, &search_url).url;
-    let url = crate::browser::search_engine::add_google_context(&url, &state.settings.region);
-    secure_nav_url_with_policy(&url, https_only)
+    let mut result = crate::browser::navigation::resolve_input(input, &search_url);
+    let url =
+        crate::browser::search_engine::add_google_context(&result.url, &state.settings.region);
+    result.url = secure_nav_url_with_policy(&url, https_only);
+    result
 }
 
 fn secure_nav_url(url: &str, state: &AppState) -> String {

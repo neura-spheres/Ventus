@@ -1,3 +1,4 @@
+pub mod agent_task;
 pub mod anthropic;
 pub mod attachments;
 pub mod browser_tools;

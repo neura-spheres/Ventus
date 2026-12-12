@@ -15,12 +15,24 @@
             agent_paused = false;
             held_agent_request = None;
             agent_approval = None;
-            ai_generation.fetch_add(1, Ordering::SeqCst);
+            let previous=ai_generation.fetch_add(1, Ordering::SeqCst);
+            let reason = match &event {
+                Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiStop)) => "stop",
+                Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiClearChat)) => "clear",
+                Event::UserEvent(AppEvent::Chrome(ChromeCommand::LoadAiSession{..})) => "change_session",
+                _ => "new_request",
+            };
+            if previous!=0 {
+                tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(previous),reason,
+                    pending=state.ai_pending_tools.lock().unwrap().len(),"generation retired");
+            }
             state.ai_pending_tools.lock().unwrap().clear();
         }
 
         match event {
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiPause { paused })) => {
+                tracing::info!(target:"ventus::ai::agent",run=agent_log::id(ai_generation.load(Ordering::SeqCst)),
+                    paused,awaiting_approval=agent_approval.is_some(),"pause changed");
                 agent_paused = paused;
                 if !paused {
                     if let Some(request) = held_agent_request.take() {
@@ -32,6 +44,9 @@
                 if agent_approval.as_ref() == Some(&id) && (!allow || !agent_paused) {
                     agent_approval = None;
                     agent_reply(&state.ai_pending_tools, &id, agent_json!(allow));
+                } else {
+                    tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(ai_generation.load(Ordering::SeqCst)),
+                        agent_paused,allow,"stale or paused decision ignored");
                 }
             }
             Event::UserEvent(AppEvent::ChromeLoadStarted) => {
@@ -1582,7 +1597,9 @@
                 let mut agent_activation = None;
                 let app_event = if let AppEvent::AgentRequest(request) = app_event {
                     let pending = state.ai_pending_tools.clone();
+                    let run = agent_log::id(request.generation);
                     if request.generation != ai_generation.load(Ordering::SeqCst) {
+                        tracing::debug!(target:"ventus::ai::agent",run,"stale request ignored");
                         pending.lock().unwrap().remove(&request.id);
                         return;
                     }
@@ -1590,12 +1607,17 @@
                         return;
                     }
                     if agent_paused {
+                        tracing::debug!(target:"ventus::ai::agent",run,"request paused");
                         held_agent_request = Some(request);
                         return;
                     }
                     let AgentRequest { id, tab, operation, .. } = request;
                     let reply = |value| agent_reply(&pending, &id, value);
-                    let fail = |message: &str| reply(agent_json!({"agent_error":message}));
+                    // Only static reasons from this dispatch table, never page or provider strings.
+                    let fail = |message: &'static str| {
+                        tracing::debug!(target:"ventus::ai::agent",run,reason=message,"dispatch rejected");
+                        reply(agent_json!({"agent_error":message}));
+                    };
                     let Some(target) = state.tab_manager.get_tab(&tab) else {
                         fail("The target tab was closed.");
                         return;
@@ -1649,7 +1671,9 @@
                             return;
                         }
                         AgentOperation::Resolve(input) => {
-                            reply(agent_json!(app::resolve_navigation_url(&input, &mut state)));
+                            let https_only = state.settings.privacy.https_only;
+                            let target = app::resolve_navigation_target(&input, &mut state, https_only);
+                            reply(agent_json!({"url":target.url,"search":target.is_search}));
                             return;
                         }
                         AgentOperation::Protocol(method, params) => {

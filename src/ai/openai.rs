@@ -79,6 +79,7 @@ impl OpenAiProvider {
     fn build_plan_body(&self, request: &ChatRequest) -> Value {
         let mut body = self.build_responses_body(request, true);
         body["store"] = json!(false);
+        body["include"] = json!(["reasoning.encrypted_content"]);
         body.as_object_mut().unwrap().remove("max_output_tokens");
         if let Some(input) = body["input"].as_array_mut() {
             for item in input {
@@ -309,6 +310,9 @@ impl OpenAiProvider {
             .messages
             .iter()
             .map(|m| {
+                if let Some(turn) = m.replay() {
+                    return turn.clone();
+                }
                 let role_str = match m.role {
                     ChatRole::System => "system",
                     ChatRole::User => "user",
@@ -403,6 +407,10 @@ impl OpenAiProvider {
                     }));
                 }
                 ChatRole::Assistant => {
+                    if let Some(Value::Array(items)) = m.replay() {
+                        input.extend(items.iter().cloned());
+                        continue;
+                    }
                     // If the assistant message has tool_calls, emit function_call items
                     if let Some(tcs) = &m.tool_calls {
                         for tc in tcs {
@@ -460,6 +468,7 @@ impl OpenAiProvider {
                 .iter()
                 .map(|t| json!({
                     "type": "function",
+                    "strict": false,
                     "name": t.function.name,
                     "description": t.function.description,
                     "parameters": t.function.parameters,
@@ -635,7 +644,7 @@ impl OpenAiProvider {
     /// Parse function_call items from a Responses API output array.
     fn parse_responses_tool_calls(data: &Value) -> Option<Vec<ToolCall>> {
         let items = data["output"].as_array()?;
-        let tcs: Vec<ToolCall> = items
+        let mut tcs: Vec<ToolCall> = items
             .iter()
             .filter(|item| item["type"].as_str() == Some("function_call"))
             .filter_map(|item| {
@@ -643,6 +652,7 @@ impl OpenAiProvider {
                 let name = item["name"].as_str()?.to_string();
                 let args = item["arguments"].as_str().unwrap_or("{}").to_string();
                 Some(ToolCall {
+                    replay: None,
                     id: call_id,
                     call_type: "function".to_string(),
                     function: ToolCallFunction {
@@ -652,25 +662,24 @@ impl OpenAiProvider {
                 })
             })
             .collect();
-        if tcs.is_empty() {
-            None
-        } else {
-            Some(tcs)
-        }
+        tcs.first_mut()?.replay = Some(Value::Array(items.clone()));
+        Some(tcs)
     }
 
     fn parse_tool_calls(data: &Value) -> Option<Vec<ToolCall>> {
         let arr = data["choices"][0]["message"]["tool_calls"].as_array()?;
-        let tcs: Vec<ToolCall> = arr
+        let mut tcs: Vec<ToolCall> = arr
             .iter()
             .filter_map(|tc| {
                 let id = tc["id"].as_str()?.to_string();
                 let name = tc["function"]["name"].as_str()?.to_string();
-                let args = tc["function"]["arguments"]
+                let args = &tc["function"]["arguments"];
+                let args = args
                     .as_str()
-                    .unwrap_or("{}")
-                    .to_string();
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| args.to_string());
                 Some(ToolCall {
+                    replay: None,
                     id,
                     call_type: "function".to_string(),
                     function: ToolCallFunction {
@@ -680,17 +689,43 @@ impl OpenAiProvider {
                 })
             })
             .collect();
-        if tcs.is_empty() {
-            None
-        } else {
-            Some(tcs)
+        let message = &data["choices"][0]["message"];
+        let mut replay = json!({"role":"assistant","content":message["content"],"tool_calls":arr});
+        for key in ["reasoning_details", "reasoning_content", "reasoning"] {
+            if let Some(value) = message.get(key) {
+                replay[key] = value.clone();
+            }
         }
+        tcs.first_mut()?.replay = Some(replay);
+        Some(tcs)
     }
 }
 
 #[cfg(test)]
 mod attachment_tests {
     use super::*;
+    #[test]
+    fn completions_and_responses_retain_tool_context() {
+        let msg = json!({"role":"assistant","content":"Checking","reasoning_details":[{"data":"signed"}],"tool_calls":[{"type":"function","id":"abc","function":{"name":"navigate","arguments":"{}"}}]});
+        let calls =
+            OpenAiProvider::parse_tool_calls(&json!({"choices":[{"message":msg}]})).unwrap();
+        let request = crate::ai::agent_task::follow_up(calls);
+        for provider in [
+            OpenAiProvider::openai("", ""),
+            OpenAiProvider::openrouter("", ""),
+        ] {
+            let body = provider.build_body(&request);
+            assert_eq!(body["messages"][1], msg);
+            assert_eq!(body["messages"][2]["tool_call_id"], "abc");
+        }
+        let output = json!([{"type":"reasoning","encrypted_content":"signed","summary":[]},{"type":"function_call","call_id":"abc","name":"navigate","arguments":"{}"}]);
+        let calls = OpenAiProvider::parse_responses_tool_calls(&json!({"output":output})).unwrap();
+        let request = crate::ai::agent_task::follow_up(calls);
+        let body = OpenAiProvider::chatgpt_plan("test".into(), "").build_plan_body(&request);
+        assert_eq!(body["input"][1], output[0]);
+        assert_eq!(body["input"][2]["namespace"], "ventus_browser");
+        assert_eq!(body["input"][3]["call_id"], "abc");
+    }
 
     fn pdf() -> AiAttachment {
         AiAttachment {

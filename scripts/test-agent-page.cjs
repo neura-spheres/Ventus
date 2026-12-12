@@ -140,3 +140,42 @@ test('remembered visits apply only to HTTPS navigation on one origin for one tas
   review(5);
   assert.deepEqual(decisions,[1,2]);
 });
+
+function inspect(text, args = {}) {
+  const location = new URL('https://example.test/anything');
+  const document = {title:'Fixture', body:{innerText:text}, querySelector:()=>null, querySelectorAll:()=>[]};
+  const page = vm.runInNewContext('(' + source + ')', {document,location,URL});
+  return page('read_page', args, 'scan', location.href);
+}
+
+test('verification and unavailable pages cannot count as readable sources', () => {
+  assert.match(inspect('Halaman Tidak Tersedia\nSilakan log in dan coba lagi').error,/unavailable/);
+  assert.equal(inspect('Our systems have detected unusual traffic from your computer network.').handoff,'verify');
+  assert.equal(inspect('Checking your browser before accessing example.test').handoff,'verify');
+});
+
+test('long documents support deterministic continuation and literal search', () => {
+  const body = 'A'.repeat(22000) + '\nSession 7 • Museo de Arte\n' + 'B'.repeat(5000);
+  let full = '', offset = 0;
+  do {
+    const result = inspect(body,{offset});
+    full += result.text;
+    offset = result.next_offset;
+  } while (offset != null);
+  assert.equal(full, body);
+  assert.match(inspect(body,{find:'museo de arte'}).text,/Session 7/);
+  assert.ok(inspect(body,{find:'missing'}).no_match);
+});
+
+test('same document preserves unchanged IDs and expires a changed control', () => {
+  const {button} = fixture();
+  const document = {body:{innerText:'Test'},querySelectorAll:()=>[button],elementFromPoint:()=>button};
+  const location = new URL('https://example.test/');
+  const page = vm.runInNewContext('(' + source + ')',{document,location,innerWidth:800,innerHeight:600});
+  const scan = id => page('get_page_interactive_elements',{},id,location.href)[0].element_id;
+  const first = scan('one');
+  assert.equal(scan('two'),first);
+  button.innerText = 'Updated';
+  assert.notEqual(scan('three'),first);
+  assert.ok(page('click_element',{element_id:first},'review',location.href).stale);
+});

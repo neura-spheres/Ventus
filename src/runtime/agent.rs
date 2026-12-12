@@ -66,6 +66,9 @@ struct BrowserAgent {
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     // A context is scoped to the main frame of one document and carries the last scan.
     context: Option<(String, i64)>,
+    // References survive navigation so comparison tasks can open multiple results.
+    links: Vec<String>,
+    uncertain_clicks: Vec<(String, String)>,
 }
 
 impl BrowserAgent {
@@ -81,11 +84,30 @@ impl BrowserAgent {
             pending,
             proxy,
             context: None,
+            links: Vec::new(),
+            uncertain_clicks: Vec::new(),
         }
     }
 
     async fn request(&self, operation: AgentOperation) -> anyhow::Result<AgentValue> {
         let id = uuid_v4_simple();
+        let started = Instant::now();
+        let run = agent_log::id(self.generation);
+        let op = match &operation {
+            AgentOperation::Snapshot(false) => "snapshot",
+            AgentOperation::Snapshot(true) => "history_snapshot",
+            AgentOperation::Activate(_) => "activate",
+            AgentOperation::Review(..) => "review",
+            AgentOperation::Resolve(_) => "resolve",
+            AgentOperation::Navigate {new_tab:true,..} => "new_tab",
+            AgentOperation::Navigate {..} => "navigate",
+            AgentOperation::History {..} => "history",
+            AgentOperation::Protocol(method,_) => *method,
+        };
+        let timeout = match &operation {
+            AgentOperation::Protocol(..) => 10,
+            _ => 600,
+        };
         let request = AgentRequest {
             id: id.clone(),
             tab: self.tab.clone(),
@@ -100,14 +122,32 @@ impl BrowserAgent {
             .is_err()
         {
             self.pending.lock().unwrap().remove(&id);
+            tracing::info!(target:"ventus::ai::agent",run,op,"browser closed");
             anyhow::bail!("Browser closed.");
         }
-        let reply = tokio::time::timeout(Duration::from_secs(600), rx).await;
+        let reply = tokio::time::timeout(Duration::from_secs(timeout), rx).await;
         self.pending.lock().unwrap().remove(&id);
-        let text = reply.map_err(|_| anyhow::anyhow!("Browser task expired."))??;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let text = match reply {
+            Ok(Ok(text)) => text,
+            Ok(Err(error)) => {
+                tracing::debug!(target:"ventus::ai::agent",run,op,elapsed_ms,"operation cancelled");
+                return Err(error.into());
+            }
+            Err(_) => {
+                tracing::warn!(target:"ventus::ai::agent",run,op,elapsed_ms,"operation timeout");
+                anyhow::bail!("Browser task expired.");
+            }
+        };
         let value: AgentValue = serde_json::from_str(&text)?;
         if let Some(error) = value["agent_error"].as_str() {
+            tracing::info!(target:"ventus::ai::agent",run,op,elapsed_ms,"browser operation rejected");
             anyhow::bail!("{error}");
+        }
+        if op!="snapshot" || elapsed_ms>=500 {
+            tracing::debug!(target:"ventus::ai::agent",run,op,elapsed_ms,
+                valid=!value.is_null(),exception=value.get("exceptionDetails").is_some(),
+                "browser operation");
         }
         Ok(value)
     }
@@ -126,6 +166,7 @@ impl BrowserAgent {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        tracing::warn!(target:"ventus::ai::agent",run=agent_log::id(self.generation),"tab readiness timeout");
         anyhow::bail!("The target tab is still loading. Check the page before continuing.")
     }
 
@@ -151,7 +192,7 @@ impl BrowserAgent {
         args: &AgentValue,
         commit: bool,
     ) -> anyhow::Result<AgentValue> {
-        let write = matches!(action, "click_element" | "type_text");
+        let write = matches!(action, "click_element" | "type_text" | "select_option");
         if self
             .context
             .as_ref()
@@ -198,17 +239,45 @@ impl BrowserAgent {
     }
 
     // Only repeat observations. A write may have taken effect even if its reply was lost.
-    async fn observe(&mut self, action: &str) -> anyhow::Result<AgentValue> {
+    async fn observe(&mut self, action: &str, args: &AgentValue) -> anyhow::Result<AgentValue> {
         let mut attempts = 0;
+        let mut handoffs = 0;
+        let mut loading_ticks = 0;
         loop {
-            let page = self.ready().await?;
+            // A long-running subresource need not prevent a read. Writes still
+            // require ready() and an approved, matching document and element.
+            let page = self.snapshot(false).await?;
+            if page.loading && loading_ticks < 40 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                loading_ticks += 1;
+                continue;
+            }
             let url = page.page_url;
             if !url.starts_with("http://") && !url.starts_with("https://") {
                 return Ok(agent_json!({"error":"Open a web page before reading it."}));
             }
-            let observed = self.page(&url, action, &AgentValue::Null, false).await;
+            let observed = self.page(&url, action, args, false).await;
+            let state = match &observed {
+                Err(_) => "protocol_failure",
+                Ok(v) if v["handoff"]=="login" => "login",
+                Ok(v) if v["handoff"]=="verify" => "verification",
+                Ok(v) if v["loading"]==true => "loading",
+                Ok(v) => agent_log::result_kind(v),
+            };
+            tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(self.generation),action,
+                attempts,handoffs,loading_ticks,state,"page observation");
             match observed {
+                Ok(value) if value["handoff"] == "verify" && attempts < 3 => {
+                    // Allow transient browser checks to finish before requesting user help.
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    self.context = None;
+                    attempts += 1;
+                }
                 Ok(value) if value["handoff"].is_string() => {
+                    if handoffs >= 1 {
+                        return Ok(agent_json!({"error":"The site still requires a manual check. Try another public source or explain what is blocked."}));
+                    }
+                    handoffs += 1;
                     let kind = &value["handoff"];
                     self.review(format!("Finish the site check in this tab: {url}"),
                         agent_json!({"kind":kind,"url":url})).await?;
@@ -220,8 +289,14 @@ impl BrowserAgent {
                     }
                     continue;
                 }
+                Ok(value) if action == "inspect_page" && attempts < 2
+                    && value["text"].as_str().is_some_and(|s| s.len() < 120)
+                    && value["links"].as_array().is_none_or(Vec::is_empty) => {
+                    tokio::time::sleep(Duration::from_millis(500 << attempts)).await;
+                    attempts += 1;
+                }
                 Ok(value) if value["loading"] != true && value["stale"] != true => return Ok(value),
-                Err(error) if attempts >= 3 => return Err(error),
+                Err(_) if attempts >= 3 => return Ok(agent_json!({"error":"Could not inspect this document. Choose another public result. Do not retry any uncertain write."})),
                 _ if attempts >= 3 => return Ok(agent_json!({"error":"Page still empty or changing. Check the current URL and try another relevant result. Do not repeat a submission."})),
                 _ => {
                     self.context = None;
@@ -232,9 +307,30 @@ impl BrowserAgent {
         }
     }
 
+    async fn inspect(&mut self, detailed: bool, args: &AgentValue) -> anyhow::Result<AgentValue> {
+        let action = if detailed { "read_page" } else { "inspect_page" };
+        let mut page = self.observe(action, args).await?;
+        if let Some(links) = page["links"].as_array_mut() {
+            for link in links.iter_mut() {
+                let Some(url) = link["url"].as_str() else {continue};
+                if utils::url::is_chatgpt_sign_in_url(url) {
+                    *link = AgentValue::Null;
+                    continue;
+                }
+                let index = self.links.iter().position(|known|known==url).unwrap_or_else(||{
+                    self.links.push(url.to_owned());
+                    self.links.len()-1
+                });
+                link["ref"] = agent_json!(format!("link:{}",index+1));
+            }
+            links.retain(|l| !l.is_null());
+        }
+        Ok(page)
+    }
+
     async fn recover_control(&mut self, mut result: AgentValue) -> anyhow::Result<AgentValue> {
         if result["stale"] == true || result["handoff"].is_string() {
-            result["controls"] = self.observe("get_page_interactive_elements").await?;
+            result["controls"] = self.observe("get_page_interactive_elements",&AgentValue::Null).await?;
             result["error"] = "Page changed. No action taken. Recheck the goal and choose from the fresh controls for a new approval.".into();
         }
         Ok(result)
@@ -249,15 +345,33 @@ impl BrowserAgent {
     }
 
     async fn review(&self, details: String, prompt: AgentValue) -> anyhow::Result<()> {
+        let run = agent_log::id(self.generation);
+        let kind = match prompt["kind"].as_str().unwrap_or_default() {
+            known @ ("login" | "verify" | "continue") => known,
+            other => agent_log::tool(other),
+        }.to_owned();
+        let started=Instant::now();
+        tracing::info!(target:"ventus::ai::agent",run,kind,"approval requested");
         let allowed = self.request(AgentOperation::Review(details, prompt)).await?;
+        tracing::info!(target:"ventus::ai::agent",run,kind,allowed=allowed==true,
+            elapsed_ms=started.elapsed().as_millis() as u64,"approval resolved");
         anyhow::ensure!(allowed == true, "Action declined. Browser task stopped.");
         Ok(())
     }
 
     async fn execute(&mut self, call: &ai::provider::ToolCall) -> anyhow::Result<AgentValue> {
         let name = call.function.name.as_str();
-        let args: AgentValue = serde_json::from_str(&call.function.arguments)?;
-        let page = self.ready().await?;
+        let Ok(args) = serde_json::from_str::<AgentValue>(&call.function.arguments) else {
+            return Ok(agent_json!({"error":"Malformed arguments. Supply one JSON object with the required fields."}));
+        };
+        if !args.is_object() {
+            return Ok(agent_json!({"error":"Expected a JSON object."}));
+        }
+        let page = if matches!(name,"get_page_text"|"get_page_interactive_elements"|"list_tabs"|"get_current_url"|"navigate"|"new_tab") {
+            self.snapshot(false).await?
+        } else {
+            self.ready().await?
+        };
         let url = page.page_url;
         match name {
             "get_current_url" => {
@@ -291,7 +405,7 @@ impl BrowserAgent {
                     .unwrap_or_default()
                     .trim()
                     .to_lowercase();
-                anyhow::ensure!(!query.is_empty(), "A history search needs a query.");
+                if query.is_empty() {return Ok(agent_json!({"error":"A history search needs a query."}));}
                 self.review(format!(
                     "Share matching history with the AI\nSearch for {query}"
                 ), agent_json!({"kind":name,"query":query}))
@@ -307,26 +421,35 @@ impl BrowserAgent {
                 Ok(agent_json!(matches))
             }
             "navigate" | "new_tab" => {
-                let raw = args["url"].as_str().unwrap_or_default();
+                let mut raw = args["url"].as_str().unwrap_or_default().trim();
+                if let Some(reference) = raw.strip_prefix("link:") {
+                    let Some(link) = reference.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| self.links.get(i)) else {
+                        return Ok(agent_json!({"error":"Unknown link reference. Use an exact link:NUMBER from this task."}));
+                    };
+                    raw = link;
+                }
+                if name == "navigate" && raw.is_empty() {
+                    return Ok(agent_json!({"error":"Provide a search query or web address."}));
+                }
                 let new_tab = name == "new_tab";
+                let mut search = false;
                 let destination = if new_tab && raw.is_empty() {
                     "neura://newtab".to_owned()
                 } else {
                     let resolved = self.request(AgentOperation::Resolve(raw.into())).await?;
-                    let dest = resolved.as_str().unwrap_or_default();
-                    let parsed = url::Url::parse(dest)?;
-                    anyhow::ensure!(
-                        matches!(parsed.scheme(), "http" | "https")
-                            && parsed.username().is_empty()
-                            && parsed.password().is_none(),
-                        "Choose a web address."
-                    );
+                    search = resolved["search"] == true;
+                    let dest = resolved["url"].as_str().unwrap_or_default();
+                    if !url::Url::parse(dest).is_ok_and(|parsed|
+                        matches!(parsed.scheme(), "http" | "https") && parsed.username().is_empty()
+                            && parsed.password().is_none()) || utils::url::is_chatgpt_sign_in_url(dest) {
+                        return Ok(agent_json!({"error":"Choose a public web address."}));
+                    }
                     dest.to_string()
                 };
                 self.review(format!(
                     "{}\nFrom {url}\nTo {destination}",
                     if new_tab { "Open new tab" } else { "Navigate" }
-                ), agent_json!({"kind":name,"url":destination,"query":if raw.contains(' ') && !raw.contains("://") {raw} else {""}}))
+                ), agent_json!({"kind":name,"url":destination,"query":if search {raw} else {""}}))
                 .await?;
                 self.request(AgentOperation::Activate(url.clone())).await?;
                 let result = self
@@ -341,11 +464,15 @@ impl BrowserAgent {
                     .ok_or_else(|| anyhow::anyhow!("Navigation failed."))?
                     .into();
                 self.context = None;
+                tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(self.generation),
+                    search,new_tab,"navigation dispatched");
                 if destination.starts_with("http") {
-                    let status = self.observe("check_page").await?;
-                    if status["error"].is_string() {
-                        return Ok(agent_json!({"navigation":result,"status":status}));
-                    }
+                    let mut observed = self.inspect(false,&AgentValue::Null).await?;
+                    tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(self.generation),
+                        destination_changed=observed["url"].as_str().map(|url|url!=destination),
+                        outcome=agent_log::result_kind(&observed),"navigation observed");
+                    observed["search"] = agent_json!(search);
+                    return Ok(observed);
                 }
                 Ok(result)
             }
@@ -358,28 +485,63 @@ impl BrowserAgent {
                 .await?;
                 self.context = None;
                 self.request(AgentOperation::Activate(url.clone())).await?;
-                self.request(AgentOperation::History { back, from: url })
-                    .await
+                self.request(AgentOperation::History { back, from: url.clone() }).await?;
+                for _ in 0..10 {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let next = self.snapshot(false).await?;
+                    if next.loading || next.page_url != url {break;}
+                }
+                let mut page = self.inspect(false,&AgentValue::Null).await?;
+                page["url_changed"] = agent_json!(page["url"].as_str().is_some_and(|next|next!=url));
+                Ok(page)
             }
-            "click_element" | "type_text" => {
+            "click_element" | "type_text" | "select_option" => {
                 let preview = self.page(&url, name, &args, false).await?;
                 let Some(review) = preview["review"].as_str() else {
                     return self.recover_control(preview).await;
                 };
-                self.review(format!("{url}\n{review}"), agent_json!({"kind":name,"url":url,"label":preview["label"],"destination":preview["destination"],"text":args["text"],"submit":preview["submit"]})).await?;
+                let identity = (url.clone(),review.to_owned());
+                if name=="click_element" && self.uncertain_clicks.contains(&identity) {
+                    return Ok(agent_json!({"error":"A previous click has an uncertain outcome. Inspect the page or ask the user. Do not repeat it.","uncertain":true}));
+                }
+                self.review(format!("{url}\n{review}"), agent_json!({"kind":name,"url":url,"label":preview["label"],"destination":preview["destination"],"text":if name=="select_option" {&args["label"]} else {&args["text"]},"submit":preview["submit"]})).await?;
                 self.request(AgentOperation::Activate(url.clone())).await?;
                 let result = self.page(&url, name, &args, true).await?;
                 if name == "click_element" && result["dispatched"] == true {
-                    // Give redirects a chance to start, then look for a login or verification wall.
+                    // Only repeat observations. Never dispatch a click while waiting for its effect.
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    let status = self.observe("check_page").await?;
-                    if status["error"].is_string() {
-                        return Ok(agent_json!({"action":result,"status":status,"instruction":"Check the outcome. Do not repeat this click."}));
+                    let mut after = self.inspect(false,&AgentValue::Null).await?;
+                    if after.get("error").is_none() && after["url"]==url && after["text"]==preview["baseline"]
+                        && result["controlChanged"] != true && result["pageChanged"] != true {
+                        tokio::time::sleep(Duration::from_millis(650)).await;
+                        after = self.inspect(false,&AgentValue::Null).await?;
                     }
+                    if after.get("error").is_some() {
+                        self.uncertain_clicks.push(identity);
+                        after["uncertain"] = agent_json!(true);
+                        after["instruction"] = agent_json!("Do not repeat the click. Inspect the target tab.");
+                        return Ok(after);
+                    }
+                    let changed = after["url"] != url || result["controlChanged"] == true
+                        || result["pageChanged"] == true || after["text"] != preview["baseline"];
+                    if !changed {self.uncertain_clicks.push(identity);}
+                    after["dispatched"] = agent_json!(true);
+                    after["change_observed"] = agent_json!(changed);
+                    after["instruction"] = agent_json!("Check the actual result against the goal. Do not repeat an uncertain click.");
+                    return Ok(after);
                 }
                 self.recover_control(result).await
             }
-            "get_page_text" | "get_page_interactive_elements" => self.observe(name).await,
+            "get_page_text" => {
+                let mut page = self.inspect(true,&args).await?;
+                for delay in [250,500,1000,1500] {
+                    if page["no_match"] != true {break;}
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    page = self.inspect(true,&args).await?;
+                }
+                Ok(page)
+            }
+            "get_page_interactive_elements" => self.observe(name,&args).await,
             "scroll_page" => {
                 self.page(&url, name, &args, false).await
             }

@@ -6,12 +6,22 @@ pub fn browser_tool_definitions() -> Vec<Tool> {
         // Read tools
         Tool::function(
             "get_page_text",
-            "Extract the readable text content of the current page. Use this first to understand what is on the page before clicking or typing.",
+            "Read the rendered document, headings and ranked links. Use find to locate a phrase or offset with next_offset to read more of a long document. Frame contents may be missing.",
             json!({
-                "type": "object",
-                "properties": {},
-                "required": []
+                "type":"object",
+                "properties":{
+                    "find":{"type":"string","description":"Optional literal phrase, case insensitive"},
+                    "offset":{"type":"integer","description":"Optional nonnegative character offset within the full document"}
+                }
             }),
+        ),
+        Tool::function(
+            "select_option",
+            "Choose one enabled option on a native single-select control. Scan first and use the exact option label.",
+            json!({"type":"object","properties":{
+                "element_id":{"type":"string"},
+                "label":{"type":"string"}
+            },"required":["element_id","label"]}),
         ),
         Tool::function(
             "get_page_interactive_elements",
@@ -77,13 +87,13 @@ pub fn browser_tool_definitions() -> Vec<Tool> {
         // Navigation tools
         Tool::function(
             "navigate",
-            "Navigate the current tab to a URL. Use a full URL (https://...) or a search query.",
+            "Open a short public search query, full web URL or link reference (e.g. link:3) in the visible tab. Returns loaded page text, headings and ranked links. Open links by reference to avoid guessing URLs.",
             json!({
                 "type": "object",
                 "properties": {
                     "url": {
                         "type": "string",
-                        "description": "A public search query or full URL to open in the visible browser tab"
+                        "description": "Search terms, full web URL, or a link:NUMBER reference from a prior observation"
                     }
                 },
                 "required": ["url"]
@@ -165,6 +175,7 @@ pub fn tool_call_label(name: &str, args_json: &str) -> String {
             args["element_id"].as_str().unwrap_or("?")
         ),
         "type_text" => "Preparing field entry…".into(),
+        "select_option" => "Reviewing a selection…".into(),
         "scroll_page" => format!("Scrolling {}…", args["direction"].as_str().unwrap_or("?")),
         "navigate" => format!("Navigating to {}…", args["url"].as_str().unwrap_or("?")),
         "go_back" => "Going back…".to_string(),

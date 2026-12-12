@@ -1135,6 +1135,8 @@ pub fn run() {
     event_loop.run(move |event, elwt, control_flow| include!("event_loop.rs"));
 }
 
+mod agent_log;
+
 include!("startup.rs");
 include!("permissions.rs");
 include!("downloads.rs");

@@ -96,10 +96,31 @@ pub struct ToolCallFunction {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCall {
+    /// Provider-native assistant turn on the first call only. Preserve signed
+    /// blocks in memory across tool rounds, never in saved chat history.
+    #[serde(skip)]
+    pub replay: Option<serde_json::Value>,
     pub id: String,
     #[serde(rename = "type")]
     pub call_type: String,
     pub function: ToolCallFunction,
+}
+
+impl ToolCall {
+    pub fn local(name: &str, args: &serde_json::Value) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            call_type: "function".into(),
+            function: ToolCallFunction {
+                name: name.into(),
+                arguments: args
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| args.to_string()),
+            },
+            replay: None,
+        }
+    }
 }
 
 // ── Message ────────────────────────────────────────────────────────────────────
@@ -119,6 +140,20 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    pub fn replay(&self) -> Option<&serde_json::Value> {
+        self.tool_calls.as_ref()?.first()?.replay.as_ref()
+    }
+
+    pub fn result_call<'a>(&self, history: &'a [Self]) -> Option<&'a ToolCall> {
+        let id = self.tool_call_id.as_deref()?;
+        history
+            .iter()
+            .rev()
+            .filter_map(|m| m.tool_calls.as_ref())
+            .flatten()
+            .find(|call| call.id == id)
+    }
+
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: ChatRole::System,
