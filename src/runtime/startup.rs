@@ -417,41 +417,49 @@ async fn run_cookie_save_task(
     mut rx: tokio::sync::mpsc::UnboundedReceiver<Vec<cookie_store::CookieRecord>>,
     data_dir: std::path::PathBuf,
 ) {
-    let conn = match cookie_store::open(&data_dir) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!("cookie_store save task: failed to open DB: {}", e);
-            return;
-        }
-    };
-    tracing::info!(
-        target: "ventus::profile",
-        stored = cookie_store::count(&conn),
-        "[PROFILE] cookie backup task running"
-    );
-    while let Some(cookies) = rx.recv().await {
-        if let Err(e) = cookie_store::save(&conn, &cookies) {
-            tracing::error!(
-                target: "ventus::autolog",
-                error = %e,
-                "cookie_store: backup save failed — logins will not survive a profile reset"
-            );
-        } else {
-            tracing::info!(
-                target: "ventus::profile",
-                snapshot = cookies.len(),
-                stored = cookie_store::count(&conn),
-                "[PROFILE] cookie backup saved"
-            );
-        }
-        // Purge stale entries as part of each save cycle.
-        if let Ok(n) = cookie_store::purge_expired(&conn) {
-            if n > 0 {
-                tracing::debug!("cookie_store: purged {} expired cookies", n);
+    // Run SQLite cookie backup writes on a blocking thread so they never stall Tokio's async
+    // worker pool, and coalesce bursts of queued snapshots to the newest snapshot.
+    let _ = tokio::task::spawn_blocking(move || {
+        let conn = match cookie_store::open(&data_dir) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("cookie_store save task: failed to open DB: {}", e);
+                return;
+            }
+        };
+        tracing::info!(
+            target: "ventus::profile",
+            stored = cookie_store::count(&conn),
+            "[PROFILE] cookie backup task running"
+        );
+        while let Some(mut cookies) = rx.blocking_recv() {
+            while let Ok(newer) = rx.try_recv() {
+                cookies = newer;
+            }
+            if let Err(e) = cookie_store::save(&conn, &cookies) {
+                tracing::error!(
+                    target: "ventus::autolog",
+                    error = %e,
+                    "cookie_store: backup save failed — logins will not survive a profile reset"
+                );
+            } else {
+                tracing::info!(
+                    target: "ventus::profile",
+                    snapshot = cookies.len(),
+                    stored = cookie_store::count(&conn),
+                    "[PROFILE] cookie backup saved"
+                );
+            }
+            // Purge stale entries as part of each save cycle.
+            if let Ok(n) = cookie_store::purge_expired(&conn) {
+                if n > 0 {
+                    tracing::debug!("cookie_store: purged {} expired cookies", n);
+                }
             }
         }
-    }
-    tracing::debug!("cookie_store save task: channel closed, exiting");
+        tracing::debug!("cookie_store save task: channel closed, exiting");
+    })
+    .await;
 }
 
 #[cfg(windows)]

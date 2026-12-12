@@ -111,14 +111,15 @@ fn currency_code(token: &str) -> Option<&'static str> {
 }
 
 async fn fetch_currency_rate(query: &CurrencyQuery) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
 
     let url = format!("https://open.er-api.com/v6/latest/{}", query.from);
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
     let json: serde_json::Value = resp.json().await.ok()?;
 
     if json["result"].as_str() != Some("success") {
@@ -920,16 +921,20 @@ fn detect_market_query(q: &str) -> Option<(String, String)> {
 }
 
 async fn fetch_market_quote(symbol: &str, name: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
     let url = format!(
         "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1m",
         symbol
     );
-    let json: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
+    let json: serde_json::Value = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
     let result = json["chart"]["result"].as_array()?.first()?;
     let meta = &result["meta"];
     let price = meta["regularMarketPrice"]
@@ -965,17 +970,13 @@ async fn fetch_market_quote(symbol: &str, name: &str) -> Option<String> {
 /// Uses the MediaWiki Action API — completely free, no key, works from any network.
 /// Snippets are HTML-cleaned via `decode_html_text` before being returned.
 async fn fetch_wikipedia_search(query: &str) -> Vec<String> {
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
+    let Some(client) = shared_http_client() else {
+        return Vec::new();
     };
 
     let resp = match client
         .get("https://en.wikipedia.org/w/api.php")
+        .timeout(std::time::Duration::from_secs(6))
         .query(&[
             ("action", "query"),
             ("list", "search"),
@@ -1065,14 +1066,11 @@ fn decode_html_text(s: &str) -> String {
 /// Returns a formatted context string when a direct answer or abstract is available,
 /// covering currency conversions, calculations, unit conversions, and factual queries.
 async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
 
     let resp = client
         .get("https://api.duckduckgo.com/")
+        .timeout(std::time::Duration::from_secs(5))
         .query(&[
             ("q", query),
             ("format", "json"),

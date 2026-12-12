@@ -149,6 +149,10 @@ fn drop_content_view(views: &mut HashMap<String, WebView>, id: &str) {
         return;
     };
     #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(&wv) {
+        clear_content_hwnd_caches(hwnd);
+    }
+    #[cfg(windows)]
     if view_has_download(id) {
         let _ = set_webview_muted(&wv, true);
         let _ = wv.set_visible(false);

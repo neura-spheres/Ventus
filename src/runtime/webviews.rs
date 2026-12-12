@@ -117,6 +117,8 @@ fn content_command_allowed(cmd: &ChromeCommand) -> bool {
     )
 }
 
+static SIDEBAR_AUTO_HIDE_PEEKING: AtomicBool = AtomicBool::new(false);
+
 fn build_content_webview_once(
     window: &tao::window::Window,
     tab_id: &str,
@@ -162,6 +164,15 @@ fn build_content_webview_once(
     let builder = builder
         .with_ipc_handler(move |req: wry::http::Request<String>| {
             let body = req.body();
+            // Fast-path high-frequency mousemove close signal: skip JSON parsing and event-loop
+            // wakeups completely whenever the auto-hide sidebar is not currently peeking.
+            if body == r#"{"cmd":"sidebar_auto_close"}"# {
+                if SIDEBAR_AUTO_HIDE_PEEKING.load(Ordering::Relaxed) {
+                    let _ = proxy_ipc
+                        .send_event(AppEvent::Chrome(ChromeCommand::SidebarAutoClose));
+                }
+                return;
+            }
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("open_in_new_tab") {
                     let url = value
@@ -625,7 +636,6 @@ fn build_content_webview_once(
     } else {
         builder.with_web_context(web_context).build()?
     };
-    let _ = wv.set_background_color(content_bg_for_theme(theme));
     let _ = wv.zoom(global_zoom);
     #[cfg(windows)]
     disable_default_content_context_menu(&wv);
@@ -746,6 +756,12 @@ fn evaluated_value(reply: &str) -> String {
 
 fn wake_content_webview(wv: &WebView) {
     let _ = wv.set_visible(true);
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        LAST_CONTENT_VISIBLE.with(|c| {
+            c.borrow_mut().insert(hwnd, true);
+        });
+    }
     resume_content_webview(wv);
     eval_page(
         wv,
@@ -759,6 +775,7 @@ fn suspend_all_for_minimize(
     app_panel_views: &HashMap<String, WebView>,
     low_memory: bool,
 ) {
+    clear_all_content_visibility_cache();
     let _ = chrome.set_visible(false);
     for wv in content_views.values() {
         let _ = wv.set_visible(false);
@@ -1104,7 +1121,9 @@ fn discard_content_view(
     }
     content_views.remove(id);
     state.clear_held_content_if(id);
-    content_hwnds.remove(id);
+    if let Some(hwnd) = content_hwnds.remove(id) {
+        clear_content_hwnd_caches(hwnd);
+    }
     suspended_tabs.remove(id);
     clear_load_watches(load_watches, id);
     state.pending_nav_urls.remove(id);
@@ -1189,7 +1208,9 @@ fn teardown_content_view(
     }
     drop_content_view(content_views, id);
     state.clear_held_content_if(id);
-    content_hwnds.remove(id);
+    if let Some(hwnd) = content_hwnds.remove(id) {
+        clear_content_hwnd_caches(hwnd);
+    }
     suspended_tabs.remove(id);
     clear_load_watches(load_watches, id);
 }
@@ -1461,8 +1482,12 @@ fn webview_args(settings: &config::AppSettings) -> String {
 
 /// The User-Agent pages send, for requests Ventus makes outside a WebView (downloads, sync).
 fn browser_user_agent() -> String {
-    let (_, reduced, _) = chromium_versions();
-    user_agent_for(&reduced)
+    static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UA.get_or_init(|| {
+        let (_, reduced, _) = chromium_versions();
+        user_agent_for(&reduced)
+    })
+    .clone()
 }
 
 /// WebView2's own User-Agent with a Ventus tag, the way Opera adds `OPR/`.
@@ -1478,8 +1503,13 @@ const CHROME_IDENTITY_FALLBACK_MAJOR: &str = "149";
 const CHROME_IDENTITY_FALLBACK_FULL: &str = "149.0.0.0";
 
 fn chromium_versions() -> (String, String, String) {
-    let raw = wry::webview_version().ok().unwrap_or_default();
-    chromium_identity_versions(&raw)
+    static VERSIONS: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
+    VERSIONS
+        .get_or_init(|| {
+            let raw = wry::webview_version().ok().unwrap_or_default();
+            chromium_identity_versions(&raw)
+        })
+        .clone()
 }
 
 fn chromium_identity_versions(raw: &str) -> (String, String, String) {
@@ -1717,24 +1747,39 @@ fn download_dir_from_settings(settings: &config::AppSettings) -> std::path::Path
 }
 
 fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
-    let mut settings = settings_store::get::<config::AppSettings>(conn, "app_settings")
-        .unwrap_or(None)
-        .unwrap_or_default();
+    let stored_present = settings_store::get::<config::AppSettings>(conn, "app_settings")
+        .unwrap_or(None);
+    let mut dirty = stored_present.is_none();
+    let mut settings = stored_present.unwrap_or_default();
     if let Some(v) = settings_store::get::<String>(conn, "homepage").unwrap_or(None) {
-        settings.homepage = app::normalize_homepage(&v);
+        let norm = app::normalize_homepage(&v);
+        if settings.homepage != norm {
+            settings.homepage = norm;
+            dirty = true;
+        }
     }
     if let Some(v) = settings_store::get::<String>(conn, "download_path").unwrap_or(None) {
-        settings.downloads.default_folder = v;
+        if settings.downloads.default_folder != v {
+            settings.downloads.default_folder = v;
+            dirty = true;
+        }
     }
     if let Some(v) = settings_store::get::<bool>(conn, "ask_where_to_save").unwrap_or(None) {
-        settings.downloads.ask_where_to_save = v;
+        if settings.downloads.ask_where_to_save != v {
+            settings.downloads.ask_where_to_save = v;
+            dirty = true;
+        }
     }
     if let Some(v) = settings_store::get::<String>(conn, "startup_behavior").unwrap_or(None) {
-        settings.startup_behavior = match v.as_str() {
+        let next = match v.as_str() {
             "last_session" => config::StartupBehavior::LastSession,
             "home_page" | "specific_pages" => config::StartupBehavior::HomePage,
             _ => config::StartupBehavior::NewTab,
         };
+        if std::mem::discriminant(&settings.startup_behavior) != std::mem::discriminant(&next) {
+            settings.startup_behavior = next;
+            dirty = true;
+        }
     }
     let migrated_new_tab_background =
         settings_store::get::<bool>(conn, "new_tab_background_default_migrated")
@@ -1747,27 +1792,45 @@ fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
         {
             settings.new_tab.wallpaper_source = "none".to_string();
             settings.new_tab.show_background = false;
+            dirty = true;
         }
         let _ = settings_store::set(conn, "new_tab_background_default_migrated", &true);
     }
-    settings.homepage = app::normalize_homepage(&settings.homepage);
-    let _ = settings_store::set(conn, "app_settings", &settings);
+    let normalized_home = app::normalize_homepage(&settings.homepage);
+    if settings.homepage != normalized_home {
+        settings.homepage = normalized_home;
+        dirty = true;
+    }
+    if dirty {
+        let _ = settings_store::set(conn, "app_settings", &settings);
+    }
     settings
 }
 
 #[cfg(windows)]
 fn encrypt_app_storage(path: &std::path::Path) {
     use std::os::windows::ffi::OsStrExt;
-    use windows::{core::PCWSTR, Win32::Storage::FileSystem::EncryptFileW};
+    use windows::{
+        core::PCWSTR,
+        Win32::Storage::FileSystem::{
+            EncryptFileW, GetFileAttributesW, FILE_ATTRIBUTE_ENCRYPTED, INVALID_FILE_ATTRIBUTES,
+        },
+    };
 
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide.push(0);
-    if let Err(err) = unsafe { EncryptFileW(PCWSTR(wide.as_ptr())) } {
-        tracing::debug!(
-            "storage encryption unavailable for {}: {}",
-            path.display(),
-            err
-        );
+    unsafe {
+        let attrs = GetFileAttributesW(PCWSTR(wide.as_ptr()));
+        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_ENCRYPTED.0) != 0 {
+            return;
+        }
+        if let Err(err) = EncryptFileW(PCWSTR(wide.as_ptr())) {
+            tracing::debug!(
+                "storage encryption unavailable for {}: {}",
+                path.display(),
+                err
+            );
+        }
     }
 }
 

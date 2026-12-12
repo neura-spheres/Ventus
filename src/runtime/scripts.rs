@@ -3,7 +3,7 @@ fn content_initialization_script(
     ad_block_script: &str,
     fingerprint: bool,
     fingerprint_seed: &str,
-) -> String {
+) -> std::borrow::Cow<'static, str> {
     let ad_prefix = if ad_block_script.is_empty() {
         String::new()
     } else {
@@ -140,8 +140,10 @@ fn content_initialization_script(
 
     let reply = null;
     let checkQueued = false;
+    let lastHiddenCheck = 0;
     const checkReply = () => {
       checkQueued = false;
+      if (document.hidden) lastHiddenCheck = Date.now();
       const conversation = location.pathname.match(/\/c\/[^/]+/)?.[0] || '';
       const generating = document.querySelector(stopButton);
       if (reply && reply.conversation !== conversation && (reply.conversation || !generating)) {
@@ -172,7 +174,7 @@ fn content_initialization_script(
     new MutationObserver(() => {
       if (checkQueued) return;
       checkQueued = true;
-      if (document.hidden) queueMicrotask(checkReply);
+      if (document.hidden && Date.now() - lastHiddenCheck >= 150) queueMicrotask(checkReply);
       else setTimeout(checkReply, 150);
     }).observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid', 'aria-label', 'data-message-id']});
     checkReply();
@@ -516,7 +518,7 @@ fn content_initialization_script(
   } catch (_) {}
   setInterval(() => {
     if (location.href !== lastHref) sendLocationChange(false);
-  }, 1000);
+  }, 2000);
   wrapNative(History.prototype, 'pushState', (target, self, args) => {
     const result = Reflect.apply(target, self, args);
     sendLocationChange(false);
@@ -841,6 +843,7 @@ fn content_initialization_script(
     };
     const __checkAudio = function() {
       const all = __collectMedia();
+      if (!all.length && !__audioPlaying && !__mediaActive && !__lastMediaKey) return;
       const audible = all.some(function(m) { return !m.paused && !m.muted && !m.ended && m.readyState > 2; });
       const active = audible || all.some(function(m) {
         if (m.tagName !== 'VIDEO' || m.paused || m.ended || m.readyState < 3) return false;
@@ -892,7 +895,12 @@ fn content_initialization_script(
     const r = el.getBoundingClientRect();
     return r.width > 4 && r.height > 4;
   };
-  const pwFields = () => Array.prototype.slice.call(document.querySelectorAll('input[type=password]')).filter(vis);
+  const hasAnyPw = () => !!document.querySelector('input[type=password]');
+  const pwFields = () => {
+    const raw = document.querySelectorAll('input[type=password]');
+    if (!raw.length) return [];
+    return Array.prototype.slice.call(raw).filter(vis);
+  };
   const userFor = (pw) => {
     const scope = pw.form || document;
     const inputs = Array.prototype.slice.call(scope.querySelectorAll('input'));
@@ -916,8 +924,9 @@ fn content_initialization_script(
   };
   // Sign-up and change-password fields: marked new-password, or password + confirm
   // (2 fields) / current + new + confirm (3 fields) in the same form.
-  const newFields = () => {
-    const pws = pwFields();
+  const newFields = (prePws) => {
+    const pws = prePws || pwFields();
+    if (!pws.length) return [];
     const marked = pws.filter((p) => /new-password/i.test(p.getAttribute('autocomplete') || ''));
     if (marked.length) {
       // Confirm fields often have no hint: take the rest of the form from the first marked field.
@@ -948,8 +957,10 @@ fn content_initialization_script(
   let askedFill = '';
   let askedNew = '';
   const ask = () => {
-    if (!pwFields().length) return;
-    if (newFields().length) {
+    if (!hasAnyPw()) return;
+    const pws = pwFields();
+    if (!pws.length) return;
+    if (newFields(pws).length) {
       if (askedNew === location.origin) return;
       askedNew = location.origin;
       post({ cmd: 'pwd_signup_form' });
@@ -960,21 +971,23 @@ fn content_initialization_script(
     post({ cmd: 'pwd_fill_request' });
   };
   const capture = () => {
+    if (!hasAnyPw()) return;
     const pws = pwFields();
     if (!pws.length) return;
-    const pw = newFields().filter((p) => p.value)[0] || pws.filter((p) => p.value)[0] || pws[0];
+    const pw = newFields(pws).filter((p) => p.value)[0] || pws.filter((p) => p.value)[0] || pws[0];
     if (!pw.value) return;
     const u = userFor(pw);
     post({ cmd: 'pwd_capture', username: u ? u.value : '', password: pw.value });
   };
   document.addEventListener('submit', capture, true);
   document.addEventListener('click', (e) => {
+    if (!hasAnyPw()) return;
     const t = e.target;
     const b = t && t.closest && t.closest('button, input[type=submit], input[type=button], [role=button]');
     if (b) setTimeout(capture, 60);
   }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') setTimeout(capture, 60);
+    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && hasAnyPw()) setTimeout(capture, 60);
   }, true);
   const start = () => ask();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
@@ -983,7 +996,14 @@ fn content_initialization_script(
   const iv = setInterval(() => { n++; ask(); if (n > 25) clearInterval(iv); }, 600);
 })();
 "#;
-    format!("{ad_prefix}{privacy_prefix}{script}")
+    if ad_prefix.is_empty() && privacy_prefix.is_empty() {
+        return std::borrow::Cow::Borrowed(script);
+    }
+    let mut out = String::with_capacity(ad_prefix.len() + privacy_prefix.len() + script.len());
+    out.push_str(&ad_prefix);
+    out.push_str(&privacy_prefix);
+    out.push_str(script);
+    std::borrow::Cow::Owned(out)
 }
 
 fn privacy_initialization_script(
@@ -1090,7 +1110,7 @@ mod content_menu_tests {
     use super::*;
 
     fn script() -> String {
-        content_initialization_script(1.0, "", false, "test-seed")
+        content_initialization_script(1.0, "", false, "test-seed").into_owned()
     }
 
     #[test]

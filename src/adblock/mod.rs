@@ -87,15 +87,33 @@ pub fn normalize_host(host: &str) -> String {
 }
 
 pub fn host_matches_list<S: AsRef<str>>(host: &str, list: &[S]) -> bool {
-    let host = normalize_host(host);
-    let parts: Vec<&str> = host.split('.').collect();
-    for i in 0..parts.len().saturating_sub(1).max(1) {
-        let candidate = parts[i..].join(".");
+    if list.is_empty() {
+        return false;
+    }
+    let normalized = normalize_host_cow(host);
+    let mut candidate: &str = normalized.as_ref();
+    if candidate.is_empty() {
+        return false;
+    }
+    loop {
         if list.iter().any(|item| item.as_ref() == candidate) {
             return true;
         }
+        let Some(dot) = candidate.find('.') else {
+            return false;
+        };
+        candidate = &candidate[dot + 1..];
+        if !candidate.contains('.') {
+            return false;
+        }
     }
-    false
+}
+
+fn normalize_host_cow(host: &str) -> std::borrow::Cow<'_, str> {
+    if !host.contains('/') && !host.bytes().any(|b| b.is_ascii_uppercase()) {
+        return std::borrow::Cow::Borrowed(host.trim_start_matches("www."));
+    }
+    std::borrow::Cow::Owned(normalize_host(host))
 }
 
 #[cfg(test)]

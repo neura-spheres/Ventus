@@ -1,9 +1,11 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::mpsc::{self, SyncSender};
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::{fmt, prelude::*, EnvFilter};
 
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+const LOG_QUEUE_CAPACITY: usize = 4096;
 
 pub fn init() {
     // NOTE: the crate is `ventus`, so its log target is `ventus::*`. The old default only
@@ -19,12 +21,14 @@ pub fn init() {
     // Mirror logs to a file in the data dir so they can be inspected even in release
     // builds (which have no console because of `windows_subsystem = "windows"`).
     // Path: %APPDATA%\neura\NeuraBrowser\data\ventus.log (rotated to ventus.log.1 at 5 MB).
+    // Writes happen on a dedicated background thread so UI/event-loop threads never block on disk I/O.
     let path = log_file_path();
     let file_layer = RotatingFile::open(path.clone(), MAX_LOG_BYTES).map(|file| {
+        let writer = AsyncLogMakeWriter::spawn(file);
         fmt::layer()
             .with_ansi(false)
             .with_target(true)
-            .with_writer(Mutex::new(file))
+            .with_writer(writer)
     });
 
     tracing_subscriber::registry()
@@ -35,6 +39,68 @@ pub fn init() {
         .init();
 
     tracing::info!("log file: {}", path.display());
+}
+
+#[derive(Clone)]
+struct AsyncLogMakeWriter {
+    tx: SyncSender<Vec<u8>>,
+}
+
+impl AsyncLogMakeWriter {
+    fn spawn(mut file: RotatingFile) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LOG_QUEUE_CAPACITY);
+        let _ = std::thread::Builder::new()
+            .name("ventus-log-writer".into())
+            .spawn(move || {
+                while let Ok(chunk) = rx.recv() {
+                    let _ = file.write_all(&chunk);
+                    // Drain any immediately queued chunks before flushing once.
+                    while let Ok(more) = rx.try_recv() {
+                        let _ = file.write_all(&more);
+                    }
+                    let _ = file.flush();
+                }
+                let _ = file.flush();
+            });
+        Self { tx }
+    }
+}
+
+struct AsyncLogLineWriter {
+    tx: SyncSender<Vec<u8>>,
+    buf: Vec<u8>,
+}
+
+impl Write for AsyncLogLineWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            let chunk = std::mem::take(&mut self.buf);
+            let _ = self.tx.try_send(chunk);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for AsyncLogLineWriter {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+impl<'a> MakeWriter<'a> for AsyncLogMakeWriter {
+    type Writer = AsyncLogLineWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        AsyncLogLineWriter {
+            tx: self.tx.clone(),
+            buf: Vec::with_capacity(256),
+        }
+    }
 }
 
 pub fn verbose_marker_path() -> PathBuf {

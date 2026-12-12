@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS history (
 );
 CREATE INDEX IF NOT EXISTS idx_history_url ON history(url);
 CREATE INDEX IF NOT EXISTS idx_history_visited ON history(visited_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_url_visited_title ON history(url, visited_at DESC, title);
 
 CREATE TABLE IF NOT EXISTS favicons (
     domain TEXT PRIMARY KEY NOT NULL,
@@ -168,4 +169,11 @@ CREATE TABLE IF NOT EXISTS omnibox_prefs (
     blocked INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_bookmarks_url ON bookmarks(url);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_pos ON bookmarks(position, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_downloads_started ON downloads(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tabs_workspace ON tabs(workspace_id, position);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_session ON ai_chat_messages(session_id, id);
+CREATE INDEX IF NOT EXISTS idx_omnibox_learn_rank ON omnibox_learn(picks DESC, last_pick DESC);
 "#;
