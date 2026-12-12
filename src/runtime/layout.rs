@@ -290,26 +290,6 @@ fn watch_load(
     });
 }
 
-fn watch_spa_load(
-    rt: &tokio::runtime::Runtime,
-    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
-    watches: &mut HashMap<String, u64>,
-    next: &mut u64,
-    tab_id: String,
-    url: String,
-) {
-    let proxy = proxy.clone();
-    let url = crate::utils::url::clean_tracking_url(&url);
-    *next = next.wrapping_add(1).max(1);
-    let watch = *next;
-    clear_load_watches(watches, &tab_id);
-    watches.insert(app::load_key(&tab_id, &url), watch);
-    rt.spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(SPA_STALL_AFTER)).await;
-        let _ = proxy.send_event(AppEvent::ContentSpaStalled { tab_id, url, watch });
-    });
-}
-
 fn arm_cover_watch(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
@@ -321,6 +301,18 @@ fn arm_cover_watch(
     rt.spawn(async move {
         tokio::time::sleep(Duration::from_millis(COVER_MAX_MS)).await;
         let _ = proxy.send_event(AppEvent::CoverWatchdog { id: watch_id });
+    });
+}
+
+fn arm_newtab_hold_watch(
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    id: u64,
+) {
+    let proxy = proxy.clone();
+    rt.spawn(async move {
+        tokio::time::sleep(Duration::from_millis(NEWTAB_HOLD_MAX_MS)).await;
+        let _ = proxy.send_event(AppEvent::NewtabHoldTimeout { id });
     });
 }
 
@@ -542,9 +534,6 @@ fn ubol_sites(state: &AppState) -> Vec<String> {
         .chain(state.session_ad_block_exceptions.iter().cloned())
         .filter(|host| !host.is_empty())
         .collect();
-    if !state.x_login_compat_tabs.is_empty() {
-        sites.extend(["x.com".to_string(), "twitter.com".to_string()]);
-    }
     sites.sort();
     sites.dedup();
     sites
@@ -632,17 +621,6 @@ fn active_navigation_held_for_ubol(state: &AppState, normal: &UbolGate, private:
 
 /// A new tab shows nothing until its first response arrives (WebView2's Source stays
 /// about:blank until commit), so dropping the cover early only reveals an empty page.
-fn active_view_still_blank(state: &AppState, views: &HashMap<String, WebView>) -> bool {
-    let Some(tab) = state.tab_manager.active_tab() else {
-        return false;
-    };
-    active_tab_loading(state)
-        && views
-            .get(&tab.id)
-            .and_then(|wv| wv.url().ok())
-            .is_some_and(|url| url.is_empty() || url == "about:blank")
-}
-
 fn build_ubol_probe(
     window: &tao::window::Window,
     context: &mut wry::WebContext,
@@ -659,7 +637,8 @@ fn build_ubol_probe(
     let url = format!("chrome-extension://{extension_id}/dashboard.html");
     let allowed = url.clone();
     let script = include_str!("../ui/ubol-ready.js")
-        .replace("__UBOL_SITES__", &serde_json::to_string(sites)?);
+        .replace("__UBOL_SITES__", &serde_json::to_string(sites)?)
+        .replace("__ANTI_FRAUD__", include_str!("../ui/antifraud.json"));
     let proxy = proxy.clone();
     Ok(WebViewBuilder::new_as_child(window)
         .with_web_context(context)
@@ -1148,7 +1127,7 @@ fn apply_layout_inner(
     sync_content_views(content_views, state, layout, resize_only);
     #[cfg(windows)]
     sync_content_clip(content_views, state, layout);
-    sync_chrome(chrome, chrome_hwnd, state, layout);
+    sync_chrome(chrome, chrome_hwnd, state, layout, window);
     #[cfg(windows)]
     if !resize_only {
         sync_content_z_order(content_views, chrome_hwnd, state, true);
@@ -1275,12 +1254,13 @@ fn update_msg_mods(mods: &AtomicUsize, vk: u32, down: bool) {
 }
 
 fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
-    if repeat {
-        return SC_NONE;
-    }
     let ctrl = mods & MOD_CTRL != 0;
     let shift = mods & MOD_SHIFT != 0;
     let alt = mods & MOD_ALT != 0;
+    // Holding Ctrl+Tab or Ctrl+Shift+T keeps going, as in other browsers.
+    if repeat && !(ctrl && (vk == 0x09 || (shift && vk == 0x54))) {
+        return SC_NONE;
+    }
     if alt && !ctrl {
         return SC_NONE;
     }
@@ -1312,11 +1292,10 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
             0x52 if shift => SC_HARD_RELOAD,
             0x52 => SC_RELOAD,
             0x74 | 0xa8 => SC_HARD_RELOAD,
-            0xbb if !shift => SC_ZOOM_IN,
-            0x6b if !shift => SC_ZOOM_IN,
-            0xbd if !shift => SC_ZOOM_OUT,
-            0x6d if !shift => SC_ZOOM_OUT,
-            0x30 | 0x60 => SC_ZOOM_RESET,
+            // Not with Alt: AltGr is Ctrl+Alt and types characters, e.g. `}` on AltGr+0.
+            0xbb | 0x6b if !shift && !alt => SC_ZOOM_IN,
+            0xbd | 0x6d if !shift && !alt => SC_ZOOM_OUT,
+            0x30 | 0x60 if !alt => SC_ZOOM_RESET,
             n @ 0x31..=0x39 if !shift => SC_TAB_1 + (n as usize - 0x31),
             n @ 0x61..=0x69 if !shift => SC_TAB_1 + (n as usize - 0x61),
             _ => SC_NONE,
@@ -1335,6 +1314,57 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
 #[cfg(test)]
 mod layout_shortcut_tests {
     use super::*;
+
+    #[test]
+    fn edge_watch_only_arms_for_auto_hide_sidebar_at_window_edge() {
+        let root = std::env::temp_dir().join(format!("ventus-edge-{}", uuid::Uuid::new_v4()));
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        let config = LayoutConfig {
+            sidebar_expanded_w: 240,
+            sidebar_collapsed_w: 52,
+            ai_sidebar_w: 340,
+            min_content_w: 320,
+            min_ai_sidebar_w: 280,
+            app_sidebar_w: 380,
+            app_header_h: 46,
+        };
+        let size = PhysicalSize::new(1500, 900);
+        let watch = EdgeWatch::default();
+        let armed = |state: &AppState| {
+            sync_edge_watch(&watch, state, AppLayout::calculate(size, 1.5, state, &config));
+            watch.enabled.load(Ordering::Relaxed)
+        };
+
+        state.settings.appearance.sidebar_mode = config::SidebarMode::Expanded;
+        assert!(!armed(&state), "expanded sidebar already shows the tabs");
+
+        state.settings.appearance.sidebar_mode = config::SidebarMode::AutoHide;
+        assert!(armed(&state));
+        let layout = AppLayout::calculate(size, 1.5, &state, &config);
+        assert_eq!(watch.top.load(Ordering::Relaxed), layout.content.y);
+        assert_eq!(watch.width.load(Ordering::Relaxed), 8); // 5 css px at 150%
+
+        state.sidebar_auto_hide_open = true;
+        state.sidebar_pinned = true;
+        assert!(!armed(&state), "pinned sidebar pushes content off the edge");
+        state.sidebar_auto_hide_open = false;
+        state.sidebar_pinned = false;
+
+        state.content_fullscreen = true;
+        assert!(!armed(&state));
+        state.content_fullscreen = false;
+
+        state.settings.appearance.tab_layout = config::TabLayout::Horizontal;
+        assert!(!armed(&state));
+    }
 
     #[test]
     fn dock_layout_preserves_page_space_and_restores_fullscreen() {
@@ -1487,9 +1517,9 @@ fn run_shortcut(code: usize, proxy: &tao::event_loop::EventLoopProxy<AppEvent>, 
         SC_SETTINGS => Some(ChromeCommand::OpenSettings),
         SC_RELOAD => Some(ChromeCommand::Reload),
         SC_HARD_RELOAD => Some(ChromeCommand::HardReload),
-        SC_ZOOM_IN => Some(ChromeCommand::ZoomDelta { delta: 0.1 }),
-        SC_ZOOM_OUT => Some(ChromeCommand::ZoomDelta { delta: -0.1 }),
-        SC_ZOOM_RESET => Some(ChromeCommand::ZoomReset),
+        SC_ZOOM_IN => Some(ChromeCommand::ZoomDelta { delta: 0.1, from_tab: None }),
+        SC_ZOOM_OUT => Some(ChromeCommand::ZoomDelta { delta: -0.1, from_tab: None }),
+        SC_ZOOM_RESET => Some(ChromeCommand::ZoomReset { from_tab: None }),
         SC_BACK => Some(ChromeCommand::Back),
         SC_FORWARD => Some(ChromeCommand::Forward),
         SC_FULLSCREEN => Some(ChromeCommand::ToggleFullscreen),
@@ -1574,6 +1604,64 @@ fn restore_window(window: &tao::window::Window) {
 
 #[cfg(not(windows))]
 fn restore_window(_window: &tao::window::Window) {}
+
+/// Bring the main Ventus window to the foreground without un-maximizing it,
+/// even when another application currently owns focus.
+#[cfg(windows)]
+fn bring_window_to_foreground(window: &tao::window::Window) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsHungAppWindow,
+        IsIconic, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+    };
+
+    let hwnd = HWND(window.hwnd());
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+
+        let fg = GetForegroundWindow();
+        if fg != hwnd {
+            let fg_tid = if fg.0 != 0 && !IsHungAppWindow(fg).as_bool() {
+                GetWindowThreadProcessId(fg, None)
+            } else {
+                0
+            };
+            let cur_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != cur_tid {
+                let attached = AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+                if attached {
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetActiveWindow(hwnd);
+                    let _ = AttachThreadInput(cur_tid, fg_tid, false);
+                }
+            }
+        }
+
+        if GetForegroundWindow() != hwnd {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = BringWindowToTop(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn bring_window_to_foreground(window: &tao::window::Window) {
+    window.set_minimized(false);
+    window.set_focus();
+}
 
 /// Initiate a native Windows resize drag from a JS-side resize handle mousedown.
 /// ReleaseCapture() frees any mouse capture (e.g. from the WebView child), then
@@ -1854,12 +1942,73 @@ fn set_window_shadow(window: &tao::window::Window, enabled: bool) {
 fn set_window_shadow(_window: &tao::window::Window, _enabled: bool) {}
 
 #[cfg(windows)]
+thread_local! {
+    static LAST_BG_BRUSH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static LAST_AFFINITY: std::cell::Cell<Option<(isize, bool)>> = const { std::cell::Cell::new(None) };
+    static LAST_CHROME_BOUNDS: std::cell::Cell<Option<(isize, u32, u32)>> = const { std::cell::Cell::new(None) };
+    static LAST_CHROME_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static LAST_DEVTOOLS_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static LAST_CHROME_CLIP: std::cell::RefCell<Option<ChromeClipCacheKey>> = const { std::cell::RefCell::new(None) };
+    static LAST_CONTENT_CLIP: std::cell::RefCell<HashMap<isize, (u32, u32, u32)>> = std::cell::RefCell::new(HashMap::new());
+    static LAST_CONTENT_BOUNDS: std::cell::RefCell<HashMap<isize, (i32, i32, i32, i32)>> = std::cell::RefCell::new(HashMap::new());
+    static LAST_CONTENT_VISIBLE: std::cell::RefCell<HashMap<isize, bool>> = std::cell::RefCell::new(HashMap::new());
+    static LAST_FULLSCREEN_SENT: std::cell::RefCell<HashMap<isize, bool>> = std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(windows)]
+#[derive(PartialEq, Eq)]
+struct ChromeClipCacheKey {
+    hwnd: isize,
+    window_w: u32,
+    window_h: u32,
+    sidebar_w: u32,
+    toolbar_h: u32,
+    ai_sidebar_w: u32,
+    ai_open: bool,
+    overlay_open: bool,
+    app_w: u32,
+    app_open: bool,
+    app_header_h: u32,
+    app_body_chrome_owned: bool,
+    floating_rects: Vec<(i32, i32, i32, i32, i32, bool)>,
+}
+
+fn reset_chrome_layout_caches() {
+    #[cfg(windows)]
+    {
+        LAST_CHROME_BOUNDS.with(|c| c.set(None));
+        LAST_CHROME_LAYOUT_JS.with(|c| c.borrow_mut().clear());
+        LAST_DEVTOOLS_LAYOUT_JS.with(|c| c.borrow_mut().clear());
+        LAST_CHROME_CLIP.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+fn clear_content_hwnd_caches(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        LAST_CONTENT_CLIP.with(|c| c.borrow_mut().remove(&hwnd));
+        LAST_CONTENT_BOUNDS.with(|c| c.borrow_mut().remove(&hwnd));
+        LAST_CONTENT_VISIBLE.with(|c| c.borrow_mut().remove(&hwnd));
+        LAST_FULLSCREEN_SENT.with(|c| c.borrow_mut().remove(&hwnd));
+    }
+    #[cfg(not(windows))]
+    let _ = hwnd;
+}
+
+fn clear_all_content_visibility_cache() {
+    #[cfg(windows)]
+    {
+        LAST_CONTENT_VISIBLE.with(|c| c.borrow_mut().clear());
+    }
+}
+
+#[cfg(windows)]
 fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
     use windows::Win32::{
         Foundation::{BOOL, COLORREF, HWND},
         Graphics::{
             Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE,
-            Gdi::{CreateSolidBrush, InvalidateRect},
+            Gdi::{CreateSolidBrush, DeleteObject, InvalidateRect, HGDIOBJ},
         },
         UI::WindowsAndMessaging::{SetClassLongPtrW, GET_CLASS_LONG_INDEX},
     };
@@ -1874,6 +2023,12 @@ fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
         let hwnd = HWND(window.hwnd());
         let brush = CreateSolidBrush(COLORREF(color));
         SetClassLongPtrW(hwnd, GET_CLASS_LONG_INDEX(-10i32), brush.0 as isize);
+        LAST_BG_BRUSH.with(|prev| {
+            let old = prev.replace(brush.0 as isize);
+            if old != 0 && old != brush.0 as isize {
+                let _ = DeleteObject(HGDIOBJ(old));
+            }
+        });
         let _ = InvalidateRect(hwnd, None, true);
     }
 }
@@ -1885,6 +2040,10 @@ fn set_window_theme(_window: &tao::window::Window, _theme: WebViewTheme) {}
 /// Uses WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+). Silently no-ops on older builds.
 #[cfg(windows)]
 fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
+    let unchanged = LAST_AFFINITY.with(|c| c.get() == Some((hwnd_val, protect)));
+    if unchanged {
+        return;
+    }
     use windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
@@ -1896,7 +2055,9 @@ fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
         } else {
             WDA_NONE
         };
-        let _ = SetWindowDisplayAffinity(hwnd, affinity);
+        if SetWindowDisplayAffinity(hwnd, affinity).is_ok() {
+            LAST_AFFINITY.with(|c| c.set(Some((hwnd_val, protect))));
+        }
     }
 }
 
@@ -1984,7 +2145,7 @@ fn sync_content_views(
     if state.minimized {
         let low_memory = state.settings.performance.memory_saver_enabled;
         for wv in content_views.values() {
-            let _ = wv.set_visible(false);
+            set_content_visible_cached(wv, false);
             if low_memory {
                 set_content_memory_low(wv);
             }
@@ -2002,16 +2163,9 @@ fn sync_content_views(
         if let Some(wv) = content_views.get(active_id) {
             set_content_bounds(wv, layout.content);
             if !resize_only {
-                // content_x is the WebView's left offset in window coordinates. Push it so the
-                // init script knows whether the WebView sits at the window's left edge (content_x == 0,
-                // auto-hide mode) for drag_edge_peek.
-                let content_left = layout.content.x.max(0);
                 set_content_memory_normal(wv);
-                let _ = wv.set_visible(true);
-                let _ = wv.evaluate_script(&format!(
-                    "window.__neuraContentFullscreen={};window.__vLeftEdge={}",
-                    state.content_fullscreen, content_left
-                ));
+                set_content_visible_cached(wv, true);
+                sync_content_fullscreen_flag(wv, state.content_fullscreen);
             }
         }
     }
@@ -2020,23 +2174,59 @@ fn sync_content_views(
         return;
     }
 
+    let held = state.held_content_id_for_sync();
     for (id, wv) in content_views {
-        if id == active_id {
+        if (id == active_id && !active_is_neura_page) || held == Some(id.as_str()) {
             continue;
         }
-        let _ = wv.set_visible(false);
+        set_content_visible_cached(wv, false);
     }
+}
 
-    if active_is_neura_page {
-        if let Some(wv) = content_views.get(active_id) {
-            let _ = wv.set_visible(false);
+fn set_content_visible_cached(wv: &WebView, visible: bool) {
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        let unchanged = LAST_CONTENT_VISIBLE.with(|c| c.borrow().get(&hwnd).copied() == Some(visible));
+        if unchanged {
+            return;
         }
+        if wv.set_visible(visible).is_ok() {
+            LAST_CONTENT_VISIBLE.with(|c| {
+                c.borrow_mut().insert(hwnd, visible);
+            });
+        }
+        return;
     }
+    let _ = wv.set_visible(visible);
+}
+
+fn sync_content_fullscreen_flag(wv: &WebView, fullscreen: bool) {
+    // Always re-apply `true` when content_fullscreen is active so navigations/reloads inside F11
+    // (which start with `window.__neuraContentFullscreen === undefined`) never lose Escape exit.
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        if !fullscreen {
+            let unchanged =
+                LAST_FULLSCREEN_SENT.with(|c| c.borrow().get(&hwnd).copied() == Some(false));
+            if unchanged {
+                return;
+            }
+        }
+        LAST_FULLSCREEN_SENT.with(|c| {
+            c.borrow_mut().insert(hwnd, fullscreen);
+        });
+    }
+    let js = if fullscreen {
+        "window.__neuraContentFullscreen=true"
+    } else {
+        "window.__neuraContentFullscreen=false"
+    };
+    eval_page(wv, js);
 }
 
 fn set_content_bounds(wv: &WebView, rect: Rect) {
     #[cfg(windows)]
-    if set_content_bounds_win(wv, rect).is_ok() {
+    if set_content_bounds_win(wv, rect, false).is_ok() {
         return;
     }
 
@@ -2044,7 +2234,7 @@ fn set_content_bounds(wv: &WebView, rect: Rect) {
 }
 
 #[cfg(windows)]
-fn set_content_bounds_win(wv: &WebView, rect: Rect) -> anyhow::Result<()> {
+fn set_content_bounds_win(wv: &WebView, rect: Rect, force: bool) -> anyhow::Result<()> {
     use windows::Win32::{
         Foundation::HWND,
         UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER},
@@ -2054,15 +2244,21 @@ fn set_content_bounds_win(wv: &WebView, rect: Rect) -> anyhow::Result<()> {
     let width = rect.width.max(1) as i32;
     let height = rect.height.max(1) as i32;
     unsafe {
+        let Some(hwnd) = webview_hwnd(wv) else {
+            anyhow::bail!("missing webview hwnd");
+        };
+        let key = (rect.x, rect.y, width, height);
+        if !force
+            && LAST_CONTENT_BOUNDS.with(|c| c.borrow().get(&hwnd).copied() == Some(key))
+        {
+            return Ok(());
+        }
         wv.controller().SetBounds(RECT {
             left: 0,
             top: 0,
             right: width,
             bottom: height,
         })?;
-        let Some(hwnd) = webview_hwnd(wv) else {
-            anyhow::bail!("missing webview hwnd");
-        };
         SetWindowPos(
             HWND(hwnd),
             HWND(0),
@@ -2073,18 +2269,44 @@ fn set_content_bounds_win(wv: &WebView, rect: Rect) -> anyhow::Result<()> {
             SWP_NOACTIVATE | SWP_NOZORDER,
         )?;
         let _ = wv.controller().NotifyParentWindowPositionChanged();
+        LAST_CONTENT_BOUNDS.with(|c| {
+            c.borrow_mut().insert(hwnd, key);
+        });
     }
     Ok(())
 }
 
-fn sync_chrome(chrome: &WebView, chrome_hwnd: Option<isize>, state: &AppState, layout: AppLayout) {
-    let _ = chrome.set_bounds(Rect {
-        x: 0,
-        y: 0,
-        width: layout.window_w,
-        height: layout.window_h,
-    });
-    let _ = chrome.evaluate_script(&format!(
+fn sync_chrome(
+    chrome: &WebView,
+    chrome_hwnd: Option<isize>,
+    state: &AppState,
+    layout: AppLayout,
+    window: &tao::window::Window,
+) {
+    let bounds_changed = {
+        #[cfg(windows)]
+        {
+            let key = (chrome_hwnd.unwrap_or(0), layout.window_w, layout.window_h);
+            LAST_CHROME_BOUNDS.with(|c| c.replace(Some(key)) != Some(key))
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
+    if bounds_changed {
+        let _ = chrome.set_bounds(Rect {
+            x: 0,
+            y: 0,
+            width: layout.window_w,
+            height: layout.window_h,
+        });
+        #[cfg(windows)]
+        if let Some(hwnd) = chrome_hwnd {
+            move_child_window(hwnd, 0, 0, layout.window_w, layout.window_h);
+        }
+    }
+    let layout_js = format!(
         "window.__neura&&window.__neura.setLayout({:.3},{:.3},{:.3},{:.3},{},{},{:.3},{})",
         layout.sidebar_css_w,
         layout.toolbar_css_h,
@@ -2096,39 +2318,85 @@ fn sync_chrome(chrome: &WebView, chrome_hwnd: Option<isize>, state: &AppState, l
         !state.content_fullscreen
             && state.sidebar_clip_w_override.is_some()
             && !matches!(state.settings.appearance.sidebar_mode, config::SidebarMode::AutoHide)
-    ));
-    sync_devtools_layout(chrome, layout);
-    #[cfg(windows)]
-    if let Some(hwnd) = chrome_hwnd {
-        move_child_window(hwnd, 0, 0, layout.window_w, layout.window_h);
+    );
+    let send_layout_js = {
+        #[cfg(windows)]
+        {
+            LAST_CHROME_LAYOUT_JS.with(|c| {
+                let mut prev = c.borrow_mut();
+                if *prev == layout_js {
+                    false
+                } else {
+                    *prev = layout_js.clone();
+                    true
+                }
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
+    if send_layout_js {
+        let _ = chrome.evaluate_script(&layout_js);
     }
-    sync_chrome_clip(chrome_hwnd, state, layout);
+    sync_devtools_layout(chrome, layout);
+    sync_chrome_clip(chrome_hwnd, state, layout, window);
 }
 
 fn sync_devtools_layout(chrome: &WebView, layout: AppLayout) {
-    let dock = layout.devtools_header.map(|rect| serde_json::json!({
-        "x": rect.x as f64 / layout.scale_factor,
-        "y": rect.y as f64 / layout.scale_factor,
-        "width": rect.width as f64 / layout.scale_factor,
-        "dividerY": layout.devtools_divider.unwrap().y as f64 / layout.scale_factor,
-        "bottom": (layout.devtools.unwrap().y as f64 + layout.devtools.unwrap().height as f64) / layout.scale_factor,
-    }));
-    let _ = chrome.evaluate_script(&format!(
-        "window.__neura&&window.__neura.setDevtoolsLayout({})",
-        dock.map(|value| value.to_string())
-            .unwrap_or_else(|| "null".into())
-    ));
-
+    let dock_str = match layout.devtools_header {
+        Some(rect) => format!(
+            "{{\"x\":{},\"y\":{},\"width\":{},\"dividerY\":{},\"bottom\":{}}}",
+            rect.x as f64 / layout.scale_factor,
+            rect.y as f64 / layout.scale_factor,
+            rect.width as f64 / layout.scale_factor,
+            layout.devtools_divider.unwrap().y as f64 / layout.scale_factor,
+            (layout.devtools.unwrap().y as f64 + layout.devtools.unwrap().height as f64)
+                / layout.scale_factor,
+        ),
+        None => "null".to_string(),
+    };
+    let send_devtools_js = {
+        #[cfg(windows)]
+        {
+            LAST_DEVTOOLS_LAYOUT_JS.with(|c| {
+                let mut prev = c.borrow_mut();
+                if *prev == dock_str {
+                    false
+                } else {
+                    *prev = dock_str.clone();
+                    true
+                }
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            true
+        }
+    };
+    if send_devtools_js {
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura&&window.__neura.setDevtoolsLayout({})",
+            dock_str
+        ));
+    }
 }
 
-fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLayout) {
+fn sync_chrome_clip(
+    chrome_hwnd: Option<isize>,
+    state: &AppState,
+    layout: AppLayout,
+    window: &tao::window::Window,
+) {
     #[cfg(windows)]
     if let Some(hwnd) = chrome_hwnd {
-        let mut floating_rects = state
+        let popup_rects = state
             .suggestion_overlay_rects
             .values()
             .map(|rect| rect.to_physical(layout.scale_factor))
             .collect::<Vec<_>>();
+        let mut floating_rects = popup_rects.clone();
         floating_rects.extend(layout.devtools_header.map(|rect| PhysicalClipRect {
             x: rect.x,
             y: rect.y,
@@ -2136,6 +2404,8 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             height: rect.height as i32,
             radius: 0,
             flat_top: false,
+            border_rgb: None,
+            corner_alpha: 255,
         }));
         floating_rects.extend(layout.devtools_divider.map(|rect| PhysicalClipRect {
             x: rect.x,
@@ -2144,7 +2414,10 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             height: rect.height as i32,
             radius: 0,
             flat_top: false,
+            border_rgb: None,
+            corner_alpha: 255,
         }));
+        let overlay_open = chrome_owns_content(state);
         set_chrome_clip_region(
             hwnd,
             layout.window_w,
@@ -2153,17 +2426,42 @@ fn sync_chrome_clip(chrome_hwnd: Option<isize>, state: &AppState, layout: AppLay
             layout.toolbar_h,
             layout.ai_w,
             state.ai_sidebar_open,
-            chrome_owns_content(state),
+            overlay_open,
             &floating_rects,
             layout.app_w,
             state.app_sidebar_open,
             layout.app_header_h,
             layout.app_body_chrome_owned,
         );
+        let owner_hwnd = window.hwnd() as isize;
+        let is_dark = match state.settings.appearance.theme {
+            config::Theme::Dark => true,
+            config::Theme::Light => false,
+            config::Theme::System => window.theme() == tao::window::Theme::Dark,
+        };
+        let has_full_window_overlay = popup_rects.iter().any(|r| {
+            r.width >= layout.window_w as i32 - 4 && r.height >= layout.window_h as i32 - 4
+        });
+        if state.minimized || overlay_open || has_full_window_overlay {
+            hide_popup_shadow();
+        } else {
+            let shadow_rects: Vec<PhysicalClipRect> = popup_rects
+                .into_iter()
+                .filter(|r| r.width > 0 && r.height > 0)
+                .collect();
+            sync_popup_shadow(
+                owner_hwnd,
+                &shadow_rects,
+                layout.scale_factor,
+                is_dark,
+                layout.window_w as i32,
+                layout.window_h as i32,
+            );
+        }
     }
 
     #[cfg(not(windows))]
-    let _ = (chrome_hwnd, state, layout);
+    let _ = (chrome_hwnd, state, layout, window);
 }
 
 #[cfg(windows)]
@@ -2256,6 +2554,124 @@ fn content_cut_w(state: &AppState, layout: AppLayout) -> u32 {
         .min(layout.content.width)
 }
 
+/// The auto-hide sidebar's left-edge hot zone, shared with the edge watch thread.
+#[derive(Default)]
+struct EdgeWatch {
+    enabled: AtomicBool,
+    /// Top of the zone (the content top), in physical pixels from the window's client top.
+    top: AtomicI32,
+    /// Width of the zone, in physical pixels.
+    width: AtomicI32,
+    /// The watch thread, parked while the zone is off.
+    thread: std::sync::OnceLock<std::thread::Thread>,
+}
+
+fn sync_edge_watch(watch: &EdgeWatch, state: &AppState, layout: AppLayout) {
+    let enabled = !state.minimized
+        && !state.content_fullscreen
+        && !state.sidebar_pinned
+        && matches!(
+            state.settings.appearance.sidebar_mode,
+            crate::config::SidebarMode::AutoHide
+        )
+        && matches!(
+            state.settings.appearance.tab_layout,
+            crate::config::TabLayout::Vertical
+        )
+        && layout.content.x <= 0;
+    watch.top.store(layout.content.y, Ordering::Relaxed);
+    watch
+        .width
+        .store((5.0 * layout.scale_factor).round() as i32, Ordering::Relaxed);
+    let was_enabled = watch.enabled.swap(enabled, Ordering::Relaxed);
+    if enabled && !was_enabled {
+        if let Some(thread) = watch.thread.get() {
+            thread.unpark();
+        }
+    }
+}
+
+/// Opens the auto-hide sidebar when the cursor reaches the window's left edge. Web pages run
+/// in WebView2's own process, so no mouse message for them reaches this one, and a page
+/// script can't help while the page is blank, loading or crashed. So the cursor is polled.
+#[cfg(windows)]
+fn spawn_edge_watch(
+    hwnd: isize,
+    watch: Arc<EdgeWatch>,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    let spawned = std::thread::Builder::new()
+        .name("edge-watch".into())
+        .spawn(move || {
+            use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
+            let _ = watch.thread.set(std::thread::current());
+            let mut inside = false;
+            loop {
+                if !watch.enabled.load(Ordering::Relaxed) {
+                    // Off (other sidebar mode, pinned, fullscreen, minimized): sleep until
+                    // sync_edge_watch turns it back on. Unpark wakes this even if it lands
+                    // before park, and a spurious wake just loops back here.
+                    inside = false;
+                    std::thread::park();
+                    continue;
+                }
+                let now_inside = cursor_in_edge_zone(hwnd, &watch);
+                if now_inside && !inside && proxy.send_event(AppEvent::WindowEdgePeek).is_err() {
+                    return; // event loop is gone
+                }
+                inside = now_inside;
+                // ponytail: cursor poll, a few syscalls per tick. A global mouse hook would be
+                // event-driven but routes every mouse move on the PC through Ventus. Behind
+                // other apps the edge still works on hover, just checked less often.
+                let foreground = unsafe { GetForegroundWindow() } == HWND(hwnd);
+                std::thread::sleep(Duration::from_millis(if foreground { 40 } else { 150 }));
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::error!("edge watch thread: {}", e);
+    }
+}
+
+#[cfg(windows)]
+fn cursor_in_edge_zone(hwnd: isize, watch: &EdgeWatch) -> bool {
+    use windows::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::Gdi::ScreenToClient,
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+            WindowsAndMessaging::{
+                GetAncestor, GetClientRect, GetCursorPos, WindowFromPoint, GA_ROOT,
+            },
+        },
+    };
+    let hwnd = HWND(hwnd);
+    unsafe {
+        // A held button is a text selection or a drag. Link drags have their own
+        // dwell-to-open in the page script.
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
+        {
+            return false;
+        }
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        // Another window on top of Ventus at that point owns the cursor.
+        if GetAncestor(WindowFromPoint(pt), GA_ROOT) != hwnd {
+            return false;
+        }
+        let mut client = RECT::default();
+        if !ScreenToClient(hwnd, &mut pt).as_bool() || GetClientRect(hwnd, &mut client).is_err()
+        {
+            return false;
+        }
+        pt.x >= 0
+            && pt.x < watch.width.load(Ordering::Relaxed)
+            && pt.y >= watch.top.load(Ordering::Relaxed)
+            && pt.y < client.bottom
+    }
+}
+
 #[cfg(windows)]
 fn bring_hwnd_to_top(hwnd: isize) {
     use windows::Win32::{
@@ -2313,7 +2729,7 @@ fn webview_hwnd(wv: &WebView) -> Option<isize> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct PhysicalClipRect {
     x: i32,
     y: i32,
@@ -2321,19 +2737,759 @@ struct PhysicalClipRect {
     height: i32,
     radius: i32,
     flat_top: bool,
+    border_rgb: Option<u32>,
+    corner_alpha: u8,
 }
 
 impl app::ChromeClipRect {
     fn to_physical(self, scale_factor: f64) -> PhysicalClipRect {
+        // Snap strictly inward so SetWindowRgn never includes 1px of transparent
+        // chrome HWND outside the popup's painted border (which composites as black).
+        let left = (self.x * scale_factor).ceil().max(0.0) as i32;
+        let top = (self.y * scale_factor).ceil().max(0.0) as i32;
+        let right = ((self.x + self.width) * scale_factor)
+            .floor()
+            .max((left + 1) as f64) as i32;
+        let bottom = ((self.y + self.height) * scale_factor)
+            .floor()
+            .max((top + 1) as f64) as i32;
         PhysicalClipRect {
-            x: (self.x * scale_factor).floor().max(0.0) as i32,
-            y: (self.y * scale_factor).floor().max(0.0) as i32,
-            width: (self.width * scale_factor).ceil().max(1.0) as i32,
-            height: (self.height * scale_factor).ceil().max(1.0) as i32,
-            radius: (self.radius * scale_factor).round().max(0.0) as i32,
+            x: left,
+            y: top,
+            width: (right - left).max(1),
+            height: (bottom - top).max(1),
+            radius: (self.radius * scale_factor).floor().max(0.0) as i32,
             flat_top: self.flat_top,
+            border_rgb: self.border_rgb,
+            corner_alpha: self.corner_alpha,
         }
     }
+}
+
+#[cfg(windows)]
+#[derive(Clone, PartialEq, Eq)]
+struct PopupShadowBitmapKey {
+    rel_rects: Vec<PhysicalClipRect>,
+    is_dark: bool,
+    scale_bits: u64,
+    bmp_w: i32,
+    bmp_h: i32,
+}
+
+#[cfg(windows)]
+struct PopupShadowState {
+    owner_hwnd: isize,
+    hwnd: isize,
+    visible: bool,
+    client_x: i32,
+    client_y: i32,
+    screen_x: i32,
+    screen_y: i32,
+    last_bitmap: Option<PopupShadowBitmapKey>,
+}
+
+#[cfg(windows)]
+thread_local! {
+    static POPUP_SHADOW: std::cell::RefCell<Option<PopupShadowState>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(any(windows, test))]
+#[inline(always)]
+fn rounded_rect_sdf_parts(
+    fx: f32,
+    fy: f32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    r: f32,
+    flat_top: bool,
+) -> (f32, f32, f32, bool) {
+    let hx = (right - left) * 0.5;
+    let hy = (bottom - top) * 0.5;
+    let cx = left + hx;
+    let cy = top + hy;
+    let top_half = fy < cy;
+    let r_eff = if flat_top && top_half {
+        0.0
+    } else {
+        r.min(hx).min(hy).max(0.0)
+    };
+    let qx = (fx - cx).abs() - (hx - r_eff);
+    let qy = (fy - cy).abs() - (hy - r_eff);
+    let outside = if qx > 0.0 && qy > 0.0 {
+        (qx * qx + qy * qy).sqrt()
+    } else {
+        qx.max(qy).max(0.0)
+    };
+    let d = outside + qx.max(qy).min(0.0) - r_eff;
+    (d, qx, qy, top_half)
+}
+
+#[cfg(any(windows, test))]
+const CLIP_SDF_THRESHOLD: f32 = -0.5 + 1e-4;
+
+/// Builds exact horizontal scanline rectangles `(x0, y0, x1, y1)` whose pixel centers
+/// satisfy `rounded_rect_sdf_parts(px + 0.5, py + 0.5, ...).0 <= CLIP_SDF_THRESHOLD`.
+/// Keeping the 1-bit GDI clip strictly at `d <= -0.5` ensures every straight edge stays
+/// pixel-exact while no jagged corner pixel ever leaks past the smooth SDF border seam.
+#[cfg(any(windows, test))]
+fn rounded_rect_scanlines(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    radius: i32,
+    flat_top: bool,
+) -> Vec<(i32, i32, i32, i32)> {
+    let w = right - left;
+    let h = bottom - top;
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    let r = radius.min(w / 2).min(h / 2);
+    if r <= 0 {
+        return vec![(left, top, right, bottom)];
+    }
+
+    let rad = r as f32;
+    let r_thresh = (rad + CLIP_SDF_THRESHOLD).max(0.0);
+    let r_thresh_sq = r_thresh * r_thresh;
+    let top_cap_end = if flat_top { top } else { (top + r).min(bottom) };
+    let bot_cap_start = (bottom - r).max(top_cap_end);
+
+    let mut rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity((r as usize) * 2 + 2);
+    let cap_span = |dy: f32| -> (i32, i32) {
+        if dy > r_thresh {
+            return (left, left);
+        }
+        let max_dx = (r_thresh_sq - dy * dy).max(0.0).sqrt();
+        let x0 = ((left as f32 + rad - max_dx - 0.5).ceil() as i32).clamp(left, right);
+        let x1 = ((right as f32 - rad + max_dx + 0.5).floor() as i32).clamp(x0, right);
+        (x0, x1)
+    };
+
+    for py in top..top_cap_end {
+        let dy = (top as f32 + rad) - (py as f32 + 0.5);
+        let (x0, x1) = cap_span(dy);
+        if x1 > x0 {
+            rects.push((x0, py, x1, py + 1));
+        }
+    }
+
+    if bot_cap_start > top_cap_end {
+        rects.push((left, top_cap_end, right, bot_cap_start));
+    }
+
+    for py in bot_cap_start..bottom {
+        let dy = (py as f32 + 0.5) - (bottom as f32 - rad);
+        let (x0, x1) = cap_span(dy);
+        if x1 > x0 {
+            rects.push((x0, py, x1, py + 1));
+        }
+    }
+
+    rects
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct ShadowRect {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    rad: f32,
+    flat_top: bool,
+    border_rgb: Option<u32>,
+    corner_alpha: u8,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct ShadowStyle {
+    dy_key: f32,
+    inv_sigma_key: f32,
+    dy_amb: f32,
+    inv_sigma_amb: f32,
+    key_peak: f32,
+    amb_peak: f32,
+    edge_peak: f32,
+    flat_ramp: f32,
+    inner_end: f32,
+}
+
+#[cfg(any(windows, test))]
+impl ShadowStyle {
+    fn new(scale: f32, is_dark: bool) -> Self {
+        let s = scale.max(1.0);
+        let (key_peak, amb_peak, edge_peak) = if is_dark {
+            (0.14_f32, 0.08_f32, 0.045_f32)
+        } else {
+            (0.058_f32, 0.034_f32, 0.022_f32)
+        };
+        Self {
+            dy_key: 3.0 * s,
+            inv_sigma_key: 1.0 / (7.5 * s),
+            dy_amb: 1.0 * s,
+            inv_sigma_amb: 1.0 / (2.8 * s),
+            key_peak,
+            amb_peak,
+            edge_peak,
+            flat_ramp: 4.0 * s,
+            inner_end: -(s + 0.25).min(1.5),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[inline(always)]
+fn composite_popup_overlay_pixel(
+    fx: f32,
+    fy: f32,
+    pre: &[ShadowRect],
+    style: ShadowStyle,
+) -> u32 {
+    let mut shadow_alpha = 0.0_f32;
+    let mut best_border_alpha = 0.0_f32;
+    let mut best_border_rgb = 0u32;
+    let mut inside_unbordered = false;
+
+    for r in pre {
+        if fx < r.min_x || fx > r.max_x || fy < r.min_y || fy > r.max_y {
+            continue;
+        }
+        let sdf = |y: f32| {
+            rounded_rect_sdf_parts(fx, y, r.left, r.top, r.right, r.bottom, r.rad, r.flat_top)
+        };
+        let (d, qx, qy, top_half) = sdf(fy);
+        let corner_w = if r.rad > 0.0 && !(r.flat_top && top_half) {
+            let wx = ((qx + 1.5) / 1.5).clamp(0.0, 1.0);
+            let wy = ((qy + 1.5) / 1.5).clamp(0.0, 1.0);
+            wx * wy
+        } else {
+            0.0
+        };
+
+        // Strictly inside any popup body or non-rounded straight interior: let chrome HWND paint untouched.
+        if d <= style.inner_end || (d <= -0.5 && corner_w <= 0.0) {
+            return 0;
+        }
+
+        let corner_scale = f32::from(r.corner_alpha) / 255.0;
+        let has_corner_border = corner_scale > 0.002 && r.border_rgb.is_some() && corner_w > 0.0;
+        if has_corner_border && d < 0.5 {
+            let edge_cov = if d <= -0.5 {
+                ((d - style.inner_end) / (-0.5 - style.inner_end)).clamp(0.0, 1.0)
+            } else {
+                (0.5 - d).clamp(0.0, 1.0)
+            };
+            let b_alpha = edge_cov * corner_w * corner_scale;
+            if b_alpha > best_border_alpha {
+                best_border_alpha = b_alpha;
+                best_border_rgb = r.border_rgb.unwrap_or(0);
+            }
+        }
+
+        if d <= 0.0 && !has_corner_border {
+            inside_unbordered = true;
+            continue;
+        }
+
+        // Only add shadow outside the clip seam (`d > -0.5`) when either outside `d > 0`
+        // or underneath the semi-transparent outer feather of a smooth corner border.
+        if d > 0.0 || (has_corner_border && d > -0.5) {
+            let d_key = sdf(fy - style.dy_key).0.max(0.0);
+            let d_amb = sdf(fy - style.dy_amb).0.max(0.0);
+
+            let tk = d_key * style.inv_sigma_key;
+            let ta = d_amb * style.inv_sigma_amb;
+            let mut a = (-tk * tk).exp() * style.key_peak + (-ta * ta).exp() * style.amb_peak;
+            let d_pos = d.max(0.0);
+            if d_pos < 1.35 {
+                a += (1.0 - d_pos / 1.35) * style.edge_peak;
+            }
+            if r.flat_top && fy < r.top + style.flat_ramp {
+                a *= ((fy - r.top) / style.flat_ramp).clamp(0.0, 1.0);
+            }
+            if d <= 0.0 {
+                let shadow_ramp = ((d + 0.5) / 0.5).clamp(0.0, 1.0);
+                a *= corner_scale * shadow_ramp;
+            }
+            let a = a.min(1.0);
+            shadow_alpha = 1.0 - (1.0 - shadow_alpha) * (1.0 - a);
+        }
+    }
+
+    if inside_unbordered && best_border_alpha <= 0.002 {
+        return 0;
+    }
+
+    let a_b = best_border_alpha;
+    let a_s = shadow_alpha;
+    let a_out = (a_b + a_s * (1.0 - a_b)).clamp(0.0, 1.0);
+    if a_out <= 0.002 {
+        return 0;
+    }
+    let a_u8 = (a_out * 255.0).round().clamp(0.0, 255.0) as u32;
+    if a_b <= 0.002 {
+        return a_u8 << 24;
+    }
+    let br = ((best_border_rgb >> 16) & 0xFF) as f32;
+    let bg = ((best_border_rgb >> 8) & 0xFF) as f32;
+    let bb = (best_border_rgb & 0xFF) as f32;
+    let max_c = a_u8 as f32;
+    let r_u8 = (br * a_b).round().clamp(0.0, max_c) as u32;
+    let g_u8 = (bg * a_b).round().clamp(0.0, max_c) as u32;
+    let b_u8 = (bb * a_b).round().clamp(0.0, max_c) as u32;
+    (a_u8 << 24) | (r_u8 << 16) | (g_u8 << 8) | b_u8
+}
+
+#[cfg(windows)]
+fn hide_shadow_entry(entry: &mut PopupShadowState) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{ShowWindow, SW_HIDE},
+    };
+    if entry.visible && entry.hwnd != 0 {
+        unsafe {
+            let _ = ShowWindow(HWND(entry.hwnd), SW_HIDE);
+        }
+        entry.visible = false;
+    }
+}
+
+#[cfg(windows)]
+fn sync_popup_shadow(
+    owner_hwnd: isize,
+    rects: &[PhysicalClipRect],
+    scale_factor: f64,
+    is_dark: bool,
+    window_w: i32,
+    window_h: i32,
+) {
+    use windows::Win32::{
+        Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, POINT, SIZE},
+        Graphics::Gdi::{
+            ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+            SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+            BLENDFUNCTION, DIB_RGB_COLORS, HDC,
+        },
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SetWindowPos, ShowWindow, UpdateLayeredWindow, HMENU,
+            SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        },
+    };
+
+    if owner_hwnd == 0 || rects.is_empty() || window_w <= 0 || window_h <= 0 {
+        hide_popup_shadow();
+        return;
+    }
+
+    let mut clamped: Vec<PhysicalClipRect> = rects
+        .iter()
+        .filter_map(|r| {
+            let left = r.x.clamp(0, window_w);
+            let top = r.y.clamp(0, window_h);
+            let right = (r.x + r.width).clamp(left, window_w);
+            let bottom = (r.y + r.height).clamp(top, window_h);
+            if right > left && bottom > top {
+                Some(PhysicalClipRect {
+                    x: left,
+                    y: top,
+                    width: right - left,
+                    height: bottom - top,
+                    radius: r.radius.min((right - left) / 2).min((bottom - top) / 2),
+                    ..*r
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if clamped.is_empty() {
+        hide_popup_shadow();
+        return;
+    }
+
+    clamped.sort_unstable_by_key(|r| {
+        (
+            r.x,
+            r.y,
+            r.width,
+            r.height,
+            r.radius,
+            r.flat_top,
+            r.border_rgb,
+            r.corner_alpha,
+        )
+    });
+
+    let s = scale_factor.max(1.0) as f32;
+    let pad_side = (18.0 * s).round() as i32;
+    let pad_top = (14.0 * s).round() as i32;
+    let pad_bottom = (22.0 * s).round() as i32;
+
+    let mut bx0 = i32::MAX;
+    let mut by0 = i32::MAX;
+    let mut bx1 = i32::MIN;
+    let mut by1 = i32::MIN;
+    for r in &clamped {
+        bx0 = bx0.min(r.x - pad_side);
+        by0 = by0.min(if r.flat_top { r.y } else { r.y - pad_top });
+        bx1 = bx1.max(r.x + r.width + pad_side);
+        by1 = by1.max(r.y + r.height + pad_bottom);
+    }
+
+    // Clamp shadow bitmap strictly to the main window client area so shadows
+    // never bleed onto the desktop or adjacent monitors when maximized/snapped.
+    let bx0 = bx0.clamp(0, window_w);
+    let by0 = by0.clamp(0, window_h);
+    let bx1 = bx1.clamp(bx0, window_w);
+    let by1 = by1.clamp(by0, window_h);
+    if bx1 <= bx0 || by1 <= by0 {
+        hide_popup_shadow();
+        return;
+    }
+
+    let bmp_w = bx1 - bx0;
+    let bmp_h = by1 - by0;
+    if bmp_w > 8192 || bmp_h > 8192 {
+        tracing::warn!(
+            target: "ventus::layout",
+            bmp_w,
+            bmp_h,
+            "skipping popup shadow exceeding max bitmap size"
+        );
+        hide_popup_shadow();
+        return;
+    }
+
+    let mut screen_pt = POINT { x: bx0, y: by0 };
+    unsafe {
+        if !ClientToScreen(HWND(owner_hwnd), &mut screen_pt).as_bool() {
+            hide_popup_shadow();
+            return;
+        }
+    }
+
+    let rel_rects: Vec<PhysicalClipRect> = clamped
+        .iter()
+        .map(|r| PhysicalClipRect {
+            x: r.x - bx0,
+            y: r.y - by0,
+            ..*r
+        })
+        .collect();
+
+    let bitmap_key = PopupShadowBitmapKey {
+        rel_rects,
+        is_dark,
+        scale_bits: scale_factor.to_bits(),
+        bmp_w,
+        bmp_h,
+    };
+
+    POPUP_SHADOW.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(existing) = slot.as_ref() {
+            if existing.owner_hwnd != owner_hwnd {
+                if existing.hwnd != 0 {
+                    unsafe {
+                        let _ = DestroyWindow(HWND(existing.hwnd));
+                    }
+                }
+                *slot = None;
+            }
+        }
+
+        if slot.is_none() {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    windows::core::w!("STATIC"),
+                    windows::core::w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    HWND(owner_hwnd),
+                    HMENU(0),
+                    HINSTANCE(0),
+                    None,
+                )
+            };
+            if hwnd.0 == 0 {
+                return;
+            }
+            *slot = Some(PopupShadowState {
+                owner_hwnd,
+                hwnd: hwnd.0 as isize,
+                visible: false,
+                client_x: bx0,
+                client_y: by0,
+                screen_x: screen_pt.x,
+                screen_y: screen_pt.y,
+                last_bitmap: None,
+            });
+        }
+
+        let Some(entry) = slot.as_mut() else {
+            return;
+        };
+
+        // Fast path: identical relative shadow geometry — reposition/show without redrawing CPU bitmap.
+        if entry.last_bitmap.as_ref() == Some(&bitmap_key) {
+            if !entry.visible || entry.screen_x != screen_pt.x || entry.screen_y != screen_pt.y {
+                unsafe {
+                    let _ = SetWindowPos(
+                        HWND(entry.hwnd),
+                        HWND(0),
+                        screen_pt.x,
+                        screen_pt.y,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    if !entry.visible {
+                        let _ = ShowWindow(HWND(entry.hwnd), SW_SHOWNOACTIVATE);
+                        entry.visible = true;
+                    }
+                }
+                entry.client_x = bx0;
+                entry.client_y = by0;
+                entry.screen_x = screen_pt.x;
+                entry.screen_y = screen_pt.y;
+            }
+            return;
+        }
+
+        unsafe {
+            let mem_dc = CreateCompatibleDC(HDC(0));
+            if mem_dc.0 == 0 {
+                hide_shadow_entry(entry);
+                return;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: bmp_w,
+                    biHeight: -bmp_h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(dib) = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, HANDLE(0), 0)
+            else {
+                let _ = DeleteDC(mem_dc);
+                hide_shadow_entry(entry);
+                return;
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(dib);
+                let _ = DeleteDC(mem_dc);
+                hide_shadow_entry(entry);
+                return;
+            }
+
+            let pixels =
+                std::slice::from_raw_parts_mut(bits as *mut u32, (bmp_w * bmp_h) as usize);
+
+            let style = ShadowStyle::new(s, is_dark);
+            let pad_side_f = pad_side as f32;
+            let pad_top_f = pad_top as f32;
+            let pad_bottom_f = pad_bottom as f32;
+
+            let pre: Vec<ShadowRect> = clamped
+                .iter()
+                .map(|r| {
+                    let left = r.x as f32;
+                    let top = r.y as f32;
+                    let right = (r.x + r.width) as f32;
+                    let bottom = (r.y + r.height) as f32;
+                    ShadowRect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                        rad: r.radius as f32,
+                        flat_top: r.flat_top,
+                        border_rgb: r.border_rgb,
+                        corner_alpha: r.corner_alpha,
+                        min_x: left - pad_side_f,
+                        max_x: right + pad_side_f,
+                        min_y: if r.flat_top { top } else { top - pad_top_f },
+                        max_y: bottom + pad_bottom_f,
+                    }
+                })
+                .collect();
+
+            // CreateDIBSection zero-initializes pixel memory, so we can skip interior spans
+            // completely (for a typical popup, ~85% of pixels are strictly inside the opaque rect).
+            let single_rect = (pre.len() == 1).then(|| &pre[0]);
+            for py in 0..bmp_h {
+                let fy = (by0 + py) as f32 + 0.5;
+                let row_offset = (py * bmp_w) as usize;
+                let skip_span = single_rect.and_then(|r| {
+                    let margin = 2.0_f32;
+                    let top_inner = if r.flat_top {
+                        r.top
+                    } else {
+                        r.top + r.rad + margin
+                    };
+                    let inset = if fy >= top_inner && fy <= r.bottom - r.rad - margin {
+                        0.0
+                    } else if fy > r.top + margin && fy < r.bottom - margin {
+                        r.rad + margin
+                    } else {
+                        return None;
+                    };
+                    let skip_start = ((r.left + inset - bx0 as f32).ceil() as i32).clamp(0, bmp_w);
+                    let skip_end =
+                        ((r.right - inset - bx0 as f32).floor() as i32).clamp(skip_start, bmp_w);
+                    (skip_end > skip_start).then_some((skip_start, skip_end))
+                });
+                let mut px = 0i32;
+                while px < bmp_w {
+                    if let Some((skip_start, skip_end)) = skip_span {
+                        if px == skip_start {
+                            px = skip_end;
+                            continue;
+                        }
+                    }
+                    let fx = (bx0 + px) as f32 + 0.5;
+                    let pixel = composite_popup_overlay_pixel(fx, fy, &pre, style);
+                    if pixel != 0 {
+                        pixels[row_offset + px as usize] = pixel;
+                    }
+                    px += 1;
+                }
+            }
+
+            let old_obj = SelectObject(mem_dc, dib);
+            let dst_pt = POINT {
+                x: screen_pt.x,
+                y: screen_pt.y,
+            };
+            let src_pt = POINT { x: 0, y: 0 };
+            let sz = SIZE {
+                cx: bmp_w,
+                cy: bmp_h,
+            };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let updated = UpdateLayeredWindow(
+                HWND(entry.hwnd),
+                HDC(0),
+                Some(&dst_pt),
+                Some(&sz),
+                mem_dc,
+                Some(&src_pt),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+            let _ = SelectObject(mem_dc, old_obj);
+            let _ = DeleteObject(dib);
+            let _ = DeleteDC(mem_dc);
+
+            if updated.is_err() {
+                hide_shadow_entry(entry);
+                return;
+            }
+
+            if !entry.visible {
+                let _ = ShowWindow(HWND(entry.hwnd), SW_SHOWNOACTIVATE);
+                entry.visible = true;
+            }
+            entry.client_x = bx0;
+            entry.client_y = by0;
+            entry.screen_x = screen_pt.x;
+            entry.screen_y = screen_pt.y;
+            entry.last_bitmap = Some(bitmap_key);
+        }
+    });
+}
+
+#[cfg(windows)]
+fn sync_popup_shadow_position(owner_hwnd: isize) {
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER},
+    };
+    if owner_hwnd == 0 {
+        return;
+    }
+    POPUP_SHADOW.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let Some(entry) = slot.as_mut() else {
+            return;
+        };
+        if entry.owner_hwnd != owner_hwnd || !entry.visible || entry.hwnd == 0 {
+            return;
+        }
+        let mut pt = POINT {
+            x: entry.client_x,
+            y: entry.client_y,
+        };
+        unsafe {
+            if ClientToScreen(HWND(owner_hwnd), &mut pt).as_bool() {
+                let _ = SetWindowPos(
+                    HWND(entry.hwnd),
+                    HWND(0),
+                    pt.x,
+                    pt.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                entry.screen_x = pt.x;
+                entry.screen_y = pt.y;
+            } else {
+                hide_shadow_entry(entry);
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+fn hide_popup_shadow() {
+    POPUP_SHADOW.with(|cell| {
+        if let Some(entry) = cell.borrow_mut().as_mut() {
+            hide_shadow_entry(entry);
+        }
+    });
+}
+
+#[cfg(windows)]
+fn destroy_popup_shadow() {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::DestroyWindow};
+    POPUP_SHADOW.with(|cell| {
+        if let Some(entry) = cell.borrow_mut().take() {
+            if entry.hwnd != 0 {
+                unsafe {
+                    let _ = DestroyWindow(HWND(entry.hwnd));
+                }
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -2353,11 +3509,85 @@ fn set_chrome_clip_region(
     app_body_chrome_owned: bool,
 ) {
     use windows::Win32::{
-        Foundation::HWND,
+        Foundation::RECT,
         Graphics::Gdi::{
-            CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR,
+            CombineRgn, CreateRectRgn, DeleteObject, ExtCreateRegion, HRGN, RDH_RECTANGLES,
+            RGNDATA, RGNDATAHEADER, RGN_OR,
         },
     };
+
+    unsafe fn create_rounded_rect_rgn(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        radius: i32,
+        flat_top: bool,
+    ) -> HRGN {
+        let r = radius.min((right - left) / 2).min((bottom - top) / 2);
+        if r <= 0 {
+            return CreateRectRgn(left, top, right, bottom);
+        }
+        let spans = rounded_rect_scanlines(left, top, right, bottom, r, flat_top);
+        if spans.is_empty() {
+            return CreateRectRgn(left, top, right, bottom);
+        }
+        let mut bound_left = i32::MAX;
+        let mut bound_top = i32::MAX;
+        let mut bound_right = i32::MIN;
+        let mut bound_bottom = i32::MIN;
+        for &(x0, y0, x1, y1) in &spans {
+            bound_left = bound_left.min(x0);
+            bound_top = bound_top.min(y0);
+            bound_right = bound_right.max(x1);
+            bound_bottom = bound_bottom.max(y1);
+        }
+        let header_size = std::mem::size_of::<RGNDATAHEADER>();
+        let rect_size = std::mem::size_of::<RECT>();
+        let total_bytes = header_size + spans.len() * rect_size;
+        let word_count = total_bytes.div_ceil(std::mem::size_of::<u32>());
+        let mut buf = vec![0u32; word_count];
+        let hdr = RGNDATAHEADER {
+            dwSize: header_size as u32,
+            iType: RDH_RECTANGLES,
+            nCount: spans.len() as u32,
+            nRgnSize: (spans.len() * rect_size) as u32,
+            rcBound: RECT {
+                left: bound_left,
+                top: bound_top,
+                right: bound_right,
+                bottom: bound_bottom,
+            },
+        };
+        let base = buf.as_mut_ptr() as *mut u8;
+        std::ptr::write(base as *mut RGNDATAHEADER, hdr);
+        let rects_ptr = base.add(header_size) as *mut RECT;
+        for (i, &(x0, y0, x1, y1)) in spans.iter().enumerate() {
+            std::ptr::write(
+                rects_ptr.add(i),
+                RECT {
+                    left: x0,
+                    top: y0,
+                    right: x1,
+                    bottom: y1,
+                },
+            );
+        }
+        let rgn = ExtCreateRegion(None, total_bytes as u32, base as *const RGNDATA);
+        if rgn.is_invalid() {
+            tracing::warn!(
+                target: "ventus::layout",
+                left,
+                top,
+                right,
+                bottom,
+                radius = r,
+                "ExtCreateRegion failed for rounded popup clip; falling back to rect region"
+            );
+            return CreateRectRgn(left, top, right, bottom);
+        }
+        rgn
+    }
 
     #[derive(Clone, Copy)]
     struct ClipSpec<'a> {
@@ -2375,20 +3605,44 @@ fn set_chrome_clip_region(
         app_body_chrome_owned: bool,
     }
 
-    unsafe fn create_region(spec: ClipSpec<'_>) -> windows::Win32::Graphics::Gdi::HRGN {
+    // Merge each temporary handle and release it even if the union fails.
+    unsafe fn union_region(dst: HRGN, src: HRGN) -> bool {
+        if src.is_invalid() {
+            return false;
+        }
+        let combined = CombineRgn(dst, dst, src, RGN_OR).0 != 0;
+        let _ = DeleteObject(src);
+        combined
+    }
+
+    unsafe fn create_region(spec: ClipSpec<'_>) -> Option<HRGN> {
         if spec.overlay_open {
-            return CreateRectRgn(0, 0, spec.window_w as i32, spec.window_h as i32);
+            let region = CreateRectRgn(0, 0, spec.window_w as i32, spec.window_h as i32);
+            return (!region.is_invalid()).then_some(region);
         }
 
         let toolbar = CreateRectRgn(0, 0, spec.window_w as i32, spec.toolbar_h as i32);
+        if toolbar.is_invalid() {
+            return None;
+        }
+        if fill_region(toolbar, spec) {
+            Some(toolbar)
+        } else {
+            let _ = DeleteObject(toolbar);
+            None
+        }
+    }
+
+    unsafe fn fill_region(toolbar: HRGN, spec: ClipSpec<'_>) -> bool {
         let sidebar = CreateRectRgn(
             0,
             spec.toolbar_h as i32,
             spec.sidebar_w as i32,
             spec.window_h as i32,
         );
-        let _ = CombineRgn(toolbar, toolbar, sidebar, RGN_OR);
-        let _ = DeleteObject(sidebar);
+        if !union_region(toolbar, sidebar) {
+            return false;
+        }
 
         if spec.ai_open {
             let left = spec.window_w.saturating_sub(spec.ai_sidebar_w) as i32;
@@ -2398,8 +3652,9 @@ fn set_chrome_clip_region(
                 spec.window_w as i32,
                 spec.window_h as i32,
             );
-            let _ = CombineRgn(toolbar, toolbar, ai, RGN_OR);
-            let _ = DeleteObject(ai);
+            if !union_region(toolbar, ai) {
+                return false;
+            }
         }
 
         if spec.app_open {
@@ -2411,8 +3666,9 @@ fn set_chrome_clip_region(
                 spec.window_w as i32,
                 header_bottom,
             );
-            let _ = CombineRgn(toolbar, toolbar, header, RGN_OR);
-            let _ = DeleteObject(header);
+            if !union_region(toolbar, header) {
+                return false;
+            }
             if spec.app_body_chrome_owned {
                 let body = CreateRectRgn(
                     left,
@@ -2420,8 +3676,9 @@ fn set_chrome_clip_region(
                     spec.window_w as i32,
                     spec.window_h as i32,
                 );
-                let _ = CombineRgn(toolbar, toolbar, body, RGN_OR);
-                let _ = DeleteObject(body);
+                if !union_region(toolbar, body) {
+                    return false;
+                }
             }
         }
 
@@ -2431,25 +3688,40 @@ fn set_chrome_clip_region(
             let right = (rect.x + rect.width).clamp(left, spec.window_w as i32);
             let bottom = (rect.y + rect.height).clamp(top, spec.window_h as i32);
             if right > left && bottom > top {
-                let r = rect.radius.min((right - left) / 2).min((bottom - top) / 2);
-                let floating = if r > 0 {
-                    let d = r * 2 + 1;
-                    let rgn = CreateRoundRectRgn(left, top, right + 1, bottom + 1, d, d);
-                    if rect.flat_top {
-                        let top_sq = CreateRectRgn(left, top, right, (top + r).min(bottom));
-                        let _ = CombineRgn(rgn, rgn, top_sq, RGN_OR);
-                        let _ = DeleteObject(top_sq);
-                    }
-                    rgn
-                } else {
-                    CreateRectRgn(left, top, right, bottom)
-                };
-                let _ = CombineRgn(toolbar, toolbar, floating, RGN_OR);
-                let _ = DeleteObject(floating);
+                let floating =
+                    create_rounded_rect_rgn(left, top, right, bottom, rect.radius, rect.flat_top);
+                if !union_region(toolbar, floating) {
+                    return false;
+                }
             }
         }
 
-        toolbar
+        true
+    }
+
+    let mut sorted_rects: Vec<(i32, i32, i32, i32, i32, bool)> = floating_rects
+        .iter()
+        .map(|r| (r.x, r.y, r.width, r.height, r.radius, r.flat_top))
+        .collect();
+    sorted_rects.sort_unstable();
+    let cache_key = ChromeClipCacheKey {
+        hwnd,
+        window_w,
+        window_h,
+        sidebar_w,
+        toolbar_h,
+        ai_sidebar_w,
+        ai_open,
+        overlay_open,
+        app_w,
+        app_open,
+        app_header_h,
+        app_body_chrome_owned,
+        floating_rects: sorted_rects,
+    };
+    let unchanged = LAST_CHROME_CLIP.with(|c| c.borrow().as_ref() == Some(&cache_key));
+    if unchanged {
+        return;
     }
 
     unsafe {
@@ -2467,28 +3739,84 @@ fn set_chrome_clip_region(
             app_header_h,
             app_body_chrome_owned,
         };
-        let region = create_region(spec);
-        let _ = SetWindowRgn(HWND(hwnd), region, false);
+        let Some(region) = create_region(spec) else {
+            return;
+        };
+        if !install_window_region(hwnd, region) {
+            return;
+        }
     }
+    LAST_CHROME_CLIP.with(|c| {
+        *c.borrow_mut() = Some(cache_key);
+    });
 }
 
 #[cfg(windows)]
 fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32) {
-    use windows::Win32::{
-        Foundation::HWND,
-        Graphics::Gdi::{CreateRectRgn, SetWindowRgn, HRGN},
+    let key = if cut_w == 0 {
+        (0, 0, 0)
+    } else {
+        (width, height, cut_w)
     };
+    let unchanged = LAST_CONTENT_CLIP.with(|c| c.borrow().get(&hwnd).copied() == Some(key));
+    if unchanged {
+        return;
+    }
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, HRGN};
 
     unsafe {
-        if cut_w == 0 {
-            let _ = SetWindowRgn(HWND(hwnd), HRGN(0), false);
-            return;
+        let region = if cut_w == 0 {
+            HRGN(0)
+        } else {
+            let w = width.max(1) as i32;
+            let h = height.max(1) as i32;
+            let left = cut_w.min(width).max(1) as i32;
+            let region = CreateRectRgn(left, 0, w, h);
+            if region.is_invalid() {
+                return;
+            }
+            region
+        };
+        if install_window_region(hwnd, region) {
+            LAST_CONTENT_CLIP.with(|c| {
+                c.borrow_mut().insert(hwnd, key);
+            });
         }
-        let w = width.max(1) as i32;
-        let h = height.max(1) as i32;
-        let left = cut_w.min(width).max(1) as i32;
-        let region = CreateRectRgn(left, 0, w, h);
-        let _ = SetWindowRgn(HWND(hwnd), region, false);
+    }
+}
+
+#[cfg(windows)]
+unsafe fn install_window_region(
+    hwnd: isize,
+    region: windows::Win32::Graphics::Gdi::HRGN,
+) -> bool {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{DeleteObject, SetWindowRgn},
+    };
+
+    if SetWindowRgn(HWND(hwnd), region, false) != 0 {
+        return true;
+    }
+    // User32 takes ownership only on success. A null handle requests clearing the region.
+    if !region.is_invalid() {
+        let _ = DeleteObject(region);
+    }
+    false
+}
+
+#[cfg(all(test, windows))]
+mod clip_cache_tests {
+    use super::*;
+
+    #[test]
+    fn failed_window_region_updates_remain_retryable() {
+        set_chrome_clip_region(0, 800, 600, 200, 40, 0, false, false, &[], 0, false, 0, false);
+        set_content_clip_region(0, 800, 600, 200);
+        set_content_clip_region(0, 800, 600, 0);
+
+        assert!(LAST_CHROME_CLIP.with(|cache| cache.borrow().is_none()));
+        assert!(LAST_CONTENT_CLIP.with(|cache| !cache.borrow().contains_key(&0)));
     }
 }
 
@@ -2536,7 +3864,16 @@ fn nudge_active_content(
     wake_content_webview(wv);
     let _ = wv.set_visible(false);
     let _ = wv.set_visible(true);
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        LAST_CONTENT_VISIBLE.with(|c| {
+            c.borrow_mut().insert(hwnd, true);
+        });
+    }
     let _ = wv.focus();
+    #[cfg(windows)]
+    let _ = set_content_bounds_win(wv, layout.content, true);
+    #[cfg(not(windows))]
     set_content_bounds(wv, layout.content);
     if let Some(&hwnd) = content_hwnds.get(id) {
         repaint_content_webview(hwnd);
@@ -2633,5 +3970,246 @@ mod resize_border_tests {
         assert_eq!(nc_resize_hit_test(900, 300, CLIENT, WINDOW), None);
         assert_eq!(nc_resize_hit_test(500, 49, CLIENT, WINDOW), None);
         assert_eq!(nc_resize_hit_test(500, 650, CLIENT, WINDOW), None);
+    }
+}
+
+#[cfg(test)]
+mod clip_rect_tests {
+    use super::app::ChromeClipRect;
+
+    #[test]
+    fn to_physical_snaps_strictly_inward_at_fractional_dpi() {
+        for scale in [1.0, 1.25, 1.5, 1.75] {
+            let rect = ChromeClipRect {
+                x: 100.4,
+                y: 48.3,
+                width: 360.0,
+                height: 430.2,
+                radius: 14.0,
+                flat_top: false,
+                border_rgb: Some(0xDCDCE2),
+                corner_alpha: 255,
+            };
+            let phys = rect.to_physical(scale);
+            assert!(phys.width >= 1 && phys.height >= 1);
+            assert!(
+                (phys.x as f64) >= rect.x * scale,
+                "left {} leaked outside {} at scale {}",
+                phys.x,
+                rect.x * scale,
+                scale
+            );
+            assert!(
+                (phys.y as f64) >= rect.y * scale,
+                "top {} leaked outside {} at scale {}",
+                phys.y,
+                rect.y * scale,
+                scale
+            );
+            assert!(
+                ((phys.x + phys.width) as f64) <= (rect.x + rect.width) * scale,
+                "right {} leaked outside {} at scale {}",
+                phys.x + phys.width,
+                (rect.x + rect.width) * scale,
+                scale
+            );
+            assert!(
+                ((phys.y + phys.height) as f64) <= (rect.y + rect.height) * scale,
+                "bottom {} leaked outside {} at scale {}",
+                phys.y + phys.height,
+                (rect.y + rect.height) * scale,
+                scale
+            );
+            assert!(
+                (phys.radius as f64) <= rect.radius * scale,
+                "radius {} exceeded {} at scale {}",
+                phys.radius,
+                rect.radius * scale,
+                scale
+            );
+        }
+    }
+
+    #[test]
+    fn to_physical_enforces_minimum_one_pixel_extent() {
+        let tiny = ChromeClipRect {
+            x: 10.6,
+            y: 20.6,
+            width: 0.2,
+            height: 0.2,
+            radius: 0.0,
+            flat_top: true,
+            border_rgb: None,
+            corner_alpha: 255,
+        };
+        let phys = tiny.to_physical(1.25);
+        assert_eq!(phys.width, 1);
+        assert_eq!(phys.height, 1);
+        assert!(phys.flat_top);
+    }
+
+    #[test]
+    fn rounded_rect_scanlines_match_sdf_clip_threshold_for_every_pixel() {
+        let cases: &[(i32, i32, i32, i32, &[i32])] = &[
+            (12, 24, 92, 104, &[0, 1, 8, 10, 14, 16, 21]),
+            // Odd dimensions and tight pill/circle radii (w == 2 * r)
+            (7, 13, 68, 76, &[0, 1, 14, 30, 50]),
+            (10, 10, 38, 38, &[14]),
+            // 1x1 degenerate extent
+            (5, 5, 6, 6, &[0, 4]),
+        ];
+        for &(left, top, right, bottom, radii) in cases {
+            for flat_top in [false, true] {
+                for &radius in radii {
+                    let spans =
+                        super::rounded_rect_scanlines(left, top, right, bottom, radius, flat_top);
+                    let mut prev_y1 = top;
+                    for &(x0, y0, x1, y1) in &spans {
+                        assert!(x0 >= left && x1 <= right && x1 > x0);
+                        assert!(y0 >= prev_y1 && y1 <= bottom && y1 > y0);
+                        prev_y1 = y1;
+                    }
+                    let in_spans = |px: i32, py: i32| {
+                        spans
+                            .iter()
+                            .any(|&(x0, y0, x1, y1)| px >= x0 && px < x1 && py >= y0 && py < y1)
+                    };
+                    let eff_r = radius.min((right - left) / 2).min((bottom - top) / 2) as f32;
+                    for py in (top - 1)..=(bottom) {
+                        for px in (left - 1)..=(right) {
+                            let d = super::rounded_rect_sdf_parts(
+                                px as f32 + 0.5,
+                                py as f32 + 0.5,
+                                left as f32,
+                                top as f32,
+                                right as f32,
+                                bottom as f32,
+                                eff_r,
+                                flat_top,
+                            )
+                            .0;
+                            let expected = d <= super::CLIP_SDF_THRESHOLD;
+                            assert_eq!(
+                                in_spans(px, py),
+                                expected,
+                                "mismatch at ({px},{py}) rect=({left},{top},{right},{bottom}) radius={radius} flat_top={flat_top} d={d}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn popup_corner_seam_is_continuous_across_clip_boundary_and_respects_animation() {
+        let border = 0x00DC_DCE2;
+        let base_rect = super::ShadowRect {
+            left: 100.0,
+            top: 50.0,
+            right: 300.0,
+            bottom: 250.0,
+            rad: 14.0,
+            flat_top: false,
+            border_rgb: Some(border),
+            corner_alpha: 255,
+            min_x: 82.0,
+            max_x: 318.0,
+            min_y: 36.0,
+            max_y: 272.0,
+        };
+        let inv_s2 = std::f32::consts::FRAC_1_SQRT_2;
+
+        for (scale, is_dark) in [(1.0_f32, false), (1.5_f32, true), (2.0_f32, false)] {
+            let style = super::ShadowStyle::new(scale, is_dark);
+            let sample = |rect: super::ShadowRect, dist_from_outer: f32| {
+                let r = 14.0 + dist_from_outer;
+                let fx = 114.0 - r * inv_s2;
+                let fy = 236.0 + r * inv_s2;
+                super::composite_popup_overlay_pixel(fx, fy, &[rect], style)
+            };
+
+            // Deep inside popup interior -> fully transparent (chrome HWND renders untouched).
+            assert_eq!(sample(base_rect, -3.0), 0);
+
+            // Right on the GDI clip seam (d = -0.5) -> fully opaque matching border color.
+            let seam = sample(base_rect, -0.5);
+            assert_eq!(seam >> 24, 255);
+            assert_eq!(seam & 0x00FF_FFFF, border);
+
+            // Just outside GDI clip seam (d = -0.49) -> virtually identical, zero discontinuity.
+            let just_out = sample(base_rect, -0.49);
+            assert!((just_out >> 24) >= 252);
+
+            // At outer edge (d = 0.0) -> smooth ~50% anti-aliased border blended over shadow.
+            let outer = sample(base_rect, 0.0);
+            let outer_a = outer >> 24;
+            assert!(outer_a > 120 && outer_a < 200, "scale={scale} outer_a={outer_a}");
+            assert!(((outer >> 16) & 0xFF) <= outer_a);
+            assert!(((outer >> 8) & 0xFF) <= outer_a);
+            assert!((outer & 0xFF) <= outer_a);
+
+            // Past outer feather (d = +1.0) -> pure black shadow (RGB == 0, alpha > 0).
+            let shadow_only = sample(base_rect, 1.0);
+            assert!((shadow_only >> 24) > 0);
+            assert_eq!(shadow_only & 0x00FF_FFFF, 0);
+
+            // Straight bottom edge center (far from corners) -> interior pixel stays transparent.
+            assert_eq!(
+                super::composite_popup_overlay_pixel(200.0, 249.5, &[base_rect], style),
+                0
+            );
+
+            // While animating (corner_alpha == 0) or unbordered (border_rgb == None) -> no border painted.
+            for suppressed in [
+                super::ShadowRect { corner_alpha: 0, ..base_rect },
+                super::ShadowRect { border_rgb: None, ..base_rect },
+            ] {
+                assert_eq!(sample(suppressed, -0.5), 0);
+                assert_eq!(sample(suppressed, 0.0), 0);
+                assert!((sample(suppressed, 1.0) >> 24) > 0);
+            }
+
+            // Mid-fade (corner_alpha == 128) -> smooth partial border coverage on seam.
+            let mid_rect = super::ShadowRect {
+                corner_alpha: 128,
+                ..base_rect
+            };
+            let mid_a = sample(mid_rect, -0.5) >> 24;
+            assert!(mid_a >= 120 && mid_a <= 136, "scale={scale} mid_a={mid_a}");
+        }
+
+        // flat_top: top-left corner stays square (no corner border painted on top edge).
+        let flat_rect = super::ShadowRect {
+            flat_top: true,
+            ..base_rect
+        };
+        let style = super::ShadowStyle::new(1.0, false);
+        assert_eq!(
+            super::composite_popup_overlay_pixel(100.5, 50.5, &[flat_rect], style),
+            0
+        );
+
+        // Overlapping popups: second popup covering first popup's corner suppresses first popup's seam.
+        let cover_rect = super::ShadowRect {
+            left: 80.0,
+            top: 200.0,
+            right: 200.0,
+            bottom: 300.0,
+            rad: 10.0,
+            flat_top: false,
+            border_rgb: Some(0x002E_2E2E),
+            corner_alpha: 255,
+            min_x: 62.0,
+            max_x: 218.0,
+            min_y: 186.0,
+            max_y: 322.0,
+        };
+        let fx = 114.0 - 13.5 * inv_s2;
+        let fy = 236.0 + 13.5 * inv_s2;
+        assert_eq!(
+            super::composite_popup_overlay_pixel(fx, fy, &[base_rect, cover_rect], style),
+            0
+        );
     }
 }

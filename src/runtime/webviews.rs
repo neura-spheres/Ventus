@@ -104,6 +104,21 @@ fn is_busy_message(msg: &str) -> bool {
     m.contains("0x800700aa") || m.contains("requested resource is in use")
 }
 
+/// What a content page may send through window.ipc without its own handler.
+/// Pages can fake any message, so shortcuts and entering fullscreen stay off this list: Rust
+/// gets those natively (attach_accelerators, attach_fullscreen_handler).
+fn content_command_allowed(cmd: &ChromeCommand) -> bool {
+    matches!(
+        cmd,
+        ChromeCommand::SidebarAutoClose                  // mousemove auto-hide signal
+            | ChromeCommand::ContentFullscreenChange { active: false } // Escape
+            | ChromeCommand::ZoomDelta { .. } // Ctrl+wheel, Ctrl +/-
+            | ChromeCommand::ZoomReset { .. }             // Ctrl+0
+    )
+}
+
+static SIDEBAR_AUTO_HIDE_PEEKING: AtomicBool = AtomicBool::new(false);
+
 fn build_content_webview_once(
     window: &tao::window::Window,
     tab_id: &str,
@@ -133,16 +148,11 @@ fn build_content_webview_once(
         .with_bounds(rect)
         .with_background_color(content_bg_for_theme(theme))
         .with_incognito(false)
-        .with_user_agent(&browser_user_agent())
         .with_initialization_script(&content_initialization_script(
             global_zoom,
             state.ad_block_engine.init_script(),
             privacy.fingerprint_protection,
             state.fingerprint_seed(incognito),
-            state.x_login_compat(tab_id, url),
-            privacy.strict_permissions,
-            &privacy.site_permissions,
-            &privacy.default_permissions,
         ));
     #[cfg(windows)]
     let builder = builder
@@ -154,6 +164,15 @@ fn build_content_webview_once(
     let builder = builder
         .with_ipc_handler(move |req: wry::http::Request<String>| {
             let body = req.body();
+            // Fast-path high-frequency mousemove close signal: skip JSON parsing and event-loop
+            // wakeups completely whenever the auto-hide sidebar is not currently peeking.
+            if body == r#"{"cmd":"sidebar_auto_close"}"# {
+                if SIDEBAR_AUTO_HIDE_PEEKING.load(Ordering::Relaxed) {
+                    let _ = proxy_ipc
+                        .send_event(AppEvent::Chrome(ChromeCommand::SidebarAutoClose));
+                }
+                return;
+            }
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("open_in_new_tab") {
                     let url = value
@@ -194,6 +213,9 @@ fn build_content_webview_once(
                         .get("can_back")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
+                    let editor = value
+                        .get("editor")
+                        .and_then(|value| serde::Deserialize::deserialize(value).ok());
                     let _ = proxy_ipc.send_event(AppEvent::ContentContextMenu {
                         tab_id: tab_id_ipc.clone(),
                         x,
@@ -203,6 +225,7 @@ fn build_content_webview_once(
                         selected_text,
                         page_url,
                         can_back,
+                        editor,
                     });
                     return;
                 }
@@ -222,23 +245,10 @@ fn build_content_webview_once(
                     });
                     return;
                 }
-                if value.get("cmd").and_then(|v| v.as_str()) == Some("content_load_start") {
-                    let url = value
-                        .get("url")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    if !url.trim().is_empty()
-                        && url != "about:blank"
-                        && !is_internal_error_url(&url)
-                    {
-                        let _ = proxy_ipc.send_event(AppEvent::ContentLoadStart {
-                            tab_id: tab_id_ipc.clone(),
-                            url,
-                            native: false,
-                            nav_id: 0,
-                        });
-                    }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("content_lost_files") {
+                    let _ = proxy_ipc.send_event(AppEvent::ContentLostFiles {
+                        tab_id: tab_id_ipc.clone(),
+                    });
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("content_first_paint") {
@@ -300,20 +310,6 @@ fn build_content_webview_once(
                         favicon,
                         replace,
                     });
-                    return;
-                }
-                if value.get("cmd").and_then(|v| v.as_str()) == Some("ai_tool_result") {
-                    let call_id = value
-                        .get("call_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let result = value
-                        .get("result")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("{}")
-                        .to_string();
-                    let _ = proxy_ipc.send_event(AppEvent::AiToolResult { call_id, result });
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("save_image_data") {
@@ -437,9 +433,23 @@ fn build_content_webview_once(
                             title: get("title"),
                             body: get("body"),
                             icon: get("icon"),
-                            origin: get("origin"),
+                            origin: req.uri().to_string(),
+                            silent: value.get("silent").and_then(|v| v.as_bool()).unwrap_or(false),
                         });
                     }
+                    return;
+                }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("drag_edge_peek") {
+                    let _ = proxy_ipc.send_event(AppEvent::ContentEdgePeek {
+                        tab_id: tab_id_ipc.clone(),
+                    });
+                    return;
+                }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("chatgpt_response_ready") {
+                    let _ = proxy_ipc.send_event(AppEvent::ChatGptResponseReady {
+                        tab_id: tab_id_ipc.clone(),
+                        origin: req.uri().to_string(),
+                    });
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("web_notification_close") {
@@ -454,16 +464,6 @@ fn build_content_webview_once(
                             id,
                         });
                     }
-                    return;
-                }
-                if value.get("cmd").and_then(|v| v.as_str()) == Some("begin_resize") {
-                    let edge = value
-                        .get("edge")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("right")
-                        .to_string();
-                    let _ =
-                        proxy_ipc.send_event(AppEvent::Chrome(ChromeCommand::BeginResize { edge }));
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("tab_audio_state") {
@@ -482,6 +482,36 @@ fn build_content_webview_once(
                     }));
                     return;
                 }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("media_session_update") {
+                    let get = |k: &str| {
+                        value
+                            .get(k)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    };
+                    if let Some(state) = crate::smtc::MediaPlaybackState::parse(&get("state")) {
+                        let _ = proxy_ipc.send_event(AppEvent::MediaSessionUpdate(
+                            crate::smtc::MediaSessionUpdate {
+                                tab_id: tab_id_ipc.clone(),
+                                state,
+                                title: get("title"),
+                                artist: get("artist"),
+                                album: get("album"),
+                                artwork: get("artwork"),
+                                can_next: value
+                                    .get("can_next")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                                can_prev: value
+                                    .get("can_prev")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                            },
+                        ));
+                    }
+                    return;
+                }
             }
             // SECURITY: content WebViews host untrusted web pages, and every page has
             // window.ipc.postMessage. This fallthrough must NOT forward commands blindly —
@@ -495,21 +525,13 @@ fn build_content_webview_once(
             //
             // When adding a new content→Rust command to the content init script, it MUST be
             // added to this whitelist too, otherwise it will be silently ignored here.
-            if let Ok(cmd) = serde_json::from_str::<ChromeCommand>(body) {
-                let allowed = matches!(
-                    cmd,
-                    ChromeCommand::SidebarAutoClose                  // mousemove auto-hide signal
-                        | ChromeCommand::ToggleFullscreen            // F11 inside page content
-                        | ChromeCommand::ContentFullscreenChange { .. } // video-player fullscreen
-                        | ChromeCommand::BeginSpotlight              // Ctrl+T
-                        | ChromeCommand::ReopenTab                   // Ctrl+Shift+T
-                        | ChromeCommand::SwitchTabOffset { .. }
-                        | ChromeCommand::OpenHistoryPanel            // Ctrl+H
-                        | ChromeCommand::OpenDownloadsPanel          // Ctrl+J
-                        | ChromeCommand::ZoomDelta { .. }            // Ctrl+wheel zoom
-                        | ChromeCommand::DragEdgePeek // left-edge dwell while dragging
-                );
-                if allowed {
+            if let Ok(mut cmd) = serde_json::from_str::<ChromeCommand>(body) {
+                if content_command_allowed(&cmd) {
+                    if let ChromeCommand::ZoomDelta { from_tab, .. }
+                    | ChromeCommand::ZoomReset { from_tab } = &mut cmd
+                    {
+                        *from_tab = Some(tab_id_ipc.clone());
+                    }
                     let _ = proxy_ipc.send_event(AppEvent::Chrome(cmd));
                 } else {
                     tracing::debug!("blocked untrusted content IPC command");
@@ -600,7 +622,6 @@ fn build_content_webview_once(
     } else {
         builder.with_web_context(web_context).build()?
     };
-    let _ = wv.set_background_color(content_bg_for_theme(theme));
     let _ = wv.zoom(global_zoom);
     #[cfg(windows)]
     disable_default_content_context_menu(&wv);
@@ -610,9 +631,8 @@ fn build_content_webview_once(
     attach_fullscreen_handler(&wv, proxy.clone());
     #[cfg(windows)]
     {
-        attach_process_failed_handler(&wv, proxy.clone(), tab_id.to_string());
+        attach_process_failed_handler(&wv, proxy.clone(), tab_id.to_string(), incognito);
         attach_navigation_handler(&wv, proxy.clone(), tab_id.to_string());
-        attach_client_hints_rewrite(&wv);
         if !incognito {
             attach_csp_translate_check(&wv, proxy.clone());
         }
@@ -621,7 +641,7 @@ fn build_content_webview_once(
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }
-        attach_permission_handler(&wv, proxy.clone(), privacy.site_permissions.clone());
+        attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), privacy.site_permissions.clone());
         attach_download_handler(&wv, proxy.clone(), tab_id.to_string());
         attach_audio_playing_handler(&wv, proxy.clone(), tab_id.to_string());
     }
@@ -654,10 +674,83 @@ fn disable_default_content_context_menu(wv: &WebView) {
     }
 }
 
+// Web pages only get scripts through the functions below. `evaluate_script` and `ExecuteScript`
+// count as a click in the page, which unlocks fullscreen, popups and file pickers.
+
+fn eval_page(wv: &WebView, js: &str) {
+    let _ = run_in_page(wv, js, false, |_| {});
+}
+
+/// For a script that stands for a real click: notification or media key.
+fn eval_page_as_click(wv: &WebView, js: &str) {
+    let _ = run_in_page(wv, js, true, |_| {});
+}
+
+/// `done` gets the script's value as JSON, "null" if it has none, as `ExecuteScript` does.
+#[cfg(windows)]
+fn run_in_page(
+    wv: &WebView,
+    js: &str,
+    user_gesture: bool,
+    done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
+    run_in_core(&unsafe { wv.controller().CoreWebView2() }?, js, user_gesture, done)
+}
+
+#[cfg(windows)]
+fn run_in_core(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    js: &str,
+    user_gesture: bool,
+    done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
+    let (method, _method_wide) = pcwstr("Runtime.evaluate");
+    // returnByValue also keeps DevTools from holding on to returned objects.
+    let params = serde_json::json!({
+        "expression": js,
+        "userGesture": user_gesture,
+        "returnByValue": true,
+    });
+    let (params, _params_wide) = pcwstr(&params.to_string());
+    let done = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+        move |status, reply| {
+            done(if status.is_ok() { evaluated_value(&reply) } else { "null".into() });
+            Ok(())
+        },
+    ));
+    unsafe { core.CallDevToolsProtocolMethod(method, params, &done) }
+}
+
+#[cfg(not(windows))]
+fn run_in_page(
+    view: &WebView,
+    js: &str,
+    _user_gesture: bool,
+    done: impl Fn(String) + Send + 'static,
+) -> wry::Result<()> {
+    view.evaluate_script_with_callback(js, done)
+}
+
+/// The script's value in a DevTools `Runtime.evaluate` reply.
+fn evaluated_value(reply: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(reply)
+        .ok()
+        .filter(|reply| reply.get("exceptionDetails").is_none())
+        .and_then(|reply| reply.get("result")?.get("value").map(|value| value.to_string()))
+        .unwrap_or_else(|| "null".into())
+}
+
 fn wake_content_webview(wv: &WebView) {
     let _ = wv.set_visible(true);
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(wv) {
+        LAST_CONTENT_VISIBLE.with(|c| {
+            c.borrow_mut().insert(hwnd, true);
+        });
+    }
     resume_content_webview(wv);
-    let _ = wv.evaluate_script(
+    eval_page(
+        wv,
         "try{window.focus();window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('resize'));document.dispatchEvent(new Event('visibilitychange'));}catch(_){ }",
     );
 }
@@ -668,6 +761,7 @@ fn suspend_all_for_minimize(
     app_panel_views: &HashMap<String, WebView>,
     low_memory: bool,
 ) {
+    clear_all_content_visibility_cache();
     let _ = chrome.set_visible(false);
     for wv in content_views.values() {
         let _ = wv.set_visible(false);
@@ -786,6 +880,40 @@ fn trim_tab_memory(
     let mut changed = false;
 
     for tab in state.tab_manager.tabs.iter_mut() {
+        if !suspended_tabs.contains(&tab.id) {
+            if let Some(wv) = content_views.get(&tab.id) {
+                match webview_is_playing_audio(wv) {
+                    Some(true) => {
+                        if !tab.native_audio || !tab.is_audio_playing {
+                            tracing::info!(
+                                target: "ventus::media",
+                                tab = %tab.id,
+                                url = %crate::utils::url::log_url(&tab.url),
+                                "trim_tabs resynced native_audio=true from live WebView2 audio state"
+                            );
+                            tab.native_audio = true;
+                            tab.is_audio_playing = true;
+                            tab.played_media = true;
+                            changed = true;
+                        }
+                    }
+                    Some(false) => {
+                        if tab.native_audio {
+                            tracing::info!(
+                                target: "ventus::media",
+                                tab = %tab.id,
+                                url = %crate::utils::url::log_url(&tab.url),
+                                "trim_tabs resynced native_audio=false from live WebView2 audio state"
+                            );
+                            tab.native_audio = false;
+                            tab.is_audio_playing = false;
+                            changed = true;
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
         if tab.native_audio || tab.is_media_active {
             tab.last_media_active_at = now_ms;
         }
@@ -805,6 +933,8 @@ fn trim_tab_memory(
             )
             || tab_notifications_allowed(&tab.url, &state.settings)
             || view_has_download(&tab.id)
+            // A blob: address dies with the page that made it, so it may not load again.
+            || tab.url.starts_with("blob:")
     };
 
     if enabled && allow_idle {
@@ -830,6 +960,15 @@ fn trim_tab_memory(
         for id in to_sleep {
             if let Some(wv) = content_views.get(&id) {
                 if sleep_content_webview(wv) {
+                    if let Some(tab) = state.tab_manager.get_tab(&id) {
+                        tracing::info!(
+                            target: "ventus::perf",
+                            tab = %id,
+                            url = %crate::utils::url::log_url(&tab.url),
+                            idle_ms = now_ms.saturating_sub(tab.last_active_at),
+                            "tab suspended by memory saver"
+                        );
+                    }
                     suspended_tabs.insert(id.clone());
                     state.tab_manager.sleep_tab(&id);
                     changed = true;
@@ -878,6 +1017,7 @@ fn trim_tab_memory(
             .iter()
             .filter(|tab| {
                 tab.id != active
+                    && state.held_content.as_ref().map(|h| h.tab_id.as_str()) != Some(tab.id.as_str())
                     && !tab.is_neura_page()
                     && (trim_critical || tab.status != crate::browser::tab::TabStatus::Loading)
                     && !keep_alive(tab)
@@ -953,8 +1093,23 @@ fn discard_content_view(
     load_watches: &mut HashMap<String, u64>,
     state: &mut AppState,
 ) {
+    if let Some(tab) = state.tab_manager.get_tab(id) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        tracing::info!(
+            target: "ventus::perf",
+            tab = %id,
+            url = %crate::utils::url::log_url(&tab.url),
+            native_audio = tab.native_audio,
+            is_media_active = tab.is_media_active,
+            idle_ms = now_ms.saturating_sub(tab.last_active_at),
+            "tab discarded by memory trim"
+        );
+    }
     content_views.remove(id);
-    content_hwnds.remove(id);
+    state.clear_held_content_if(id);
+    if let Some(hwnd) = content_hwnds.remove(id) {
+        clear_content_hwnd_caches(hwnd);
+    }
     suspended_tabs.remove(id);
     clear_load_watches(load_watches, id);
     state.pending_nav_urls.remove(id);
@@ -970,6 +1125,80 @@ fn discard_content_view(
         .https_upgrades
         .retain(|key, _| !key.starts_with(&prefix));
     state.tab_manager.discard_tab(id);
+}
+
+fn spawn_smtc_artwork(
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    https_only: bool,
+    req: Option<(String, String)>,
+) {
+    let Some((tab_id, url)) = req else {
+        return;
+    };
+    let proxy = proxy.clone();
+    let ua = browser_user_agent();
+    rt.spawn(async move {
+        let png = crate::smtc::fetch_artwork_png(&url, https_only, &ua).await;
+        let _ = proxy.send_event(AppEvent::MediaArtworkReady { tab_id, url, png });
+    });
+}
+
+fn reconcile_media_controls(
+    media_controls: &mut Option<crate::smtc::MediaControls>,
+    content_views: &HashMap<String, WebView>,
+    suspended_tabs: &HashSet<String>,
+    app_panel_views: &HashMap<String, WebView>,
+    app_panel_suspended: &HashSet<String>,
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    https_only: bool,
+) {
+    let Some(mc) = media_controls.as_mut() else {
+        return;
+    };
+    while let Some(active) = mc.active_tab().map(str::to_string) {
+        let alive = if let Some(panel) = active.strip_prefix("__app__:") {
+            app_panel_views.contains_key(panel) && !app_panel_suspended.contains(panel)
+        } else {
+            content_views.contains_key(&active) && !suspended_tabs.contains(&active)
+        };
+        if alive {
+            break;
+        }
+        let req = mc.clear_tab(&active);
+        spawn_smtc_artwork(rt, proxy, https_only, req);
+    }
+}
+
+fn clear_media_controls(media_controls: &mut Option<crate::smtc::MediaControls>) {
+    if let Some(mc) = media_controls.as_mut() {
+        mc.clear();
+    }
+}
+
+fn teardown_content_view(
+    id: &str,
+    content_views: &mut HashMap<String, WebView>,
+    content_hwnds: &mut HashMap<String, isize>,
+    suspended_tabs: &mut HashSet<String>,
+    load_watches: &mut HashMap<String, u64>,
+    state: &mut AppState,
+    media_controls: &mut Option<crate::smtc::MediaControls>,
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    if let Some(mc) = media_controls.as_mut() {
+        let req = mc.clear_tab(id);
+        spawn_smtc_artwork(rt, proxy, state.settings.privacy.https_only, req);
+    }
+    drop_content_view(content_views, id);
+    state.clear_held_content_if(id);
+    if let Some(hwnd) = content_hwnds.remove(id) {
+        clear_content_hwnd_caches(hwnd);
+    }
+    suspended_tabs.remove(id);
+    clear_load_watches(load_watches, id);
 }
 
 fn app_panel_id(url: &str) -> String {
@@ -1007,11 +1236,16 @@ fn sync_app_panel_views(
                     resume_content_webview(wv);
                 }
             }
-        } else if allow_panel_sleep {
+        } else if allow_panel_sleep
+            && !wv.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
+        {
             if !suspended.contains(url) && sleep_content_webview(wv) {
                 suspended.insert(url.clone());
             }
         } else {
+            if suspended.remove(url) {
+                resume_content_webview(wv);
+            }
             let _ = wv.set_visible(false);
         }
     }
@@ -1179,9 +1413,9 @@ fn webview_args(settings: &config::AppSettings) -> String {
         "msWebOOUI".to_string(),
         "SleepingTabs".to_string(),
         "AutoDiscardTabs".to_string(),
-        "CalculateNativeWinOcclusion".to_string(),
         "DeviceBoundSessions".to_string(),
         "EnableBoundSessionCredentials".to_string(),
+        "HardwareMediaKeyHandling".to_string(),
     ];
     let mut enable_features = vec!["ParallelDownloading".to_string()];
     let total_mb = crate::utils::sysinfo::total_memory_mb();
@@ -1218,13 +1452,35 @@ fn webview_args(settings: &config::AppSettings) -> String {
     if !enable_features.is_empty() {
         args.push(format!("--enable-features={}", enable_features.join(",")));
     }
+    // A browser switch, not a per-WebView override, so pages, workers and requests all send the
+    // same string (captcha checks flag a page and worker that disagree). WebView2 still sends
+    // Chrome's identity on Google sites. Skipped when the runtime version is unknown, so the
+    // string never claims a Chromium version the engine is not.
+    if let Some((_, reduced, _)) = wry::webview_version()
+        .ok()
+        .as_deref()
+        .and_then(chromium_versions_from_raw)
+    {
+        args.push(format!("--user-agent=\"{}\"", user_agent_for(&reduced)));
+    }
     args.join(" ")
 }
 
+/// The User-Agent pages send, for requests Ventus makes outside a WebView (downloads, sync).
 fn browser_user_agent() -> String {
-    let (_, reduced, _) = chromium_versions();
+    static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UA.get_or_init(|| {
+        let (_, reduced, _) = chromium_versions();
+        user_agent_for(&reduced)
+    })
+    .clone()
+}
+
+/// WebView2's own User-Agent with a Ventus tag, the way Opera adds `OPR/`.
+fn user_agent_for(reduced: &str) -> String {
+    let version = crate::version::APP_VERSION.split('-').next().unwrap_or_default();
     format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; Ventus) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{reduced} Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{reduced} Safari/537.36 Edg/{reduced} Ventus/{version}"
     )
 }
 
@@ -1233,8 +1489,13 @@ const CHROME_IDENTITY_FALLBACK_MAJOR: &str = "149";
 const CHROME_IDENTITY_FALLBACK_FULL: &str = "149.0.0.0";
 
 fn chromium_versions() -> (String, String, String) {
-    let raw = wry::webview_version().ok().unwrap_or_default();
-    chromium_identity_versions(&raw)
+    static VERSIONS: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
+    VERSIONS
+        .get_or_init(|| {
+            let raw = wry::webview_version().ok().unwrap_or_default();
+            chromium_identity_versions(&raw)
+        })
+        .clone()
 }
 
 fn chromium_identity_versions(raw: &str) -> (String, String, String) {
@@ -1472,24 +1733,39 @@ fn download_dir_from_settings(settings: &config::AppSettings) -> std::path::Path
 }
 
 fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
-    let mut settings = settings_store::get::<config::AppSettings>(conn, "app_settings")
-        .unwrap_or(None)
-        .unwrap_or_default();
+    let stored_present = settings_store::get::<config::AppSettings>(conn, "app_settings")
+        .unwrap_or(None);
+    let mut dirty = stored_present.is_none();
+    let mut settings = stored_present.unwrap_or_default();
     if let Some(v) = settings_store::get::<String>(conn, "homepage").unwrap_or(None) {
-        settings.homepage = app::normalize_homepage(&v);
+        let norm = app::normalize_homepage(&v);
+        if settings.homepage != norm {
+            settings.homepage = norm;
+            dirty = true;
+        }
     }
     if let Some(v) = settings_store::get::<String>(conn, "download_path").unwrap_or(None) {
-        settings.downloads.default_folder = v;
+        if settings.downloads.default_folder != v {
+            settings.downloads.default_folder = v;
+            dirty = true;
+        }
     }
     if let Some(v) = settings_store::get::<bool>(conn, "ask_where_to_save").unwrap_or(None) {
-        settings.downloads.ask_where_to_save = v;
+        if settings.downloads.ask_where_to_save != v {
+            settings.downloads.ask_where_to_save = v;
+            dirty = true;
+        }
     }
     if let Some(v) = settings_store::get::<String>(conn, "startup_behavior").unwrap_or(None) {
-        settings.startup_behavior = match v.as_str() {
+        let next = match v.as_str() {
             "last_session" => config::StartupBehavior::LastSession,
             "home_page" | "specific_pages" => config::StartupBehavior::HomePage,
             _ => config::StartupBehavior::NewTab,
         };
+        if std::mem::discriminant(&settings.startup_behavior) != std::mem::discriminant(&next) {
+            settings.startup_behavior = next;
+            dirty = true;
+        }
     }
     let migrated_new_tab_background =
         settings_store::get::<bool>(conn, "new_tab_background_default_migrated")
@@ -1502,27 +1778,45 @@ fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
         {
             settings.new_tab.wallpaper_source = "none".to_string();
             settings.new_tab.show_background = false;
+            dirty = true;
         }
         let _ = settings_store::set(conn, "new_tab_background_default_migrated", &true);
     }
-    settings.homepage = app::normalize_homepage(&settings.homepage);
-    let _ = settings_store::set(conn, "app_settings", &settings);
+    let normalized_home = app::normalize_homepage(&settings.homepage);
+    if settings.homepage != normalized_home {
+        settings.homepage = normalized_home;
+        dirty = true;
+    }
+    if dirty {
+        let _ = settings_store::set(conn, "app_settings", &settings);
+    }
     settings
 }
 
 #[cfg(windows)]
 fn encrypt_app_storage(path: &std::path::Path) {
     use std::os::windows::ffi::OsStrExt;
-    use windows::{core::PCWSTR, Win32::Storage::FileSystem::EncryptFileW};
+    use windows::{
+        core::PCWSTR,
+        Win32::Storage::FileSystem::{
+            EncryptFileW, GetFileAttributesW, FILE_ATTRIBUTE_ENCRYPTED, INVALID_FILE_ATTRIBUTES,
+        },
+    };
 
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide.push(0);
-    if let Err(err) = unsafe { EncryptFileW(PCWSTR(wide.as_ptr())) } {
-        tracing::debug!(
-            "storage encryption unavailable for {}: {}",
-            path.display(),
-            err
-        );
+    unsafe {
+        let attrs = GetFileAttributesW(PCWSTR(wide.as_ptr()));
+        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_ENCRYPTED.0) != 0 {
+            return;
+        }
+        if let Err(err) = EncryptFileW(PCWSTR(wide.as_ptr())) {
+            tracing::debug!(
+                "storage encryption unavailable for {}: {}",
+                path.display(),
+                err
+            );
+        }
     }
 }
 

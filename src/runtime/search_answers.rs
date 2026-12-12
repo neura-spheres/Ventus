@@ -111,14 +111,15 @@ fn currency_code(token: &str) -> Option<&'static str> {
 }
 
 async fn fetch_currency_rate(query: &CurrencyQuery) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
 
     let url = format!("https://open.er-api.com/v6/latest/{}", query.from);
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
     let json: serde_json::Value = resp.json().await.ok()?;
 
     if json["result"].as_str() != Some("success") {
@@ -281,55 +282,43 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn content_identity_overrides_ua_data() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script = content_initialization_script(
-            1.0,
-            "",
-            false,
-            "test-seed",
-            false,
-            false,
-            &sites,
-            &defaults,
-        );
-        assert!(!script.contains("__ventusIdentity"));
-        assert!(script.contains("userAgentData"));
-        assert!(script.contains("{brand: 'Ventus'"));
-        assert!(script.contains("{brand: 'Chromium'"));
-        assert!(script.contains("{brand: 'Google Chrome'"));
-        assert!(!script.contains("Microsoft Edge"));
+    fn content_keeps_native_ua_data() {
+        let script = content_initialization_script(1.0, "", false, "test-seed");
+        assert!(!script.contains("userAgentData"));
     }
 
     #[test]
-    fn browser_user_agent_keeps_chromium_and_ventus() {
+    fn browser_user_agent_matches_webview2() {
         let ua = browser_user_agent();
-        assert!(ua.contains("Win64; x64; Ventus"));
-        assert!(ua.contains("Chrome/"));
-        assert!(ua.contains("Safari/"));
-        assert!(!ua.contains("Chrome/0.0.0.0"));
-        assert!(!ua.contains("Edg/"));
-        assert!(!ua.contains("Microsoft Edge"));
+        assert!(ua.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"));
+        assert!(ua.contains("Chrome/") && ua.contains("Safari/") && ua.contains(" Edg/"));
+        assert!(!ua.contains("Chrome/0."));
+        assert!(ua.ends_with(&format!(" Ventus/{}", crate::version::APP_VERSION.split('-').next().unwrap())));
+        let args = webview_args(&config::AppSettings::default());
+        if wry::webview_version().is_ok() {
+            assert!(args.contains(&format!("--user-agent=\"{ua}\"")));
+        }
     }
 
     #[test]
-    fn content_zoom_wheel_runs_before_page_handlers() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script = content_initialization_script(
-            1.0,
-            "",
-            false,
-            "test-seed",
-            false,
-            false,
-            &sites,
-            &defaults,
-        );
-        assert!(script.contains("window.addEventListener('wheel'"));
-        assert!(script.contains("e.stopImmediatePropagation()"));
-        assert!(!script.contains("document.addEventListener('wheel'"));
+    fn content_zoom_wheel_yields_to_page_handlers() {
+        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let start = script.find("window.addEventListener('wheel'").unwrap();
+        let wheel = &script[start..start + script[start..].find("passive").unwrap()];
+        assert!(wheel.contains("if (!e.defaultPrevented) post"));
+        assert!(!wheel.contains("preventDefault()"));
+        assert!(!wheel.contains("Propagation()"));
+    }
+
+    #[test]
+    fn content_zoom_keys_yield_to_page_handlers() {
+        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let keys = &script[script.find("// Zoom keys").unwrap()..];
+        let keys = &keys[..keys.find("}, true);").unwrap()];
+        assert!(keys.contains("window.addEventListener('keydown'"));
+        assert!(keys.contains("if (!e.defaultPrevented) post(zoom)"));
+        assert!(keys.contains("{cmd:'zoom_reset'}"));
+        assert!(!keys.contains("preventDefault()"));
     }
 
     #[test]
@@ -343,47 +332,34 @@ mod webview_arg_tests {
 
     #[test]
     fn fingerprint_noise_is_stable_for_profile_and_site() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(true, "profile-seed", false, false, &sites, &defaults);
+        let script = privacy_initialization_script(true, "profile-seed");
         assert!(script.contains("const fpProfileSeed = \"profile-seed\""));
         assert!(script.contains("fpHash(fpProfileSeed + '|' + location.origin)"));
         assert!(!script.contains("Math.random() * 0x7fffffff"));
     }
 
     #[test]
-    fn fingerprint_compatibility_is_limited_to_x_auth_paths() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(true, "profile-seed", true, false, &sites, &defaults);
-        assert!(script.contains("const fpCompat = true"));
-        assert!(script.contains("const fpAuthHost = fpHost === 'x.com'"));
-        assert!(script.contains("fpPath.startsWith('/i/flow/')"));
-        assert!(!script.contains("fpCompat && fpAuthHost && (location.protocol"));
+    fn content_patches_look_native_and_skip_iframes() {
+        // Bot checks probe toString and marker properties; captcha iframes must stay untouched.
+        let script = content_initialization_script(1.0, "", true, "test-seed");
+        assert!(script.contains("if (!isTop || window.__neuraContentBridgeInstalled) return;"));
+        assert!(script.contains("new Proxy(Native, {construct})"));
+        assert!(script.contains("wrapNative(History.prototype, 'pushState'"));
+        assert!(script.contains("try { if (window.top !== window) return; } catch (_) { return; }"));
+        assert!(!script.contains("__neuraFs"));
+        assert!(!script.contains("__neuraPatched"));
+        assert!(!script.contains("window.Notification = VN"));
     }
 
     #[test]
-    fn strict_permissions_keep_clipboard_copy_available() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(false, "test-seed", false, true, &sites, &defaults);
-        assert!(script.contains("navigator.clipboard.read = blk('read');"));
-        assert!(script.contains("navigator.clipboard.readText = blk('readText');"));
-        assert!(!script.contains("navigator.clipboard.write = blocked;"));
-        assert!(!script.contains("navigator.clipboard.writeText = blocked;"));
-    }
-
-    #[test]
-    fn strict_permissions_keep_media_devices_available() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(false, "test-seed", false, true, &sites, &defaults);
-        assert!(!script.contains("getUserMedia = function"));
-        assert!(!script.contains("enumerateDevices = () => Promise.resolve([])"));
+    fn content_script_leaves_permission_apis_native() {
+        // Permission blocks run in the native PermissionRequested handler; JS overrides
+        // reach captcha iframes and give the page away to bot checks.
+        let script = content_initialization_script(1.0, "", false, "test-seed");
+        assert!(!script.contains("navigator.geolocation.getCurrentPosition ="));
+        assert!(!script.contains("navigator.clipboard.read"));
+        assert!(!script.contains("Notification.requestPermission ="));
+        assert!(!script.contains("Blocked by Ventus"));
     }
 
     #[cfg(windows)]
@@ -858,6 +834,45 @@ mod shortcut_tests {
         assert_eq!(msg_shortcut(0x54, MOD_CTRL, true), SC_NONE);
         assert_eq!(msg_shortcut(0x54, 0, false), SC_NONE);
     }
+
+    #[test]
+    fn held_tab_keys_keep_repeating() {
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL, true), SC_NEXT_TAB);
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL | MOD_SHIFT, true), SC_PREV_TAB);
+        assert_eq!(msg_shortcut(0x54, MOD_CTRL | MOD_SHIFT, true), SC_REOPEN_TAB);
+        assert_eq!(msg_shortcut(0x09, 0, true), SC_NONE);
+    }
+
+    #[test]
+    fn altgr_never_zooms() {
+        for vk in [0xbb, 0x6b, 0xbd, 0x6d, 0x30, 0x60] {
+            assert_eq!(msg_shortcut(vk, MOD_CTRL | MOD_ALT, false), SC_NONE, "vk {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn pages_cannot_send_fullscreen_or_tab_commands() {
+        let allowed = |json: &str| content_command_allowed(&serde_json::from_str(json).unwrap());
+        for forged in [
+            r#"{"cmd":"toggle_fullscreen"}"#,
+            r#"{"cmd":"content_fullscreen_change","active":true}"#,
+            r#"{"cmd":"begin_spotlight"}"#,
+            r#"{"cmd":"reopen_tab"}"#,
+            r#"{"cmd":"switch_tab_offset","delta":1}"#,
+            r#"{"cmd":"open_history_panel"}"#,
+            r#"{"cmd":"open_downloads_panel"}"#,
+        ] {
+            assert!(!allowed(forged), "{forged}");
+        }
+        for needed in [
+            r#"{"cmd":"content_fullscreen_change","active":false}"#,
+            r#"{"cmd":"zoom_delta","delta":0.1}"#,
+            r#"{"cmd":"zoom_reset"}"#,
+            r#"{"cmd":"sidebar_auto_close"}"#,
+        ] {
+            assert!(allowed(needed), "{needed}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -906,16 +921,20 @@ fn detect_market_query(q: &str) -> Option<(String, String)> {
 }
 
 async fn fetch_market_quote(symbol: &str, name: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
     let url = format!(
         "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1m",
         symbol
     );
-    let json: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
+    let json: serde_json::Value = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
     let result = json["chart"]["result"].as_array()?.first()?;
     let meta = &result["meta"];
     let price = meta["regularMarketPrice"]
@@ -951,17 +970,13 @@ async fn fetch_market_quote(symbol: &str, name: &str) -> Option<String> {
 /// Uses the MediaWiki Action API — completely free, no key, works from any network.
 /// Snippets are HTML-cleaned via `decode_html_text` before being returned.
 async fn fetch_wikipedia_search(query: &str) -> Vec<String> {
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
+    let Some(client) = shared_http_client() else {
+        return Vec::new();
     };
 
     let resp = match client
         .get("https://en.wikipedia.org/w/api.php")
+        .timeout(std::time::Duration::from_secs(6))
         .query(&[
             ("action", "query"),
             ("list", "search"),
@@ -1051,14 +1066,11 @@ fn decode_html_text(s: &str) -> String {
 /// Returns a formatted context string when a direct answer or abstract is available,
 /// covering currency conversions, calculations, unit conversions, and factual queries.
 async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
 
     let resp = client
         .get("https://api.duckduckgo.com/")
+        .timeout(std::time::Duration::from_secs(5))
         .query(&[
             ("q", query),
             ("format", "json"),
@@ -1085,7 +1097,7 @@ async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
     if let Some(text) = json["AbstractText"].as_str() {
         let t = text.trim();
         if !t.is_empty() {
-            let snippet = if t.len() > 500 { &t[..500] } else { t };
+            let snippet: String = t.chars().take(500).collect();
             let source = json["AbstractSource"].as_str().unwrap_or("reference");
             parts.push(format!("**From {}:** {}", source, snippet));
         }
@@ -1095,5 +1107,37 @@ async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
         None
     } else {
         Some(parts.join("\n\n"))
+    }
+}
+
+#[cfg(test)]
+mod page_script_tests {
+    use super::evaluated_value;
+
+    #[test]
+    fn devtools_reply_reads_like_an_execute_script_result() {
+        let ok = r#"{"result":{"type":"object","value":{"total":3}}}"#;
+        assert_eq!(evaluated_value(ok), r#"{"total":3}"#);
+        assert_eq!(evaluated_value(r#"{"result":{"type":"boolean","value":true}}"#), "true");
+        assert_eq!(evaluated_value(r#"{"result":{"type":"undefined"}}"#), "null");
+        let threw = r#"{"result":{"type":"object","value":{}},"exceptionDetails":{}}"#;
+        assert_eq!(evaluated_value(threw), "null");
+    }
+
+    #[test]
+    fn web_pages_never_get_scripts_that_count_as_a_click() {
+        for source in [
+            include_str!("event_loop.rs"),
+            include_str!("layout.rs"),
+            include_str!("native_events.rs"),
+            include_str!("startup.rs"),
+            include_str!("webviews.rs"),
+            include_str!("assistant.rs"),
+        ] {
+            let code: String = source.split_whitespace().collect();
+            // Use eval_page or run_in_page for a web page.
+            assert!(!code.contains("wv.evaluate_script"));
+            assert!(!code.contains(".ExecuteScript("));
+        }
     }
 }

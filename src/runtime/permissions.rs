@@ -208,6 +208,7 @@ fn apply_profile_site_permissions(
 fn attach_permission_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    tab_id: String,
     site_permissions: config::SitePermissionMap,
 ) {
     use webview2_com::{
@@ -233,9 +234,10 @@ fn attach_permission_handler(
             return Ok(());
         };
         unsafe {
-            if let Ok(args3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
-                let _ = args3.SetSavesInProfile(false);
-            }
+            let can_resolve_temporarily = args
+                .cast::<ICoreWebView2PermissionRequestedEventArgs3>()
+                .and_then(|args| args.SetSavesInProfile(false))
+                .is_ok();
             let mut kind = Default::default();
             args.PermissionKind(&mut kind)?;
             let Some(key) = site_permission_key(kind) else {
@@ -257,29 +259,35 @@ fn attach_permission_handler(
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
             } else if origin.is_empty() {
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+            } else if !can_resolve_temporarily {
+                // Older runtimes can show their native prompt for an "ask" policy.
+                return Ok(());
             } else if let Ok(deferral) = args.GetDeferral() {
                 let id = uuid::Uuid::new_v4().to_string();
-                let dup = PERMISSION_DEFERRALS.with(|m| {
-                    m.borrow()
-                        .values()
-                        .any(|(_, _, o, k)| o == &origin && k == key)
+                let created = PERMISSION_DEFERRALS.with(|pending| {
+                    let mut pending = pending.borrow_mut();
+                    let request = (deferral, args.clone());
+                    if let Some(group) = pending.values_mut().find(|group| {
+                        group.tab_id == tab_id && group.origin == origin && group.key == key
+                    }) {
+                        group.requests.push(request);
+                        return false;
+                    }
+                    pending.insert(id.clone(), PendingPermission {
+                        tab_id: tab_id.clone(),
+                        origin: origin.clone(),
+                        key: key.to_owned(),
+                        requests: vec![request],
+                    });
+                    true
                 });
-                PERMISSION_DEFERRALS.with(|m| {
-                    m.borrow_mut().insert(
-                        id.clone(),
-                        (deferral, args.clone(), origin.clone(), key.to_string()),
-                    )
-                });
-                if !dup
-                    && proxy
-                        .send_event(AppEvent::PermissionPrompt {
-                            id,
-                            origin: origin.clone(),
-                            key: key.to_string(),
-                        })
-                        .is_err()
-                {
-                    resolve_permission(&origin, key, false);
+                if created && proxy.send_event(AppEvent::PermissionPrompt {
+                    id: id.clone(),
+                    tab_id: tab_id.clone(),
+                    origin,
+                    key: key.to_owned(),
+                }).is_err() {
+                    resolve_permission(&id, false);
                 }
             } else {
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
@@ -310,46 +318,66 @@ thread_local! {
     static PARKED_VIEWS: std::cell::RefCell<Vec<(String, Box<dyn std::any::Any>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 
-    static PERMISSION_DEFERRALS: std::cell::RefCell<
-        HashMap<
-            String,
-            (
-                webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
-                webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2PermissionRequestedEventArgs,
-                String,
-                String,
-            ),
-        >,
-    > = std::cell::RefCell::new(HashMap::new());
+    static PERMISSION_DEFERRALS: std::cell::RefCell<HashMap<String, PendingPermission>> =
+        std::cell::RefCell::new(HashMap::new());
 
     static PERMISSION_POLICY: std::cell::RefCell<PermissionPolicy> =
         std::cell::RefCell::new(PermissionPolicy::default());
 }
 
 #[cfg(windows)]
-fn resolve_permission(origin: &str, key: &str, allow: bool) {
+struct PendingPermission {
+    tab_id: String,
+    origin: String,
+    key: String,
+    requests: Vec<(
+        webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+        webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2PermissionRequestedEventArgs,
+    )>,
+}
+
+#[cfg(windows)]
+fn permission_request_matches(id: &str, origin: &str, key: &str) -> bool {
+    PERMISSION_DEFERRALS.with(|pending| {
+        pending.borrow().get(id).is_some_and(|group| group.origin == origin && group.key == key)
+    })
+}
+
+#[cfg(windows)]
+fn dismiss_tab_permissions(tab_id: &str, chrome: &WebView) {
+    let ids: Vec<_> = PERMISSION_DEFERRALS.with(|pending| {
+        pending.borrow().iter().filter(|(_, group)| group.tab_id == tab_id)
+            .map(|(id, _)| id.clone()).collect()
+    });
+    if ids.is_empty() {
+        return;
+    }
+    for id in &ids {
+        resolve_permission(id, false);
+    }
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura?.forgetPermissionPrompts({})",
+        serde_json::json!(ids)
+    ));
+}
+
+#[cfg(windows)]
+fn resolve_permission(id: &str, allow: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
     };
-    let entries: Vec<_> = PERMISSION_DEFERRALS.with(|m| {
-        let mut b = m.borrow_mut();
-        let ids: Vec<String> = b
-            .iter()
-            .filter(|(_, (_, _, o, k))| o == origin && k == key)
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.iter().filter_map(|id| b.remove(id)).collect()
-    });
+    let Some(group) = PERMISSION_DEFERRALS.with(|pending| pending.borrow_mut().remove(id)) else {
+        return;
+    };
     let state = if allow {
         COREWEBVIEW2_PERMISSION_STATE_ALLOW
     } else {
         COREWEBVIEW2_PERMISSION_STATE_DENY
     };
-    for (deferral, args, _, _) in entries {
+    for (deferral, args) in group.requests {
         unsafe {
             let _ = args.SetState(state);
             let _ = deferral.Complete();
         }
     }
 }
-

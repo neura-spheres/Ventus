@@ -5,6 +5,29 @@ use serde_json::{json, Value};
 
 use super::provider::*;
 
+pub(super) const LOCAL_BASE_URL: &str = "http://127.0.0.1:11434";
+
+pub async fn installed_models() -> Result<Vec<String>> {
+    let catalog: Value = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(3))
+        .build()?
+        .get(format!("{LOCAL_BASE_URL}/api/tags"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(catalog["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["name"].as_str())
+        .map(str::to_string)
+        .collect())
+}
+
 pub struct OllamaProvider {
     pub base_url: String,
     pub default_model: String,
@@ -38,13 +61,52 @@ impl OllamaProvider {
             }
         }
         let mut value = json!({
-            "role": match message.role { ChatRole::System => "system", ChatRole::User => "user", ChatRole::Assistant => "assistant", ChatRole::Tool => "user" },
+            "role": match message.role { ChatRole::System => "system", ChatRole::User => "user", ChatRole::Assistant => "assistant", ChatRole::Tool => "tool" },
             "content": content
         });
         if !images.is_empty() {
             value["images"] = json!(images);
         }
         value
+    }
+
+    fn build_body(request: &ChatRequest) -> Value {
+        let messages: Vec<_> = request
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(index, m)| {
+                if let Some(turn) = m.replay() {
+                    return turn.clone();
+                }
+                let mut message = Self::message_json(m);
+                if let Some(call) = m.result_call(&request.messages[..index]) {
+                    message["tool_name"] = json!(call.function.name);
+                }
+                message
+            })
+            .collect();
+        let mut body = json!({
+            "model":request.model, "messages":messages, "stream":false,
+            "options":{"temperature":request.temperature,"num_predict":request.max_tokens}
+        });
+        if let Some(tools) = &request.tools {
+            body["tools"] = json!(tools);
+        }
+        body
+    }
+
+    fn parse_calls(message: &Value) -> Option<Vec<ToolCall>> {
+        let mut calls: Vec<_> = message["tool_calls"]
+            .as_array()?
+            .iter()
+            .filter_map(|item| {
+                let f = &item["function"];
+                Some(ToolCall::local(f["name"].as_str()?, &f["arguments"]))
+            })
+            .collect();
+        calls.first_mut()?.replay = Some(message.clone());
+        Some(calls)
     }
 }
 
@@ -61,15 +123,7 @@ impl AiProvider for OllamaProvider {
     }
 
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse> {
-        let messages: Vec<Value> = request.messages.iter().map(Self::message_json).collect();
-
-        let body = json!({
-            "model": request.model,
-            "messages": messages,
-            "stream": false,
-            "options": { "temperature": request.temperature, "num_predict": request.max_tokens }
-        });
-
+        let body = Self::build_body(&request);
         let resp = self
             .client
             .post(format!("{}/api/chat", self.base_url))
@@ -93,7 +147,7 @@ impl AiProvider for OllamaProvider {
             model: request.model.clone(),
             prompt_tokens: None,
             completion_tokens: None,
-            tool_calls: None,
+            tool_calls: Self::parse_calls(&data["message"]),
         })
     }
 

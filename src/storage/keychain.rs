@@ -56,7 +56,7 @@ pub fn has_api_key(provider: &str) -> bool {
 
 fn canonical_provider(provider: &str) -> &str {
     match provider {
-        "openai_compatible" | "openai-compatible" | "openrouter" | "ollama" => "openai",
+        "openai_compatible" | "openai-compatible" | "ollama" => "openai",
         "anthropic_compatible" | "anthropic-compatible" => "anthropic",
         "gemini_compatible" | "gemini-compatible" => "gemini",
         other => other,
@@ -65,13 +65,7 @@ fn canonical_provider(provider: &str) -> &str {
 
 fn provider_aliases(provider: &str) -> &'static [&'static str] {
     match canonical_provider(provider) {
-        "openai" => &[
-            "openai",
-            "openai_compatible",
-            "openai-compatible",
-            "openrouter",
-            "ollama",
-        ],
+        "openai" => &["openai", "openai_compatible", "openai-compatible", "ollama"],
         "anthropic" => &["anthropic", "anthropic_compatible", "anthropic-compatible"],
         "gemini" => &["gemini", "gemini_compatible", "gemini-compatible"],
         _ => &[],

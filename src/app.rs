@@ -2,11 +2,12 @@ use rusqlite::Connection;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 use wry::WebView;
 
-use crate::adblock::{is_x_auth_url, is_x_url, AdBlockEngine};
+use crate::adblock::AdBlockEngine;
 use crate::browser::downloads::DownloadManager;
 use crate::browser::tab_manager::TabManager;
 use crate::config::{
@@ -14,7 +15,7 @@ use crate::config::{
     SecureDnsMode, SecureDnsProvider, SitePermissions,
 };
 use crate::storage::{keychain, passwords, repositories, settings_store};
-use crate::ui::events::{AppEvent, ChromeCommand};
+use crate::ui::events::{AppEvent, ChromeCommand, PageTextEdit};
 
 const WEB_ERROR_UNKNOWN: i32 = 0;
 const WEB_ERROR_CONNECTION_ABORTED: i32 = 9;
@@ -41,8 +42,16 @@ const IN_FLIGHT_PATIENT_TRIES: u8 = 12;
 
 const CRASH_RELOAD_WINDOW_MS: u128 = 2500;
 const CRASH_RELOAD_MAX: u8 = 2;
+const CRASH_RELOAD_DELAY_MS: u64 = 450;
+const CRASH_RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+// Hidden pages run their timers late.
+const LOST_FILES_REPORT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
+// The HTTP fetch times out after 8 seconds. Duplicate metadata should not
+// launch a new cache fill while the previous request could still be running.
+const FAVICON_RETRY_DELAY: Duration = Duration::from_secs(10);
 const FRESH_ABORT_RETRY_MAX: u8 = 3;
+pub const ABORT_RETRY_DELAY_MS: u64 = 1500;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ChromeClipRect {
@@ -52,12 +61,59 @@ pub struct ChromeClipRect {
     pub height: f64,
     pub radius: f64,
     pub flat_top: bool,
+    pub border_rgb: Option<u32>,
+    pub corner_alpha: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldContent {
+    pub tab_id: String,
+    pub is_incognito: bool,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CachedAiKeyStatus {
+    pub anthropic: bool,
+    pub anthropic_compatible: bool,
+    pub openai: bool,
+    pub openai_compatible: bool,
+    pub gemini: bool,
+    pub gemini_compatible: bool,
+    pub openrouter: bool,
+}
+
+impl CachedAiKeyStatus {
+    pub fn load() -> Self {
+        let anthropic = keychain::has_api_key("anthropic");
+        let openai = keychain::has_api_key("openai");
+        let gemini = keychain::has_api_key("gemini");
+        Self {
+            anthropic,
+            anthropic_compatible: anthropic,
+            openai,
+            openai_compatible: openai,
+            gemini,
+            gemini_compatible: gemini,
+            openrouter: keychain::has_api_key("openrouter"),
+        }
+    }
+}
+
+struct FaviconCacheEntry {
+    url: String,
+    retry_after: Option<Instant>,
 }
 
 pub struct AppState {
     pub tab_manager: TabManager,
     pub downloads: DownloadManager,
     pub settings: AppSettings,
+    /// `settings` as this window last loaded or saved it. Saves write only what changed since,
+    /// so one window can't undo another window's changes (each window is its own process).
+    pub settings_saved: serde_json::Value,
+    /// Raw JSON string of `app_settings` as last seen in SQLite, for O(1) focus-reload skip.
+    pub settings_saved_raw: Option<String>,
     pub conn: Connection,
     pub ai_messages: Vec<crate::ai::ChatMessage>,
     pub pending_ai_attachments: Vec<crate::ai::AiAttachment>,
@@ -78,6 +134,10 @@ pub struct AppState {
     pub content_cover_open: bool,
     /// When the loading cover last appeared (or a held page was released under it).
     pub content_cover_since: Option<std::time::Instant>,
+    /// Page left visible under the transparent chrome until the new tab has painted
+    /// (`NewtabPainted` or `NewtabHoldTimeout`), so the dark window background never shows in between.
+    pub held_content: Option<HeldContent>,
+    pub held_content_seq: u64,
     pub minimized: bool,
     pub pending_update_url: Option<String>,
     pub pending_update_version: Option<String>,
@@ -98,7 +158,7 @@ pub struct AppState {
     /// just slow to fire its final load event (heavy page on a slow device).
     pub load_progress: HashMap<String, f64>,
     pub nav_started_at: HashMap<String, std::time::Instant>,
-    pub last_subprocess_crash: Option<std::time::Instant>,
+    network_crash_at: [Option<std::time::Instant>; 2],
     pub crash_reloads: HashMap<String, u8>,
     pub fresh_abort_retries: HashMap<String, u8>,
     pub spotlight_open: bool,
@@ -109,12 +169,12 @@ pub struct AppState {
     pub ad_block_engine: AdBlockEngine,
     pub fingerprint_seed: String,
     pub incognito_fingerprint_seed: String,
-    pub x_login_compat_tabs: HashSet<String>,
     /// Element kill count reported by the init script for the currently active page.
     pub adblock_page_kills: u32,
     /// Cached DB data — refreshed only when the underlying data changes.
     /// Avoids 3 SQLite queries on every push_state_to_chrome call.
     pub cached_search_engines: Vec<crate::browser::search_engine::SearchEngine>,
+    search_engines_data_version: Option<i64>,
     pub cached_bookmarks: Vec<repositories::Bookmark>,
     pub cached_bookmark_folders: Vec<repositories::BookmarkFolder>,
     /// Explicit left-to-right order of the bookmark bar (folders + unfiled bookmarks
@@ -154,6 +214,186 @@ pub struct AppState {
     pub untranslatable_hosts: HashSet<String>,
     pub translatable_hosts: HashSet<String>,
     pub session_ad_block_exceptions: Vec<String>,
+    /// Cached OS keychain presence flags for AI providers (avoids 7 CredReadW + disk fallback reads
+    /// on every `push_state_to_chrome`). Refreshed on focus, settings opening, and key changes.
+    pub cached_ai_key_status: CachedAiKeyStatus,
+    /// Last favicon URL stored for each domain and when an uncached image can be retried.
+    last_saved_favicons: HashMap<String, FaviconCacheEntry>,
+}
+
+impl AppState {
+    /// Writes the settings this window changed on top of the stored copy, which another window
+    /// may have changed meanwhile, then adopts the result.
+    pub fn save_settings(&mut self) {
+        let ours = match serde_json::to_value(&self.settings) {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::error!("settings: serialize failed: {}", err);
+                return;
+            }
+        };
+        let saved = (|| -> anyhow::Result<(serde_json::Value, String)> {
+            // IMMEDIATE takes the write lock before the read, so two windows saving at once
+            // take turns instead of both merging into the same old copy.
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let stored = settings_store::get::<serde_json::Value>(&tx, "app_settings")?
+                .unwrap_or_else(|| self.settings_saved.clone());
+            let merged = merge_setting_changes(&self.settings_saved, &ours, stored);
+            let raw = serde_json::to_string(&merged)?;
+            tx.execute(
+                "INSERT INTO settings(key, value) VALUES('app_settings', ?1) ON CONFLICT(key) DO UPDATE SET value=?1",
+                [&raw],
+            )?;
+            tx.commit()?;
+            Ok((merged, raw))
+        })();
+        match saved {
+            Ok((merged, raw)) => {
+                self.settings_saved_raw = Some(raw);
+                self.adopt_settings(merged);
+            }
+            Err(err) => tracing::error!("settings: save failed: {}", err),
+        }
+    }
+
+    /// Picks up changes other windows saved, keeping any this window has not saved yet.
+    /// Returns true when the settings changed.
+    pub fn reload_settings(&mut self) -> bool {
+        let search_engines_changed = self.refresh_search_engines();
+        let ai_keys_changed = self.refresh_ai_key_status();
+        self.reload_app_settings() || search_engines_changed || ai_keys_changed
+    }
+
+    fn refresh_search_engines(&mut self) -> bool {
+        // Read the version before the rows. A concurrent commit may cause one extra reload,
+        // but it cannot leave an older snapshot marked with the newer version.
+        let version = self
+            .conn
+            .prepare_cached("PRAGMA data_version")
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .ok();
+        if version.is_some() && version == self.search_engines_data_version {
+            return false;
+        }
+        let Ok(engines) = repositories::list_search_engines(&self.conn) else {
+            return false;
+        };
+        self.search_engines_data_version = version;
+        let changed = self.cached_search_engines != engines;
+        self.cached_search_engines = engines;
+        changed
+    }
+
+    fn reload_app_settings(&mut self) -> bool {
+        let Ok(Some(raw)) = settings_store::get_raw(&self.conn, "app_settings") else {
+            return false;
+        };
+        if self.settings_saved_raw.as_deref() == Some(raw.as_str()) {
+            return false;
+        }
+        let Ok(stored) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return false;
+        };
+        if stored == self.settings_saved {
+            self.settings_saved_raw = Some(raw);
+            return false;
+        }
+        let ours = serde_json::to_value(&self.settings).unwrap_or_default();
+        let merged = merge_setting_changes(&self.settings_saved, &ours, stored.clone());
+        let before = ours;
+        let mode_before = std::mem::discriminant(&self.settings.appearance.sidebar_mode);
+        self.adopt_settings(merged);
+        // The sidebar width follows its mode; keep it in step, as a cloud-sync import does.
+        if std::mem::discriminant(&self.settings.appearance.sidebar_mode) != mode_before {
+            self.sidebar_collapsed = matches!(
+                self.settings.appearance.sidebar_mode,
+                crate::config::SidebarMode::Compact
+            );
+            self.sidebar_auto_hide_open = false;
+            self.sidebar_pinned = false;
+            self.sidebar_clip_w_override = None;
+        }
+        // Unsaved changes stay unsaved: they still differ from the stored copy.
+        self.settings_saved = stored;
+        self.settings_saved_raw = Some(raw);
+        serde_json::to_value(&self.settings).ok() != Some(before)
+    }
+
+    fn refresh_ai_key_status(&mut self) -> bool {
+        let previous = self.cached_ai_key_status;
+        self.cached_ai_key_status = CachedAiKeyStatus::load();
+        self.cached_ai_key_status != previous
+    }
+
+    fn should_fetch_favicon(&mut self, domain: &str, icon: &str, now: Instant) -> bool {
+        let already_saved = self
+            .last_saved_favicons
+            .get(domain)
+            .filter(|entry| entry.url == icon);
+        if let Some(entry) = already_saved {
+            if entry.retry_after.is_none_or(|retry| now < retry) {
+                return false;
+            }
+        } else if repositories::set_favicon(&self.conn, domain, icon).is_err() {
+            return false;
+        }
+
+        let fetch = icon.starts_with("http")
+            && !repositories::favicon_cached(&self.conn, domain, icon).unwrap_or(false);
+        self.last_saved_favicons.insert(
+            domain.to_string(),
+            FaviconCacheEntry {
+                url: icon.to_string(),
+                retry_after: fetch.then_some(now + FAVICON_RETRY_DELAY),
+            },
+        );
+        fetch
+    }
+
+    fn adopt_settings(&mut self, merged: serde_json::Value) {
+        match serde_json::from_value::<AppSettings>(merged.clone()) {
+            Ok(mut settings) => {
+                migrate_retired_ai_model(&mut settings.ai);
+                self.settings = settings;
+                self.settings_saved = merged;
+                // uBOL site exceptions come from the engine; a stale list here would overwrite other windows' exceptions.
+                self.ad_block_engine
+                    .set_enabled(self.settings.privacy.ad_blocker_enabled);
+                self.ad_block_engine
+                    .set_exceptions(self.settings.privacy.ad_blocker_exceptions.clone());
+            }
+            Err(err) => tracing::error!("settings: stored copy unreadable: {}", err),
+        }
+    }
+}
+
+/// `stored` with every value this window changed (`ours` differs from `base`) laid on top.
+/// Objects merge per key; anything else (numbers, strings, lists) is replaced whole.
+fn merge_setting_changes(
+    base: &serde_json::Value,
+    ours: &serde_json::Value,
+    stored: serde_json::Value,
+) -> serde_json::Value {
+    use serde_json::Value;
+    if ours == base {
+        return stored;
+    }
+    match (base, ours, stored) {
+        (Value::Object(base), Value::Object(ours), Value::Object(mut stored)) => {
+            for (key, value) in ours {
+                let merged = merge_setting_changes(
+                    base.get(key).unwrap_or(&Value::Null),
+                    value,
+                    stored.remove(key).unwrap_or(Value::Null),
+                );
+                stored.insert(key.clone(), merged);
+            }
+            Value::Object(stored)
+        }
+        _ => ours.clone(),
+    }
 }
 
 impl AppState {
@@ -164,6 +404,8 @@ impl AppState {
         device_id: String,
         session_id: String,
     ) -> Self {
+        let mut settings = settings;
+        migrate_retired_ai_model(&mut settings.ai);
         let ai_provider = settings.ai.default_provider.clone();
         let ad_block_enabled = settings.privacy.ad_blocker_enabled;
         let ad_block_exceptions = settings.privacy.ad_blocker_exceptions.clone();
@@ -184,12 +426,22 @@ impl AppState {
             .unwrap_or_default();
         let cached_history = repositories::list_history(&conn, 30).unwrap_or_default();
         let omnibox = crate::browser::omnibox::load(&conn);
-        let fingerprint_seed = settings_store::get::<String>(&conn, "fingerprint_seed")
+        let existing_seed = settings_store::get::<String>(&conn, "fingerprint_seed")
             .ok()
             .flatten()
-            .filter(|seed| !seed.trim().is_empty())
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let _ = settings_store::set(&conn, "fingerprint_seed", &fingerprint_seed);
+            .filter(|seed| !seed.trim().is_empty());
+        let fingerprint_seed = match existing_seed {
+            Some(seed) => seed,
+            None => {
+                let seed = uuid::Uuid::new_v4().to_string();
+                let _ = settings_store::set(&conn, "fingerprint_seed", &seed);
+                seed
+            }
+        };
+        let settings_saved_raw = settings_store::get_raw(&conn, "app_settings")
+            .ok()
+            .flatten();
+        let cached_ai_key_status = CachedAiKeyStatus::load();
         let untranslatable_hosts: HashSet<String> =
             settings_store::get::<Vec<String>>(&conn, "untranslatable_hosts")
                 .ok()
@@ -202,6 +454,8 @@ impl AppState {
         Self {
             tab_manager: TabManager::new(),
             downloads: DownloadManager::with_downloads(downloads),
+            settings_saved: serde_json::to_value(&settings).unwrap_or_default(),
+            settings_saved_raw,
             settings,
             conn,
             ai_messages: Vec::new(),
@@ -221,6 +475,8 @@ impl AppState {
             suggestion_overlay_rects: HashMap::new(),
             content_cover_open: false,
             content_cover_since: None,
+            held_content: None,
+            held_content_seq: 0,
             minimized: false,
             pending_update_url: None,
             update_progress: None,
@@ -235,7 +491,7 @@ impl AppState {
             load_recoveries: HashMap::new(),
             load_progress: HashMap::new(),
             nav_started_at: HashMap::new(),
-            last_subprocess_crash: None,
+            network_crash_at: [None; 2],
             crash_reloads: HashMap::new(),
             fresh_abort_retries: HashMap::new(),
             spotlight_open: false,
@@ -244,9 +500,9 @@ impl AppState {
             ad_block_engine: AdBlockEngine::new(ad_block_enabled, &ad_block_exceptions),
             fingerprint_seed,
             incognito_fingerprint_seed: uuid::Uuid::new_v4().to_string(),
-            x_login_compat_tabs: HashSet::new(),
             adblock_page_kills: 0,
             cached_search_engines,
+            search_engines_data_version: None,
             cached_bookmarks,
             cached_bookmark_folders,
             bookmark_bar_order,
@@ -278,6 +534,8 @@ impl AppState {
             untranslatable_hosts,
             translatable_hosts: HashSet::new(),
             session_ad_block_exceptions: Vec::new(),
+            cached_ai_key_status,
+            last_saved_favicons: HashMap::new(),
         }
     }
 
@@ -292,10 +550,6 @@ impl AppState {
         } else {
             &self.fingerprint_seed
         }
-    }
-
-    pub fn x_login_compat(&self, tab_id: &str, url: &str) -> bool {
-        self.x_login_compat_tabs.contains(tab_id) && is_x_url(url)
     }
 
     fn download_speed(&mut self, id: &str, received: u64) -> u64 {
@@ -452,16 +706,135 @@ impl AppState {
         let _ = chrome.evaluate_script(js);
     }
 
+    pub fn active_is_new_tab(&self) -> bool {
+        self.tab_manager
+            .active_tab()
+            .is_some_and(|tab| tab.url == crate::browser::tab::Tab::new_tab_url())
+    }
+
+    pub fn active_is_incognito(&self) -> bool {
+        self.tab_manager
+            .active_workspace()
+            .is_some_and(|w| w.is_incognito)
+    }
+
+    pub fn clear_held_content(&mut self) {
+        self.held_content = None;
+    }
+
+    pub fn clear_held_content_if(&mut self, tab_id: &str) {
+        if self
+            .held_content
+            .as_ref()
+            .is_some_and(|h| h.tab_id == tab_id)
+        {
+            self.held_content = None;
+        }
+    }
+
+    pub fn release_held_content(&mut self, seq: u64) -> Option<String> {
+        if self.held_content.as_ref().is_some_and(|h| h.seq == seq) {
+            self.held_content.take().map(|h| h.tab_id)
+        } else {
+            None
+        }
+    }
+
+    /// An incognito page may only show under an incognito new tab, and the tab must still hold real content.
+    fn can_hold(&self, tab_id: &str, is_incognito: bool) -> bool {
+        (!is_incognito || self.active_is_incognito())
+            && self
+                .tab_manager
+                .get_tab(tab_id)
+                .is_some_and(|t| !t.is_neura_page())
+    }
+
+    pub fn held_content_id_for_sync(&self) -> Option<&str> {
+        let held = self.held_content.as_ref()?;
+        (!self.minimized
+            && self.active_is_new_tab()
+            && self.can_hold(&held.tab_id, held.is_incognito))
+        .then_some(held.tab_id.as_str())
+    }
+
+    /// Updates `held_content` after an event mutates tab/workspace state.
+    /// Returns `(new_hold_seq, entered_new_tab_from_content)`.
+    pub fn update_held_content(
+        &mut self,
+        shown_before: Option<(String, bool)>,
+    ) -> (Option<u64>, bool) {
+        if !self.active_is_new_tab() || self.minimized {
+            self.held_content = None;
+            return (None, false);
+        }
+        if self.held_content_id_for_sync().is_none() {
+            self.held_content = None;
+        }
+        let Some((prev_id, prev_incognito)) = shown_before else {
+            return (None, false);
+        };
+        if self.can_hold(&prev_id, prev_incognito) {
+            self.held_content_seq = self.held_content_seq.wrapping_add(1).max(1);
+            let seq = self.held_content_seq;
+            self.held_content = Some(HeldContent {
+                tab_id: prev_id,
+                is_incognito: prev_incognito,
+                seq,
+            });
+            (Some(seq), true)
+        } else {
+            self.held_content = None;
+            (None, true)
+        }
+    }
+
+    fn network_crash_age(&self, tab_id: &str) -> Option<std::time::Duration> {
+        self.network_crash_at[usize::from(self.tab_manager.tab_is_incognito(tab_id))]
+            .map(|at| at.elapsed())
+    }
+
+    pub fn is_stale_nav_id(&self, tab_id: &str, nav_id: u64) -> bool {
+        self.native_nav_ids
+            .get(tab_id)
+            .is_some_and(|id| nav_id == 0 || *id != nav_id)
+    }
+
     pub fn push_newtab_wallpaper_to_chrome(&self, chrome: &WebView) {
         let data = self.settings.new_tab.wallpaper_data.as_str();
-        if data.is_empty() {
-            return;
-        }
-        let json = serde_json::to_string(data).unwrap_or_default();
+        let json = serde_json::to_string(data).unwrap_or_else(|_| "\"\"".to_string());
         let _ = chrome.evaluate_script(&format!(
             "window.__neura && window.__neura.setNewtabWallpaperData({})",
             json
         ));
+    }
+
+    pub fn push_quick_link_favicons_to_chrome(&self, chrome: &WebView) {
+        let domains: Vec<String> = self
+            .settings
+            .new_tab
+            .quick_links
+            .iter()
+            .map(|l| crate::utils::url::extract_domain(&l.url))
+            .filter(|d| !d.is_empty())
+            .collect();
+        let favicons = repositories::cached_favicon_data_for_domains(&self.conn, &domains);
+        let json = serde_json::to_string(&favicons).unwrap_or_else(|_| "{}".to_string());
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura && window.__neura.setQuickLinkFavicons({})",
+            json
+        ));
+    }
+
+    fn quick_links_match_domain(&self, domain: &str) -> bool {
+        let needle = domain.trim().to_ascii_lowercase();
+        let bare = needle.strip_prefix("www.").unwrap_or(&needle);
+        if bare.is_empty() {
+            return false;
+        }
+        self.settings.new_tab.quick_links.iter().any(|l| {
+            let host = crate::utils::url::extract_domain(&l.url).to_ascii_lowercase();
+            host.strip_prefix("www.").unwrap_or(&host) == bare
+        })
     }
 
     pub fn ad_blocker_site_excepted(&self, url: &str) -> bool {
@@ -486,75 +859,104 @@ impl AppState {
     }
 
     pub fn chrome_state_json(&self) -> String {
+        #[derive(serde::Serialize)]
+        struct ChromeStatePayload<'a> {
+            tabs: Vec<TabView<'a>>,
+            workspaces: &'a [crate::browser::workspace::Workspace],
+            workspace_tab_counts: HashMap<String, usize>,
+            active_tab_id: &'a Option<String>,
+            active_workspace_id: &'a str,
+            active_url: &'a str,
+            active_title: &'a str,
+            active_zoom: f64,
+            can_go_back: bool,
+            can_go_fwd: bool,
+            is_loading: bool,
+            settings: crate::config::ChromeAppSettings<'a>,
+            search_engines: &'a [crate::browser::search_engine::SearchEngine],
+            sidebar_collapsed: bool,
+            ai_open: bool,
+            app_open: bool,
+            app_panel_active: &'a Option<String>,
+            bookmarks: &'a [repositories::Bookmark],
+            bookmark_folders: &'a [repositories::BookmarkFolder],
+            bar_order: &'a [crate::ui::events::BarOrderRef],
+            history: &'a [repositories::HistoryEntry],
+            downloads: &'a [crate::browser::downloads::Download],
+            ai_key_status: CachedAiKeyStatus,
+            ad_blocker_active: bool,
+            ad_blocker_site_excepted: bool,
+            ad_blocker_builtin_excepted: bool,
+            ad_blocker_kills: u32,
+            requested_permissions: &'a HashMap<String, BTreeSet<String>>,
+            untranslatable_hosts: &'a HashSet<String>,
+            translatable_hosts: &'a HashSet<String>,
+        }
+
         let active_tab = self.tab_manager.active_tab();
         let workspace_tab_counts = self.tab_manager.workspace_tab_counts();
         let active_url = active_tab.map(|t| t.url.as_str()).unwrap_or("");
         let ad_blocker_active = self.settings.privacy.ad_blocker_enabled;
-        let ad_blocker_builtin_excepted =
-            !active_url.is_empty() && crate::adblock::is_builtin_exception(active_url);
-        let ad_blocker_site_excepted =
-            !active_url.is_empty() && self.ad_blocker_site_excepted(active_url);
-        let x_login_compat_active = active_tab
-            .map(|tab| self.x_login_compat(&tab.id, &tab.url))
-            .unwrap_or(false);
-        let tab_views: Vec<TabView> = self
+        let (ad_blocker_builtin_excepted, ad_blocker_site_excepted) = if let Some(host) = active_url
+            .contains("://")
+            .then(|| url::Url::parse(active_url).ok())
+            .flatten()
+            .and_then(|u| u.host_str().map(str::to_string))
+        {
+            let builtin = crate::adblock::is_builtin_exception_host(&host);
+            let excepted = builtin
+                || crate::adblock::host_matches_list(&host, self.ad_block_engine.exceptions())
+                || crate::adblock::host_matches_list(&host, &self.session_ad_block_exceptions);
+            (builtin, excepted)
+        } else {
+            (false, false)
+        };
+        let tabs: Vec<TabView> = self
             .tab_manager
             .active_workspace_tabs()
             .into_iter()
             .map(TabView::from)
             .collect();
-        let mut settings_value = serde_json::to_value(&self.settings).unwrap_or_default();
-        if let Some(nt) = settings_value
-            .get_mut("new_tab")
-            .and_then(|v| v.as_object_mut())
-        {
-            nt.insert(
-                "wallpaper_data".to_string(),
-                serde_json::Value::String(String::new()),
-            );
-        }
-        serde_json::to_string(&serde_json::json!({
-            "tabs": tab_views,
-            "workspaces": &self.tab_manager.workspaces,
-            "workspace_tab_counts": workspace_tab_counts,
-            "active_tab_id": self.tab_manager.active_tab_id,
-            "active_workspace_id": self.tab_manager.active_workspace_id,
-            "active_url": active_url,
-            "active_title": active_tab.map(|t| t.title.as_str()).unwrap_or(""),
-            "active_zoom": self.tab_manager.active_tab_id.as_ref().map(|id| tab_zoom(self, id)).unwrap_or(self.settings.appearance.zoom_level),
-            "can_go_back": active_tab.map(|t| t.nav_back()).unwrap_or(false),
-            "can_go_fwd": active_tab.map(|t| t.nav_forward()).unwrap_or(false),
-            "is_loading": active_tab.map(|t| t.status == crate::browser::tab::TabStatus::Loading).unwrap_or(false),
-            "settings": settings_value,
-            "search_engines": &self.cached_search_engines,
-            "sidebar_collapsed": self.sidebar_collapsed,
-            "ai_open": self.ai_sidebar_open,
-            "app_open": self.app_sidebar_open,
-            "app_panel_active": self.app_panel_active,
-            "bookmarks": &self.cached_bookmarks,
-            "bookmark_folders": &self.cached_bookmark_folders,
-            "bar_order": &self.bookmark_bar_order,
-            "history": &self.cached_history,
-            "downloads": &self.downloads.downloads,
-            "ai_key_status": {
-                "anthropic": keychain::has_api_key("anthropic"),
-                "anthropic_compatible": keychain::has_api_key("anthropic"),
-                "openai": keychain::has_api_key("openai"),
-                "openai_compatible": keychain::has_api_key("openai"),
-                "gemini": keychain::has_api_key("gemini"),
-                "gemini_compatible": keychain::has_api_key("gemini"),
-                "openrouter": keychain::has_api_key("openrouter"),
-            },
-            "ad_blocker_active": ad_blocker_active,
-            "ad_blocker_site_excepted": ad_blocker_site_excepted,
-            "ad_blocker_builtin_excepted": ad_blocker_builtin_excepted,
-            "ad_blocker_kills": self.adblock_page_kills,
-            "x_login_compat_active": x_login_compat_active,
-            "requested_permissions": &self.requested_permissions,
-            "untranslatable_hosts": &self.untranslatable_hosts,
-            "translatable_hosts": &self.translatable_hosts,
-        }))
-        .unwrap_or_default()
+        let payload = ChromeStatePayload {
+            tabs,
+            workspaces: &self.tab_manager.workspaces,
+            workspace_tab_counts,
+            active_tab_id: &self.tab_manager.active_tab_id,
+            active_workspace_id: &self.tab_manager.active_workspace_id,
+            active_url,
+            active_title: active_tab.map(|t| t.title.as_str()).unwrap_or(""),
+            active_zoom: self
+                .tab_manager
+                .active_tab_id
+                .as_ref()
+                .map(|id| tab_zoom(self, id))
+                .unwrap_or(self.settings.appearance.zoom_level),
+            can_go_back: active_tab.map(|t| t.nav_back()).unwrap_or(false),
+            can_go_fwd: active_tab.map(|t| t.nav_forward()).unwrap_or(false),
+            is_loading: active_tab
+                .map(|t| t.status == crate::browser::tab::TabStatus::Loading)
+                .unwrap_or(false),
+            settings: self.settings.for_chrome(),
+            search_engines: &self.cached_search_engines,
+            sidebar_collapsed: self.sidebar_collapsed,
+            ai_open: self.ai_sidebar_open,
+            app_open: self.app_sidebar_open,
+            app_panel_active: &self.app_panel_active,
+            bookmarks: &self.cached_bookmarks,
+            bookmark_folders: &self.cached_bookmark_folders,
+            bar_order: &self.bookmark_bar_order,
+            history: &self.cached_history,
+            downloads: &self.downloads.downloads,
+            ai_key_status: self.cached_ai_key_status,
+            ad_blocker_active,
+            ad_blocker_site_excepted,
+            ad_blocker_builtin_excepted,
+            ad_blocker_kills: self.adblock_page_kills,
+            requested_permissions: &self.requested_permissions,
+            untranslatable_hosts: &self.untranslatable_hosts,
+            translatable_hosts: &self.translatable_hosts,
+        };
+        serde_json::to_string(&payload).unwrap_or_default()
     }
 }
 
@@ -626,6 +1028,11 @@ pub enum TabAction {
     ContentGoForward,
     ReadClipboardForOmnibox,
     WriteClipboardText(String),
+    EditPageText {
+        tab_id: String,
+        editor_id: String,
+        action: PageTextEdit,
+    },
     ReloadContent {
         tab_id: String,
         url: String,
@@ -638,8 +1045,10 @@ pub enum TabAction {
         bypass_cache: bool,
     },
     RetryAbortedNav {
+        nav_id: u64,
+        retry_url: String,
         tab_id: String,
-        url: String,
+        delay_ms: u64,
     },
     NudgeContent {
         tab_id: String,
@@ -701,14 +1110,15 @@ pub enum TabAction {
         engine: String,
         region: String,
     },
+    /// Read Windows shell icons off the event loop thread (see `ChromeCommand::GetFileIcons`).
+    LoadFileIcons(Vec<String>),
     CacheFavicon {
         domain: String,
         favicon_url: String,
         page_url: String,
     },
     ResolvePermission {
-        origin: String,
-        key: String,
+        id: String,
         allow: bool,
     },
     SendReport(Box<crate::cloud::report::Report>),
@@ -792,6 +1202,20 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::OmniboxPaste => Some(TabAction::ReadClipboardForOmnibox),
         ChromeCommand::WriteClipboard { text } => Some(TabAction::WriteClipboardText(text)),
+        ChromeCommand::EditPageText {
+            tab_id,
+            editor_id,
+            action,
+        } => {
+            if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
+                return None;
+            }
+            Some(TabAction::EditPageText {
+                tab_id,
+                editor_id,
+                action,
+            })
+        }
         ChromeCommand::NewTab => {
             let tab_id;
             let url;
@@ -811,7 +1235,6 @@ pub fn handle_chrome_command(
             state.native_loads.remove(&id);
             state.native_nav_ids.remove(&id);
             state.history_last_saved.remove(&id);
-            state.x_login_compat_tabs.remove(&id);
             state.zoom_levels.remove(&id);
             state.push_state_to_chrome(chrome);
             let ws_id = state.tab_manager.active_workspace_id.clone();
@@ -898,7 +1321,6 @@ pub fn handle_chrome_command(
                 state.native_loads.remove(tab_id);
                 state.native_nav_ids.remove(tab_id);
                 state.history_last_saved.remove(tab_id);
-                state.x_login_compat_tabs.remove(tab_id);
                 state.zoom_levels.remove(tab_id);
             }
             state.push_state_to_chrome(chrome);
@@ -926,6 +1348,7 @@ pub fn handle_chrome_command(
             state.ai_sidebar_open = !state.ai_sidebar_open;
             if state.ai_sidebar_open {
                 state.app_sidebar_open = false;
+                state.refresh_ai_key_status();
             }
             state.push_state_to_chrome(chrome);
             Some(TabAction::SyncViews)
@@ -1014,12 +1437,15 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::AiProviderChange { provider } => {
             let provider = normalize_ai_provider(&provider).to_string();
+            let provider_changed = state.settings.ai.default_provider != provider;
             state.current_ai_provider = provider.clone();
             state.settings.ai.default_provider = provider.clone();
-            if !ai_model_matches_provider(&provider, &state.settings.ai.default_model) {
+            if (provider_changed && provider == "chatgpt")
+                || !ai_model_matches_provider(&provider, &state.settings.ai.default_model)
+            {
                 state.settings.ai.default_model = ai_model_for(&provider).to_string();
             }
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             None
         }
@@ -1033,7 +1459,7 @@ pub fn handle_chrome_command(
                 state.settings.ai.default_provider = provider.to_string();
             }
             state.settings.ai.default_model = model;
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             None
         }
@@ -1098,7 +1524,9 @@ pub fn handle_chrome_command(
             persist_ai_exchange(state, &session_id, &title, &query, &answer, Vec::new());
             None
         }
-        ChromeCommand::AiStop => None,
+        ChromeCommand::AiStop
+        | ChromeCommand::AiPause { .. }
+        | ChromeCommand::AiDecision { .. } => None,
         ChromeCommand::BookmarkAdd => {
             if let Some(tab) = state.tab_manager.active_tab() {
                 let url = tab.url.clone();
@@ -1340,7 +1768,6 @@ pub fn handle_chrome_command(
                     state,
                     chrome,
                 );
-                state.push_state_to_chrome(chrome);
             }
             None
         }
@@ -1375,12 +1802,9 @@ pub fn handle_chrome_command(
             handle_save_settings(key, value, state, chrome);
             if should_close_overlay {
                 state.chrome_overlay_open = false;
-                state.push_state_to_chrome(chrome);
                 return Some(TabAction::SyncViews);
             }
-            // Push state first so JS classes (e.g. show-bookmarks-bar) update immediately,
-            // then return SyncViews so layout/clip region also updates.
-            state.push_state_to_chrome(chrome);
+            // handle_save_settings already pushed the updated state to chrome.
             if needs_layout {
                 return Some(TabAction::SyncViews);
             }
@@ -1409,11 +1833,11 @@ pub fn handle_chrome_command(
             set_default_permission(permission, value, state, chrome)
         }
         ChromeCommand::PermissionDecision {
-            id: _,
+            id,
             origin,
             permission,
             decision,
-        } => permission_decision(origin, permission, decision, state, chrome),
+        } => permission_decision(id, origin, permission, decision, state, chrome),
         ChromeCommand::SendReport { message } => {
             tracing::info!(
                 target: "ventus::report",
@@ -1435,10 +1859,14 @@ pub fn handle_chrome_command(
         } => {
             let mut changed = false;
             if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
-                changed = tab.is_audio_playing != playing || tab.is_media_active != active;
-                tab.is_audio_playing = playing;
+                // Native WebView2 audio covers Web Audio API (AudioContext) which has no
+                // <audio>/<video> element; JS polling must not clear it.
+                let effective_playing = playing || tab.native_audio;
+                changed =
+                    tab.is_audio_playing != effective_playing || tab.is_media_active != active;
+                tab.is_audio_playing = effective_playing;
                 tab.is_media_active = active;
-                if active || playing {
+                if active || effective_playing {
                     tab.last_media_active_at = chrono::Utc::now().timestamp_millis();
                     tab.played_media = true;
                 }
@@ -1475,44 +1903,9 @@ pub fn handle_chrome_command(
             state.ad_block_engine.toggle_exception(&url);
             state.settings.privacy.ad_blocker_exceptions =
                 state.ad_block_engine.exceptions().to_vec();
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             Some(TabAction::RebuildContent { tab_id, url })
-        }
-        ChromeCommand::XLoginCompatibilityToggle => {
-            let (tab_id, url) = match state.tab_manager.active_tab() {
-                Some(tab) => (tab.id.clone(), tab.url.clone()),
-                None => return None,
-            };
-            if !is_x_url(&url) {
-                let _ = chrome.evaluate_script(
-                    "window.__neura && window.__neura.showError('Open x.com or twitter.com first')",
-                );
-                return None;
-            }
-            let enable = !state.x_login_compat_tabs.remove(&tab_id);
-            let action = if enable {
-                state.x_login_compat_tabs.insert(tab_id.clone());
-                navigate_current_tab("https://x.com/i/flow/login".to_string(), state, chrome)
-            } else {
-                reload_current_tab(state, chrome)
-            };
-            let message = if enable {
-                "X login compatibility is on for this tab"
-            } else {
-                "X login compatibility is off"
-            };
-            let message = serde_json::to_string(message).unwrap_or_default();
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showSuccess({message})"
-            ));
-            match action {
-                Some(TabAction::ContentNavigate(url))
-                | Some(TabAction::ReloadContent { url, .. }) => {
-                    Some(TabAction::RebuildContent { tab_id, url })
-                }
-                action => action,
-            }
         }
         ChromeCommand::AdBlockStats { killed } => {
             state.adblock_page_kills = killed;
@@ -1521,6 +1914,9 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::OpenSettings => {
             state.chrome_overlay_open = true;
+            if state.refresh_ai_key_status() {
+                state.push_state_to_chrome(chrome);
+            }
             Some(TabAction::SyncViews)
         }
         ChromeCommand::FocusAddressBar => {
@@ -1588,7 +1984,7 @@ pub fn handle_chrome_command(
                 .filter(|width| width.is_finite() && *width >= 0.0)
                 .filter(|_| !state.settings.appearance.reduce_motion);
             let _ = settings_store::set(&state.conn, "sidebar_mode", &next);
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             Some(TabAction::SyncViews)
         }
@@ -1721,10 +2117,17 @@ pub fn handle_chrome_command(
             let mut entries =
                 repositories::list_history_page(&state.conn, &q, offset, PAGE).unwrap_or_default();
             let has_more = entries.len() as i64 == PAGE;
-            if let Ok(favmap) = repositories::all_favicons(&state.conn) {
-                for e in entries.iter_mut() {
-                    let domain = crate::utils::url::extract_domain(&e.url);
-                    e.favicon = favmap.get(&domain).cloned();
+            if !entries.is_empty() {
+                let domains: Vec<String> = entries
+                    .iter()
+                    .map(|e| crate::utils::url::extract_domain(&e.url))
+                    .collect();
+                let favmap = repositories::favicons_for_domains(
+                    &state.conn,
+                    domains.iter().map(String::as_str),
+                );
+                for (e, domain) in entries.iter_mut().zip(domains.iter()) {
+                    e.favicon = favmap.get(&domain.to_ascii_lowercase()).cloned();
                 }
             }
             let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string());
@@ -1761,6 +2164,13 @@ pub fn handle_chrome_command(
                 engine,
                 region: state.settings.region.clone(),
             })
+        }
+        ChromeCommand::GetFileIcons { mut keys } => {
+            keys.retain(|k| !k.trim().is_empty());
+            keys.sort();
+            keys.dedup();
+            keys.truncate(64);
+            (!keys.is_empty()).then_some(TabAction::LoadFileIcons(keys))
         }
         ChromeCommand::OmniboxPick { q, url, shown } => {
             crate::browser::omnibox::learn(&state.conn, &mut state.omnibox, &q, &url, &shown);
@@ -1919,7 +2329,10 @@ pub fn handle_chrome_command(
                 state.settings.appearance.tab_layout,
                 crate::config::TabLayout::Vertical
             );
-            if is_auto_hide && !state.sidebar_auto_hide_open {
+            // No `!sidebar_auto_hide_open` check: if that flag ever goes stale, the edge would
+            // stop working for good. Opening an already-open sidebar does nothing in JS, and a
+            // pinned sidebar pushes content off the edge, so this event can't arrive then.
+            if is_auto_hide && !state.sidebar_pinned {
                 let _ = chrome.evaluate_script(
                     "window.__neura&&window.__neura.openSidebar&&window.__neura.openSidebar()",
                 );
@@ -1935,6 +2348,8 @@ pub fn handle_chrome_command(
             height,
             radius,
             flat_top,
+            border_rgb,
+            corner_alpha,
         } => {
             if visible && width > 0.0 && height > 0.0 {
                 state.suggestion_overlay_rects.insert(
@@ -1946,6 +2361,8 @@ pub fn handle_chrome_command(
                         height,
                         radius,
                         flat_top,
+                        border_rgb,
+                        corner_alpha,
                     },
                 );
             } else {
@@ -2070,10 +2487,11 @@ pub fn handle_chrome_command(
                 level: clamped,
             })
         }
-        ChromeCommand::ZoomReset => {
-            let Some(tab_id) = state.tab_manager.active_tab_id.clone() else {
-                return None;
-            };
+        ChromeCommand::ZoomReset { from_tab } => {
+            let tab_id = zoom_target(
+                state.tab_manager.active_tab_id.as_deref(),
+                from_tab.as_deref(),
+            )?;
             state.zoom_levels.remove(&tab_id);
             let level = state.settings.appearance.zoom_level;
             state.push_state_to_chrome(chrome);
@@ -2083,10 +2501,11 @@ pub fn handle_chrome_command(
             ));
             Some(TabAction::SetZoomFor { tab_id, level })
         }
-        ChromeCommand::ZoomDelta { delta } => {
-            let Some(tab_id) = state.tab_manager.active_tab_id.clone() else {
-                return None;
-            };
+        ChromeCommand::ZoomDelta { delta, from_tab } => {
+            let tab_id = zoom_target(
+                state.tab_manager.active_tab_id.as_deref(),
+                from_tab.as_deref(),
+            )?;
             let cur = tab_zoom(state, &tab_id);
             let next = ((cur + delta).clamp(0.25, 3.0) * 10.0).round() / 10.0;
             state.zoom_levels.insert(tab_id.clone(), next);
@@ -2103,7 +2522,7 @@ pub fn handle_chrome_command(
         ChromeCommand::ZoomGlobal { level } => {
             let clamped = (level.clamp(0.5, 1.5) * 10.0).round() / 10.0;
             state.settings.appearance.zoom_level = clamped;
-            let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+            state.save_settings();
             state.push_state_to_chrome(chrome);
             Some(TabAction::SetDefaultZoom(clamped))
         }
@@ -2197,6 +2616,7 @@ pub fn handle_chrome_command(
             );
             None
         }
+        ChromeCommand::ChatGptAccount { .. } | ChromeCommand::GetOllamaModels => None,
         ChromeCommand::GetAccountState => {
             state.push_account(chrome);
             None
@@ -2271,6 +2691,36 @@ fn finish_internal_nav(tab_id: &str, url: &str, state: &mut AppState, chrome: &W
     true
 }
 
+fn update_last_history_title(state: &mut AppState, tab_id: &str, clean_url: &str, title: &str) {
+    let title = title.trim();
+    if title.is_empty()
+        || title == clean_url
+        || title.starts_with("http://")
+        || title.starts_with("https://")
+    {
+        return;
+    }
+    let Some((saved_url, saved_id)) = state.history_last_saved.get(tab_id).cloned() else {
+        return;
+    };
+    if saved_url != clean_url {
+        return;
+    }
+    let unchanged = state
+        .cached_history
+        .iter()
+        .find(|e| e.id == saved_id)
+        .map(|e| e.title == title)
+        .unwrap_or(false);
+    if unchanged {
+        return;
+    }
+    let _ = repositories::update_history_title(&state.conn, saved_id, title);
+    if let Some(e) = state.cached_history.iter_mut().find(|e| e.id == saved_id) {
+        e.title = title.to_string();
+    }
+}
+
 fn clear_native_nav(state: &mut AppState, tab_id: &str) {
     state.native_loads.remove(tab_id);
     state.native_nav_ids.remove(tab_id);
@@ -2286,6 +2736,7 @@ fn clear_tab_recoveries(state: &mut AppState, tab_id: &str) {
 
 fn begin_user_nav(state: &mut AppState, chrome: &WebView, tab_id: &str) {
     clear_transient_chrome(state, chrome);
+    state.crash_reloads.remove(tab_id);
     clear_native_nav(state, tab_id);
     clear_tab_recoveries(state, tab_id);
     state.load_progress.remove(tab_id);
@@ -2442,16 +2893,41 @@ pub(crate) fn translate_probe_action(
 }
 
 fn translate_probe_js() -> String {
-    r#"(function(){if(!/^https?:$/.test(location.protocol))return;var host=location.hostname;if(!host)return;function post(cmd,silent){try{window.ipc.postMessage(JSON.stringify({cmd:cmd,host:host,silent:!!silent}));}catch(e){}}function avail(){if(window.__ventusTransAvailable)return;window.__ventusTransAvailable=true;post('translate_available',false);}function unavail(){if(window.__ventusTransUnavail)return;window.__ventusTransUnavail=true;post('translate_unavailable',true);}function allows(s){return String(s||'').split(/\s+/).some(function(tok){tok=tok.trim();return tok==='*'||tok==='https:'||tok.indexOf('https://*')===0||tok.indexOf('google.com')>=0||tok.indexOf('gstatic.com')>=0||tok.indexOf('googleapis.com')>=0;});}function dir(policy,name){var parts=String(policy||'').toLowerCase().split(';');for(var i=0;i<parts.length;i++){var seg=parts[i].trim();if(!seg)continue;var sp=seg.search(/\s/);var key=sp<0?seg:seg.slice(0,sp);if(key===name)return sp<0?'':seg.slice(sp+1).trim();}return null;}function blocks(csp){return String(csp||'').split(',').some(function(policy){var s=dir(policy,'script-src-elem')||dir(policy,'script-src')||dir(policy,'default-src');return s!=null&&!allows(s);});}function metaBlocked(){try{var nt=document.querySelector('meta[name="google"][content*="notranslate" i]');if(nt)return true;var html=document.documentElement;if(html&&String(html.getAttribute('translate')||'').toLowerCase()==='no')return true;var metas=document.querySelectorAll('meta[http-equiv]');for(var i=0;i<metas.length;i++){if(String(metas[i].getAttribute('http-equiv')||'').toLowerCase()==='content-security-policy'&&blocks(metas[i].getAttribute('content')||''))return true;}}catch(e){}return false;}if(metaBlocked()){unavail();return;}if(window.__ventusTransReady||document.querySelector('.goog-te-combo')){avail();return;}if(window.__ventusTransProbeStarted)return;window.__ventusTransProbeStarted=true;function waitCombo(limit){var n=0,t=setInterval(function(){n++;if(document.querySelector('.goog-te-combo')){clearInterval(t);avail();return;}if(n>limit){clearInterval(t);unavail();}},200);}function start(){if(document.visibilityState&&document.visibilityState==='hidden'){document.addEventListener('visibilitychange',function onv(){if(document.visibilityState!=='hidden'){document.removeEventListener('visibilitychange',onv);start();}});return;}if(metaBlocked()){unavail();return;}if(window.__ventusTransReady||document.querySelector('.goog-te-combo')){avail();return;}var d=document.getElementById('ventus_gt_element');if(!d){d=document.createElement('div');d.id='ventus_gt_element';d.style.display='none';(document.body||document.documentElement).appendChild(d);}if(!document.getElementById('ventus_gt_style')){var st=document.createElement('style');st.id='ventus_gt_style';st.textContent='.goog-te-banner-frame,.skiptranslate{display:none!important}body{top:0!important}';(document.head||document.documentElement).appendChild(st);}try{document.addEventListener('securitypolicyviolation',function(e){if(e&&String(e.blockedURI||'').indexOf('translate.google')>=0)unavail();});}catch(e){}window.googleTranslateElementInit=function(){try{new google.translate.TranslateElement({pageLanguage:'auto',autoDisplay:false},'ventus_gt_element');}catch(e){unavail();return;}window.__ventusTransReady=true;waitCombo(25);};if(!document.getElementById('ventus_gt_script')){var s=document.createElement('script');s.id='ventus_gt_script';s.onerror=function(){unavail();};s.src='https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';(document.head||document.documentElement).appendChild(s);setTimeout(function(){if(!window.__ventusTransReady&&!document.querySelector('.goog-te-combo'))unavail();},6500);}else{waitCombo(25);}}var idle=window.requestIdleCallback?function(fn){window.requestIdleCallback(fn,{timeout:2500});}:function(fn){setTimeout(fn,1500);};idle(start);})();"#
-        .to_string()
+    // Page eligibility is local. Loading the provider here would access page state
+    // and create third-party frames on ordinary navigations.
+    r#"(() => {
+      if (window.top !== window || self.origin === "null" || !/^https?:$/.test(location.protocol)) return;
+      const policies = document.querySelectorAll('meta[http-equiv="Content-Security-Policy" i]');
+      const blocked = Array.from(policies).some(meta => meta.content.split(',').some(policy => {
+        const directives = policy.toLowerCase().split(';').map(d => d.trim().split(/\s+/));
+        const sources = ['script-src-elem', 'script-src', 'default-src']
+          .map(name => directives.find(d => d[0] === name)).find(Boolean);
+        return sources && !sources.slice(1).some(s => s === '*' || s === 'https:' ||
+          s.startsWith('https://*') || /google\.com|gstatic\.com|googleapis\.com/.test(s));
+      }));
+      const excluded = document.querySelector('meta[name="google"][content*="notranslate" i], html[translate="no" i]');
+      window.ipc?.postMessage(JSON.stringify({
+        cmd: blocked || excluded ? 'translate_unavailable' : 'translate_available',
+        host: location.hostname, silent: true
+      }));
+    })();"#.to_string()
 }
 
 fn translate_js(lang: &str) -> String {
     if lang == "__original__" {
-        return r#"(function(){var ex='=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';document.cookie='googtrans'+ex;document.cookie='googtrans'+ex+';domain='+location.hostname;document.cookie='googtrans'+ex+';domain=.'+location.hostname;location.reload();})();"#.to_string();
+        return r#"(() => {
+          if (window.top !== window || self.origin === "null" || !/^https?:$/.test(location.protocol)) return;
+          const expired = 'googtrans=; Max-Age=0; Path=/';
+          document.cookie = expired;
+          const labels = location.hostname.split('.');
+          for (let i = 0; i < labels.length - 1; i++) {
+            document.cookie = expired + '; Domain=' + labels.slice(i).join('.');
+          }
+          location.reload();
+        })();"#.to_string();
     }
     let lang_json = serde_json::to_string(lang).unwrap_or_else(|_| "\"en\"".into());
-    let prefix = r#"(function(){var lang="#;
+    let prefix = r#"(function(){if(window.top!==window||self.origin==="null"||!/^https?:$/.test(location.protocol))return;var lang="#;
     let suffix = r#";function post(cmd){try{window.ipc.postMessage(JSON.stringify({cmd:cmd,host:location.hostname}));}catch(e){}}function avail(){window.__ventusTransAvailable=true;post('translate_available');}function unavail(){if(window.__ventusTransUnavail)return;window.__ventusTransUnavail=true;post('translate_unavailable');}function drive(){var c=document.querySelector('.goog-te-combo');if(!c)return false;c.value=lang;c.dispatchEvent(new Event('change'));avail();return true;}if(window.__ventusTransReady){if(!drive())unavail();return;}var d=document.getElementById('ventus_gt_element');if(!d){d=document.createElement('div');d.id='ventus_gt_element';d.style.display='none';(document.body||document.documentElement).appendChild(d);}if(!document.getElementById('ventus_gt_style')){var st=document.createElement('style');st.id='ventus_gt_style';st.textContent='.goog-te-banner-frame,.skiptranslate{display:none!important}body{top:0!important}';(document.head||document.documentElement).appendChild(st);}try{document.addEventListener('securitypolicyviolation',function(e){if(e&&(''+e.blockedURI).indexOf('translate.google')>=0)unavail();});}catch(e){}window.googleTranslateElementInit=function(){try{new google.translate.TranslateElement({pageLanguage:'auto',autoDisplay:false},'ventus_gt_element');}catch(e){unavail();return;}window.__ventusTransReady=true;var n=0,t=setInterval(function(){n++;if(drive()){clearInterval(t);return;}if(n>50){clearInterval(t);unavail();}},200);};if(!document.getElementById('ventus_gt_script')){var s=document.createElement('script');s.id='ventus_gt_script';s.onerror=function(){unavail();};s.src='https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit';(document.head||document.documentElement).appendChild(s);}else{var m=0,t2=setInterval(function(){m++;if(drive()){clearInterval(t2);return;}if(m>50){clearInterval(t2);unavail();}},200);}})();"#;
     format!("{prefix}{lang_json}{suffix}")
 }
@@ -2529,6 +3005,15 @@ pub fn tab_zoom(state: &AppState, id: &str) -> f64 {
     effective_tab_zoom(&state.zoom_levels, state.settings.appearance.zoom_level, id)
 }
 
+/// The tab a zoom request acts on. A page may only zoom while its own tab is on screen; app
+/// panels zoom the active tab.
+fn zoom_target(active: Option<&str>, from_tab: Option<&str>) -> Option<String> {
+    let active = active?;
+    from_tab
+        .is_none_or(|from| from == active || from.starts_with("__app__:"))
+        .then(|| active.to_string())
+}
+
 fn effective_tab_zoom(zoom_levels: &HashMap<String, f64>, default_zoom: f64, id: &str) -> f64 {
     zoom_levels.get(id).copied().unwrap_or(default_zoom)
 }
@@ -2572,6 +3057,7 @@ pub(crate) fn same_nav(expected: &str, actual: &str) -> bool {
         return false;
     };
     host_key(a.host_str()) == host_key(b.host_str())
+        && a.port() == b.port()
         && a.path() == b.path()
         && a.query() == b.query()
 }
@@ -2639,7 +3125,7 @@ pub(crate) fn finalize_completed_load(state: &mut AppState, chrome: &WebView, ta
     if let Some(tab) = state.tab_manager.get_tab(tab_id) {
         state.load_recoveries.remove(&load_key(tab_id, &tab.url));
     }
-    state.crash_reloads.remove(tab_id);
+    clear_crash_reloads(state, tab_id);
     state.fresh_abort_retries.remove(tab_id);
     state.native_loads.remove(tab_id);
     state.native_nav_ids.remove(tab_id);
@@ -2730,6 +3216,15 @@ fn recover_loading_tab(
         "recover_loading_tab: stall/failure detected"
     );
 
+    if failed && uses_ip_certificate_interstitial(&recover_url, error_code) {
+        // WebView2 shows its TLS warning after NavigationCompleted returns.
+        clear_loading_favicon_if_host_changed(state, &tab_id, &recover_url);
+        state
+            .tab_manager
+            .replace_tab_nav(&tab_id, &recover_url, "Certificate warning");
+        return stop_failed_load(state, chrome, &tab_id, &key);
+    }
+
     // A load that has reported real progress is alive and already painting. Heavy sites
     // (YouTube, GitHub, Gmail) routinely render well before their navigation's final
     // "completed" signal arrives — especially under memory pressure with several tabs
@@ -2741,10 +3236,11 @@ fn recover_loading_tab(
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
-    // Background tab still spinning: don't throw the in-flight load away. Dropping it
-    // forces a full reload from scratch when the user returns (under even more pressure).
-    // Stop tracking it but keep the WebView — it finishes loading on its own.
-    if !active {
+    // Background tab still spinning: if it already committed (>0%) line above stopped the
+    // spinner; if it is uncommitted with an in-flight native navigation, let it fall through
+    // to the patient background in-flight recovery below instead of abandoning it on a brief
+    // tab switch. Otherwise stop tracking without disturbing the active tab.
+    if !active && (failed || !state.native_nav_ids.contains_key(&tab_id)) {
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
@@ -2770,78 +3266,19 @@ fn recover_loading_tab(
         // commit while its network request is very much alive. The decisive signal is whether
         // a NATIVE NAVIGATION is still in flight: `native_nav_ids` holds the tab between
         // NavigationStarting and NavigationCompleted/Failed.
-        let in_flight = state.native_nav_ids.contains_key(&tab_id);
+        let in_flight = state.native_nav_ids.get(&tab_id).is_some_and(|id| *id != 0);
 
         if in_flight {
-            if active {
-                state.load_recoveries.insert(key.clone(), tries + 1);
-                if tries == 0 {
-                    return Some(TabAction::NudgeContent {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                if tries == 1 {
-                    state.load_progress.insert(tab_id.clone(), 0.0);
-                    return Some(TabAction::ReloadContent {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                // Still no commit, but WebView2 reports the navigation is in flight — the
-                // connection is alive, just slow (heavy site, cold network, many tabs competing
-                // for CPU/RAM). Rebuilding here would abort that live load and is exactly what
-                // makes pages "stick" under many open tabs. Stay patient like the background
-                // path; WebView2 fires Completed/Failed on its own. Give up only after the
-                // patience ceiling, and even then keep the live connection (no rebuild).
-                if tries < IN_FLIGHT_PATIENT_TRIES {
-                    tracing::info!(
-                        target: "ventus::nav",
-                        tab = %tab_id,
-                        url = %recover_url,
-                        tries,
-                        "recover: active uncommitted but still in-flight — staying patient (NOT rebuilding a live connection)"
-                    );
-                    return Some(TabAction::ExtendLoadWatch {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                return stop_failed_load(state, chrome, &tab_id, &key);
-            }
-            if tries < IN_FLIGHT_PATIENT_TRIES {
-                state.load_recoveries.insert(key, tries + 1);
-                if tries == 1 {
-                    tracing::info!(
-                        target: "ventus::nav",
-                        tab = %tab_id,
-                        url = %recover_url,
-                        "recover: in-flight 12 s with 0 bytes — soft reload to clear stuck WebView2 state"
-                    );
-                    return Some(TabAction::ReloadContent {
-                        tab_id,
-                        url: recover_url,
-                    });
-                }
-                tracing::info!(
-                    target: "ventus::nav",
-                    tab = %tab_id,
-                    url = %recover_url,
-                    tries,
-                    "recover: uncommitted but navigation still in-flight — staying patient (NOT rebuilding, which would abort the live connection)"
-                );
-                return Some(TabAction::ExtendLoadWatch {
-                    tab_id,
-                    url: recover_url,
-                });
-            }
-            tracing::info!(
-                target: "ventus::nav",
-                tab = %tab_id,
-                url = %recover_url,
+            if let Some(action) = recover_uncommitted_in_flight(
+                state,
+                tab_id.clone(),
+                recover_url.clone(),
+                &key,
+                active,
                 tries,
-                "recover: uncommitted but still in-flight past patience ceiling — stopping spinner, keeping the live connection (no rebuild)"
-            );
+            ) {
+                return Some(action);
+            }
             return stop_failed_load(state, chrome, &tab_id, &key);
         }
 
@@ -2978,58 +3415,79 @@ fn crash_reload_aborted_nav(
     state: &mut AppState,
     tab_id: &str,
     clean_url: &str,
+    retry_url: &str,
 ) -> Option<TabAction> {
-    let recent = state
-        .last_subprocess_crash
-        .map(|t| t.elapsed().as_millis() < CRASH_RELOAD_WINDOW_MS)
-        .unwrap_or(false);
-    if !recent {
-        return None;
-    }
-    if state.tab_manager.active_tab_id.as_deref() != Some(tab_id) {
+    let loading = state
+        .tab_manager
+        .get_tab(tab_id)
+        .is_some_and(|tab| tab.status == crate::browser::tab::TabStatus::Loading);
+    if !loading {
         return None;
     }
     if clean_url.trim().is_empty() || !clean_url.starts_with("http") {
         return None;
     }
+    let nav_id = *state.native_nav_ids.get(tab_id)?;
     let count = state.crash_reloads.get(tab_id).copied().unwrap_or(0);
     if count >= CRASH_RELOAD_MAX {
         return None;
     }
-    state.last_subprocess_crash = None;
     state.crash_reloads.insert(tab_id.to_string(), count + 1);
     state.load_progress.insert(tab_id.to_string(), 0.0);
+    state
+        .native_loads
+        .insert(tab_id.to_string(), clean_url.to_string());
+
     tracing::info!(
         target: "ventus::nav",
         tab = %tab_id,
         url = %crate::utils::url::log_url(clean_url),
         attempt = count + 1,
-        "crash-abort recovery: reloading navigation aborted by a subprocess crash"
+        delay_ms = CRASH_RELOAD_DELAY_MS,
+        "crash-abort recovery: scheduling delayed reload after subprocess crash"
     );
-    Some(TabAction::ReloadContent {
+    Some(TabAction::RetryAbortedNav {
+        nav_id,
         tab_id: tab_id.to_string(),
-        url: clean_url.to_string(),
+        retry_url: retry_url.to_owned(),
+        delay_ms: CRASH_RELOAD_DELAY_MS,
     })
 }
 
-fn crash_starved(active: bool, url: &str, reloads: u8, since_crash_ms: Option<u128>) -> bool {
-    active
-        && url.starts_with("http")
-        && reloads < CRASH_RELOAD_MAX
-        && since_crash_ms
-            .map(|ms| ms < CRASH_RELOAD_WINDOW_MS)
-            .unwrap_or(false)
+fn lost_files_reload(state: &mut AppState, tab_id: &str) -> Option<TabAction> {
+    // The page only asks; a real crash just now is what allows it.
+    let crashed = state
+        .network_crash_age(tab_id)
+        .is_some_and(|age| age < LOST_FILES_REPORT_WINDOW);
+    let count = state.crash_reloads.get(tab_id).copied().unwrap_or(0);
+    let url = state.tab_manager.get_tab(tab_id)?.url.clone();
+    if !crashed || count >= CRASH_RELOAD_MAX || !url.starts_with("http") {
+        return None;
+    }
+    state.crash_reloads.insert(tab_id.to_string(), count + 1);
+    tracing::warn!(
+        target: "ventus::autolog",
+        tab = %tab_id,
+        url = %crate::utils::url::log_url(&url),
+        attempt = count + 1,
+        "network process crash cost this page some files, reloading it"
+    );
+    Some(TabAction::UserReload {
+        tab_id: tab_id.to_string(),
+        url,
+        bypass_cache: false,
+    })
 }
 
-fn load_starved_by_crash(state: &AppState, tab_id: &str, url: &str) -> bool {
-    crash_starved(
-        state.tab_manager.active_tab_id.as_deref() == Some(tab_id),
-        url,
-        state.crash_reloads.get(tab_id).copied().unwrap_or(0),
-        state
-            .last_subprocess_crash
-            .map(|at| at.elapsed().as_millis()),
-    )
+/// A finished load ends the retry count, unless crashes are still happening: a page that
+/// crashes the network process every time it loads must not reload forever.
+fn clear_crash_reloads(state: &mut AppState, tab_id: &str) {
+    let recent = state
+        .network_crash_age(tab_id)
+        .is_some_and(|age| age < CRASH_RELOAD_COOLDOWN);
+    if !recent {
+        state.crash_reloads.remove(tab_id);
+    }
 }
 
 fn nav_superseded(current: Option<&String>, aborted: &str) -> bool {
@@ -3042,17 +3500,19 @@ fn retry_fresh_aborted_nav(
     state: &mut AppState,
     tab_id: &str,
     clean_url: &str,
+    retry_url: &str,
 ) -> Option<TabAction> {
     if state.tab_manager.active_tab_id.as_deref() != Some(tab_id) {
         return None;
     }
-    if clean_url.trim().is_empty() || !clean_url.starts_with("http") {
+    if !clean_url.starts_with("http") && !clean_url.starts_with("blob:") {
         return None;
     }
     let committed = state.load_progress.get(tab_id).copied().unwrap_or(0.0) > 0.0;
     if committed {
         return None;
     }
+    let nav_id = *state.native_nav_ids.get(tab_id)?;
     let count = state.fresh_abort_retries.get(tab_id).copied().unwrap_or(0);
     if count >= FRESH_ABORT_RETRY_MAX {
         return None;
@@ -3068,10 +3528,74 @@ fn retry_fresh_aborted_nav(
         attempt = count + 1,
         "fresh-abort recovery: first navigation aborted before committing, retrying unless it was a download"
     );
-    state.native_nav_ids.remove(tab_id);
+
     Some(TabAction::RetryAbortedNav {
+        nav_id,
         tab_id: tab_id.to_string(),
-        url: clean_url.to_string(),
+        retry_url: retry_url.to_owned(),
+        delay_ms: ABORT_RETRY_DELAY_MS,
+    })
+}
+
+fn aborted_nav_retry_action(
+    state: &AppState,
+    tab_id: String,
+    nav_id: u64,
+    retry_url: String,
+) -> Option<TabAction> {
+    if state.native_nav_ids.get(&tab_id) != Some(&nav_id)
+        || !state
+            .tab_manager
+            .get_tab(&tab_id)
+            .is_some_and(|tab| tab.status == crate::browser::tab::TabStatus::Loading)
+    {
+        return None;
+    }
+    tracing::info!(target: "ventus::nav", tab = %tab_id, "retrying interrupted navigation");
+    Some(TabAction::ReloadContent {
+        tab_id,
+        url: retry_url,
+    })
+}
+
+fn recover_uncommitted_in_flight(
+    state: &mut AppState,
+    tab_id: String,
+    recover_url: String,
+    key: &str,
+    active: bool,
+    tries: u8,
+) -> Option<TabAction> {
+    let log_url = crate::utils::url::log_url(&recover_url);
+    if tries >= IN_FLIGHT_PATIENT_TRIES {
+        tracing::info!(
+            target: "ventus::nav",
+            tab = %tab_id,
+            url = %log_url,
+            active,
+            tries,
+            "recover: uncommitted but still in-flight past patience ceiling — stopping spinner, keeping the live connection (no rebuild)"
+        );
+        return None;
+    }
+    state.load_recoveries.insert(key.to_string(), tries + 1);
+    if active && tries == 0 {
+        return Some(TabAction::NudgeContent {
+            tab_id,
+            url: recover_url,
+        });
+    }
+    tracing::info!(
+        target: "ventus::nav",
+        tab = %tab_id,
+        url = %log_url,
+        active,
+        tries,
+        "recover: uncommitted but navigation still in-flight — staying patient (NOT rebuilding, which would abort the live connection)"
+    );
+    Some(TabAction::ExtendLoadWatch {
+        tab_id,
+        url: recover_url,
     })
 }
 
@@ -3089,8 +3613,10 @@ fn finish_download_nav(
     let has_page = clean_source.starts_with("http") || clean_source.starts_with("file:");
     let loading = tab.status == crate::browser::tab::TabStatus::Loading;
     // A page can also start a download while it keeps showing or loading its own document.
-    let navigated =
-        loading && (!has_page || !same_nav(&tab.url, &clean_source) || same_nav(&tab.url, &url));
+    // The aborted load may already have stopped the spinner with the tab still on the file's address.
+    let left_on_file = has_page && same_nav(&tab.url, &url) && !same_nav(&url, &clean_source);
+    let navigated = left_on_file
+        || loading && (!has_page || !same_nav(&tab.url, &clean_source) || same_nav(&tab.url, &url));
     if !navigated {
         return None;
     }
@@ -3209,6 +3735,15 @@ fn canceled_nav_status(status: i32) -> bool {
     )
 }
 
+fn uses_ip_certificate_interstitial(url: &str, status: i32) -> bool {
+    // WebView2 reports certificate failures with statuses 1 through 5.
+    (1..=5).contains(&status)
+        && url::Url::parse(url).is_ok_and(|url| {
+            url.scheme() == "https"
+                && matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+        })
+}
+
 fn web_security_signature(
     settings: &AppSettings,
 ) -> (Option<String>, SecureDnsMode, bool, bool, bool, bool, bool) {
@@ -3274,7 +3809,7 @@ fn set_site_permission(
         .privacy
         .site_permissions
         .insert(origin.clone(), perms);
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
     state.push_state_to_chrome(chrome);
     let _ = chrome
         .evaluate_script("window.__neura && window.__neura.showSuccess('Site permission saved')");
@@ -3314,7 +3849,7 @@ fn set_default_permission(
         );
         return None;
     }
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
     state.push_state_to_chrome(chrome);
     let _ = chrome.evaluate_script(
         "window.__neura && window.__neura.showSuccess('Default permission saved')",
@@ -3613,6 +4148,7 @@ fn trim_report_text(text: &str, max: usize) -> String {
 }
 
 fn permission_decision(
+    id: String,
     origin: String,
     permission: String,
     decision: String,
@@ -3633,17 +4169,13 @@ fn permission_decision(
                     .unwrap_or_default();
                 if perms.set(&permission, if allow { "allow" } else { "block" }) {
                     state.settings.privacy.site_permissions.insert(norm, perms);
-                    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+                    state.save_settings();
                     state.push_state_to_chrome(chrome);
                 }
             }
         }
     }
-    Some(TabAction::ResolvePermission {
-        origin,
-        key: permission,
-        allow,
-    })
+    Some(TabAction::ResolvePermission { id, allow })
 }
 
 /// Sends the update download's current state (downloading or ready) to the chrome UI.
@@ -3761,12 +4293,8 @@ fn import_passwords_csv(state: &AppState, chrome: &WebView) {
 }
 
 fn push_passwords_list(state: &AppState, chrome: &WebView) {
-    let creds = passwords::list(&state.conn, &state.pwd_key).unwrap_or_default();
-    let items: Vec<serde_json::Value> = creds
-        .iter()
-        .map(|c| serde_json::json!({"id": c.id, "origin": c.origin, "username": c.username}))
-        .collect();
-    let json = serde_json::to_string(&items).unwrap_or_default();
+    let creds = passwords::list_metadata(&state.conn).unwrap_or_default();
+    let json = serde_json::to_string(&creds).unwrap_or_else(|_| "[]".to_string());
     let _ = chrome.evaluate_script(&format!(
         "window.__neura && window.__neura.setPasswords({})",
         json
@@ -3812,7 +4340,9 @@ pub fn handle_app_event_inner(
             ));
             None
         }
-        AppEvent::SaveSession { .. } => None,
+        AppEvent::SaveSession { .. }
+        | AppEvent::ChatGptAccountState(..)
+        | AppEvent::OllamaModels(_) => None,
         AppEvent::AppPanelSleep { .. } => None,
         AppEvent::PwdRevealVerified { id, error } => {
             match error {
@@ -3853,7 +4383,12 @@ pub fn handle_app_event_inner(
             let _ = chrome.evaluate_script(js);
             None
         }
-        AppEvent::PermissionPrompt { id, origin, key } => {
+        AppEvent::PermissionPrompt {
+            id,
+            tab_id,
+            origin,
+            key,
+        } => {
             if origin.is_empty() || !valid_site_permission_key(&key) {
                 return None;
             }
@@ -3864,8 +4399,9 @@ pub fn handle_app_event_inner(
                 "permission prompt"
             );
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura&&window.__neura.showPermissionPrompt({},{},{})",
+                "window.__neura&&window.__neura.showPermissionPrompt({},{},{},{})",
                 serde_json::to_string(&id).unwrap_or_default(),
+                serde_json::to_string(&tab_id).unwrap_or_default(),
                 serde_json::to_string(&origin).unwrap_or_default(),
                 serde_json::to_string(&key).unwrap_or_default(),
             ));
@@ -3881,11 +4417,6 @@ pub fn handle_app_event_inner(
                 .map(|tab| tab.status == crate::browser::tab::TabStatus::Loading)
                 .unwrap_or(false);
             let clean_url = crate::utils::url::clean_tracking_url(&url);
-            let restore_x_protections =
-                state.x_login_compat_tabs.contains(&tab_id) && !is_x_auth_url(&clean_url);
-            if restore_x_protections {
-                state.x_login_compat_tabs.remove(&tab_id);
-            }
             match take_pending(state, &tab_id, &clean_url) {
                 PendingNav::Match => {
                     state
@@ -3925,12 +4456,6 @@ pub fn handle_app_event_inner(
                 ));
             }
             state.push_state_to_chrome(chrome);
-            if restore_x_protections && !clean_url.starts_with("neura://") {
-                return Some(TabAction::RebuildContent {
-                    tab_id,
-                    url: clean_url,
-                });
-            }
             None
         }
         AppEvent::ContentLoadStart {
@@ -3972,7 +4497,12 @@ pub fn handle_app_event_inner(
                 .unwrap_or(false);
             let current_match = track_url && !cur.is_empty() && same_nav(&cur, &clean_url);
             if let Some(expected) = state.pending_nav_urls.get(&tab_id) {
-                if !same_nav(expected, &clean_url) && !redirect_start {
+                let superseding_start = native
+                    && state
+                        .native_nav_ids
+                        .get(&tab_id)
+                        .is_some_and(|id| *id != 0 && nav_id > *id);
+                if !same_nav(expected, &clean_url) && !redirect_start && !superseding_start {
                     return None;
                 }
             }
@@ -4009,15 +4539,14 @@ pub fn handle_app_event_inner(
                     .insert(tab_id.clone(), clean_url.clone());
                 state.tab_manager.visit_tab(&tab_id, &clean_url, "");
             }
-            if native && track_url {
+            if track_url {
                 state.native_loads.insert(tab_id.clone(), clean_url.clone());
                 if nav_id != 0 {
                     state.native_nav_ids.insert(tab_id.clone(), nav_id);
                 }
             }
             // Clear per-tab history tracker so a reload / re-navigate to the same URL
-            // produces a new entry. Non-native (SPA) load-starts also clear it so that
-            // a pushState to a new URL is treated as a fresh navigation.
+            // produces a new entry.
             if track_url {
                 state.history_last_saved.remove(&tab_id);
             }
@@ -4044,10 +4573,10 @@ pub fn handle_app_event_inner(
                     "window.__neura && window.__neura.updateNavState({},{},true)",
                     back, fwd
                 ));
-            }
-            if !was_loading {
-                let _ =
-                    chrome.evaluate_script("window.__neura && window.__neura.startLoadProgress()");
+                if !was_loading {
+                    let _ = chrome
+                        .evaluate_script("window.__neura && window.__neura.startLoadProgress()");
+                }
             }
             state.push_state_to_chrome(chrome);
             None
@@ -4060,11 +4589,10 @@ pub fn handle_app_event_inner(
         } => {
             let clean_url = crate::utils::url::clean_tracking_url(&url);
             let clean_start = crate::utils::url::clean_tracking_url(&start_url);
-            let same_id = match state.native_nav_ids.get(&tab_id).copied() {
-                Some(id) if nav_id == 0 || id != nav_id => return None,
-                Some(_) => true,
-                None => false,
-            };
+            if state.is_stale_nav_id(&tab_id, nav_id) {
+                return None;
+            }
+            let same_id = state.native_nav_ids.contains_key(&tab_id);
             if let Some(expected) = state.native_loads.get(&tab_id) {
                 if !clean_start.trim().is_empty()
                     && !same_id
@@ -4106,14 +4634,7 @@ pub fn handle_app_event_inner(
             if let Some(tab) = state.tab_manager.get_tab(&tab_id) {
                 state.load_recoveries.remove(&load_key(&tab_id, &tab.url));
             }
-            let starved = load_starved_by_crash(state, &tab_id, &clean_url);
-            if starved {
-                let count = state.crash_reloads.get(&tab_id).copied().unwrap_or(0);
-                state.crash_reloads.insert(tab_id.clone(), count + 1);
-                state.last_subprocess_crash = None;
-            } else {
-                state.crash_reloads.remove(&tab_id);
-            }
+            clear_crash_reloads(state, &tab_id);
             state.fresh_abort_retries.remove(&tab_id);
             state.native_loads.remove(&tab_id);
             state.native_nav_ids.remove(&tab_id);
@@ -4154,18 +4675,6 @@ pub fn handle_app_event_inner(
                     chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
             }
             state.push_state_to_chrome(chrome);
-            if starved {
-                tracing::warn!(
-                    target: "ventus::autolog",
-                    tab = %tab_id,
-                    url = %crate::utils::url::log_url(&clean_url),
-                    "page finished loading while the network process was restarting — reloading so its styles and scripts arrive"
-                );
-                return Some(TabAction::ReloadContent {
-                    tab_id,
-                    url: clean_url,
-                });
-            }
             translate_probe_action(&tab_id, &clean_url, state)
         }
         AppEvent::ContentLoadProgress {
@@ -4227,14 +4736,7 @@ pub fn handle_app_event_inner(
                 state.native_loads.remove(&tab_id);
                 state.native_nav_ids.remove(&tab_id);
                 state.load_recoveries.remove(&load_key(&tab_id, &clean_url));
-                let starved = load_starved_by_crash(state, &tab_id, &clean_url);
-                if starved {
-                    let count = state.crash_reloads.get(&tab_id).copied().unwrap_or(0);
-                    state.crash_reloads.insert(tab_id.clone(), count + 1);
-                    state.last_subprocess_crash = None;
-                } else {
-                    state.crash_reloads.remove(&tab_id);
-                }
+                clear_crash_reloads(state, &tab_id);
                 state.load_progress.remove(&tab_id);
                 if let Some(started) = state.nav_started_at.remove(&tab_id) {
                     let dur_ms = started.elapsed().as_millis() as u64;
@@ -4267,18 +4769,6 @@ pub fn handle_app_event_inner(
                         .evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
                 }
                 state.push_state_to_chrome(chrome);
-                if starved {
-                    tracing::warn!(
-                        target: "ventus::autolog",
-                        tab = %tab_id,
-                        url = %crate::utils::url::log_url(&clean_url),
-                        "page finished loading while the network process was restarting — reloading so its styles and scripts arrive"
-                    );
-                    return Some(TabAction::ReloadContent {
-                        tab_id,
-                        url: clean_url,
-                    });
-                }
                 return None;
             }
             None
@@ -4286,31 +4776,16 @@ pub fn handle_app_event_inner(
         AppEvent::ContentLoadStalled { tab_id, url, .. } => {
             recover_loading_tab(tab_id, url, false, 0, state, chrome)
         }
-        AppEvent::ContentSpaStalled { tab_id, url, .. } => {
-            let still_loading = state
-                .tab_manager
-                .get_tab(&tab_id)
-                .map(|tab| tab.status == crate::browser::tab::TabStatus::Loading)
-                .unwrap_or(false);
-            if !still_loading || state.native_nav_ids.contains_key(&tab_id) {
-                return None;
-            }
-            let key = load_key(&tab_id, &url);
-            stop_failed_load(state, chrome, &tab_id, &key)
-        }
         AppEvent::ContentBlackProbe { tab_id, url, .. } => {
             rebuild_black_tab(tab_id, url, state, chrome)
         }
-        AppEvent::ContentSubprocessCrashed { tab_id } => {
-            state.last_subprocess_crash = Some(std::time::Instant::now());
-            tracing::warn!(
-                target: "ventus::nav",
-                tab = %tab_id,
-                "utility/GPU subprocess crashed — arming crash-abort recovery for in-flight navigations"
-            );
+        AppEvent::ContentLostFiles { tab_id } => lost_files_reload(state, &tab_id),
+        AppEvent::NetworkServiceExited { incognito } => {
+            state.network_crash_at[usize::from(incognito)] = Some(std::time::Instant::now());
             None
         }
         AppEvent::ContentNavigationFailed {
+            original_get,
             tab_id,
             url,
             status,
@@ -4318,11 +4793,10 @@ pub fn handle_app_event_inner(
         } => {
             tracing::debug!("navigation failed for {} with status {}", url, status);
             let clean_url = crate::utils::url::clean_tracking_url(&url);
-            let same_id = match state.native_nav_ids.get(&tab_id).copied() {
-                Some(id) if nav_id == 0 || id != nav_id => return None,
-                Some(_) => true,
-                None => false,
-            };
+            if state.is_stale_nav_id(&tab_id, nav_id) {
+                return None;
+            }
+            let same_id = state.native_nav_ids.contains_key(&tab_id);
             if let Some(expected) = state.pending_nav_urls.get(&tab_id) {
                 if !same_nav(expected, &clean_url) && !same_id {
                     return None;
@@ -4344,12 +4818,41 @@ pub fn handle_app_event_inner(
                         aborted = %crate::utils::url::log_url(&clean_url),
                         "abort was a redirect handoff — leaving the new navigation alone"
                     );
+                    return None;
                 }
-                if !superseded {
-                    if let Some(action) = crash_reload_aborted_nav(state, &tab_id, &clean_url) {
-                        return Some(action);
+                let recent_crash = state
+                    .network_crash_age(&tab_id)
+                    .is_some_and(|age| age.as_millis() < CRASH_RELOAD_WINDOW_MS);
+                if recent_crash && status == WEB_ERROR_CONNECTION_ABORTED {
+                    if state.native_nav_ids.get(&tab_id) != Some(&nav_id)
+                        || !state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
+                            tab.status == crate::browser::tab::TabStatus::Loading
+                        })
+                    {
+                        return None;
                     }
-                    if let Some(action) = retry_fresh_aborted_nav(state, &tab_id, &clean_url) {
+                    if let Some(retry_url) = &original_get {
+                        if let Some(action) =
+                            crash_reload_aborted_nav(state, &tab_id, &clean_url, retry_url)
+                        {
+                            return Some(action);
+                        }
+                    }
+                    return show_error_page(
+                        tab_id,
+                        original_get.unwrap_or(url),
+                        status,
+                        state,
+                        chrome,
+                    );
+                }
+                if let Some(retry_url) = original_get
+                    .as_deref()
+                    .or_else(|| url.starts_with("blob:").then_some(url.as_str()))
+                {
+                    if let Some(action) =
+                        retry_fresh_aborted_nav(state, &tab_id, &clean_url, retry_url)
+                    {
                         return Some(action);
                     }
                 }
@@ -4368,16 +4871,11 @@ pub fn handle_app_event_inner(
             state.native_nav_ids.remove(&tab_id);
             action
         }
-        AppEvent::AbortedNavRetry { tab_id, url } => {
-            let waiting = state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
-                tab.status == crate::browser::tab::TabStatus::Loading && same_nav(&tab.url, &url)
-            });
-            let committed = state.load_progress.get(&tab_id).copied().unwrap_or(0.0) > 0.0;
-            if !waiting || committed || state.native_nav_ids.contains_key(&tab_id) {
-                return None;
-            }
-            Some(TabAction::ReloadContent { tab_id, url })
-        }
+        AppEvent::AbortedNavRetry {
+            tab_id,
+            nav_id,
+            retry_url,
+        } => aborted_nav_retry_action(state, tab_id, nav_id, retry_url),
         AppEvent::DownloadNavigation {
             tab_id,
             url,
@@ -4484,22 +4982,30 @@ pub fn handle_app_event_inner(
             if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.favicon = icon.clone();
             }
-            if icon.is_some()
-                && repositories::is_bookmarked(&state.conn, &clean_url).unwrap_or(false)
-            {
-                let _ = repositories::set_bookmark_favicon_for_url(
-                    &state.conn,
-                    &clean_url,
-                    icon.as_deref(),
-                );
-                state.cached_bookmarks =
-                    repositories::list_bookmarks(&state.conn).unwrap_or_default();
+            let is_bm = state.cached_bookmarks.iter().any(|b| b.url == clean_url);
+            if let Some(icon_str) = icon.as_deref() {
+                if is_bm
+                    && state
+                        .cached_bookmarks
+                        .iter()
+                        .any(|b| b.url == clean_url && b.favicon.as_deref() != Some(icon_str))
+                {
+                    let _ = repositories::set_bookmark_favicon_for_url(
+                        &state.conn,
+                        &clean_url,
+                        Some(icon_str),
+                    );
+                    for bm in &mut state.cached_bookmarks {
+                        if bm.url == clean_url {
+                            bm.favicon = Some(icon_str.to_string());
+                        }
+                    }
+                }
             }
             if was_loading {
                 state.tab_manager.set_tab_loading(&tab_id, true);
             }
             if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
-                let is_bm = repositories::is_bookmarked(&state.conn, &clean_url).unwrap_or(false);
                 let _ = chrome.evaluate_script(&format!(
                     "window.__neura && window.__neura.setBookmarked({})",
                     is_bm
@@ -4519,47 +5025,26 @@ pub fn handle_app_event_inner(
             let in_incognito = state.tab_manager.tab_is_incognito(&tab_id);
             let mut cache_icon = None;
             if !state.settings.privacy.disable_history
+                && !crate::utils::url::is_chatgpt_sign_in_url(&clean_url)
                 && !clean_url.starts_with("neura://")
                 && !clean_url.starts_with("about:")
+                // Page-made content: the address is dead once its page closes.
+                && !clean_url.starts_with("blob:")
+                && !clean_url.starts_with("data:")
                 && !in_incognito
             {
                 if let Some(ic) = icon_for_store.as_deref() {
                     let domain = crate::utils::url::extract_domain(&clean_url);
-                    let _ = repositories::set_favicon(&state.conn, &domain, ic);
-                    let cached =
-                        repositories::favicon_cached(&state.conn, &domain, ic).unwrap_or(false);
-                    if !cached && ic.starts_with("http") {
+                    if state.should_fetch_favicon(&domain, ic, Instant::now()) {
                         cache_icon = Some((domain, ic.to_string(), clean_url.clone()));
                     }
                 }
                 let last = state.history_last_saved.get(&tab_id).cloned();
-                let is_url_fallback = |t: &str, u: &str| {
-                    t == u || t.starts_with("http://") || t.starts_with("https://")
-                };
                 if !replace {
                     match last {
-                        Some((ref saved_url, saved_id)) if saved_url == &clean_url => {
-                            // Same page, second metadata fire — upgrade URL-fallback title
-                            if !is_url_fallback(&safe_title, &clean_url) {
-                                let old_is_fallback = state
-                                    .cached_history
-                                    .iter()
-                                    .find(|e| e.id == saved_id)
-                                    .map(|e| is_url_fallback(&e.title, &e.url))
-                                    .unwrap_or(false);
-                                if old_is_fallback {
-                                    let _ = repositories::update_history_title(
-                                        &state.conn,
-                                        saved_id,
-                                        &safe_title,
-                                    );
-                                    if let Some(e) =
-                                        state.cached_history.iter_mut().find(|e| e.id == saved_id)
-                                    {
-                                        e.title = safe_title.clone();
-                                    }
-                                }
-                            }
+                        Some((ref saved_url, _)) if saved_url == &clean_url => {
+                            // Same page, follow-up metadata fire — upgrade title if improved
+                            update_last_history_title(state, &tab_id, &clean_url, &safe_title);
                         }
                         _ => {
                             // First metadata for this navigation, or SPA pushState to new URL
@@ -4587,28 +5072,9 @@ pub fn handle_app_event_inner(
                             }
                         }
                     }
-                } else if let Some((ref saved_url, saved_id)) = last {
-                    // replace=true (SPA replaceState / popstate back-fwd): update title only
-                    if saved_url == &clean_url && !is_url_fallback(&safe_title, &clean_url) {
-                        let old_is_fallback = state
-                            .cached_history
-                            .iter()
-                            .find(|e| e.id == saved_id)
-                            .map(|e| is_url_fallback(&e.title, &e.url))
-                            .unwrap_or(false);
-                        if old_is_fallback {
-                            let _ = repositories::update_history_title(
-                                &state.conn,
-                                saved_id,
-                                &safe_title,
-                            );
-                            if let Some(e) =
-                                state.cached_history.iter_mut().find(|e| e.id == saved_id)
-                            {
-                                e.title = safe_title.clone();
-                            }
-                        }
-                    }
+                } else {
+                    // replace=true (SPA replaceState / popstate / delayed title): update title only
+                    update_last_history_title(state, &tab_id, &clean_url, &safe_title);
                 }
             }
             // ── End history recording ────────────────────────────────────────────
@@ -4624,7 +5090,17 @@ pub fn handle_app_event_inner(
             favicon_url,
             data_uri,
         } => {
-            let _ = repositories::set_favicon_data(&state.conn, &domain, &favicon_url, &data_uri);
+            if repositories::set_favicon_data(&state.conn, &domain, &favicon_url, &data_uri).is_ok()
+            {
+                if let Some(entry) = state.last_saved_favicons.get_mut(&domain) {
+                    if entry.url == favicon_url {
+                        entry.retry_after = None;
+                    }
+                }
+            }
+            if state.quick_links_match_domain(&domain) {
+                state.push_quick_link_favicons_to_chrome(chrome);
+            }
             let _ = chrome.evaluate_script(
                 "window.__neura && window.__neura.refreshOmnibox && window.__neura.refreshOmnibox()",
             );
@@ -4635,17 +5111,17 @@ pub fn handle_app_event_inner(
             if title.is_empty() {
                 return None;
             }
-            let changed = match state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
-                Some(tab) if tab.url.starts_with("neura://") || tab.title == title => false,
+            let tab_url = match state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
+                Some(tab) if tab.url.starts_with("neura://") || tab.title == title => {
+                    return None;
+                }
                 Some(tab) => {
                     tab.title = title.clone();
-                    true
+                    tab.url.clone()
                 }
                 None => return None,
             };
-            if !changed {
-                return None;
-            }
+            update_last_history_title(state, &tab_id, &tab_url, &title);
             state.push_state_to_chrome(chrome);
             None
         }
@@ -4706,12 +5182,12 @@ pub fn handle_app_event_inner(
         AppEvent::AiError { message } => {
             tracing::warn!(
                 target: "ventus::ai",
-                message = %trim_report_text(&message, 220),
+                message_bytes = message.len(),
                 "ai error"
             );
             let msg_js = serde_json::to_string(&message).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showError({})",
+                "window.__neura && window.__neura.showAiError({})",
                 msg_js
             ));
             // Mark AI as done so the UI stops showing the loading indicator
@@ -4720,11 +5196,7 @@ pub fn handle_app_event_inner(
             None
         }
         AppEvent::AiToolCallDisplay { label } => {
-            tracing::info!(
-                target: "ventus::ai",
-                tool = %trim_report_text(&label, 120),
-                "ai tool call"
-            );
+            // Labels can contain private URLs and queries. The executor logs safe tool metadata.
             let label_js = serde_json::to_string(&label).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura && window.__neura.appendAiToolCall({})",
@@ -4767,16 +5239,7 @@ pub fn handle_app_event_inner(
                 .push(crate::ai::ChatMessage::assistant(assistant_text));
             None
         }
-        AppEvent::AiToolResult { call_id, result } => {
-            if let Ok(mut map) = state.ai_pending_tools.lock() {
-                if let Some(tx) = map.remove(&call_id) {
-                    let _ = tx.send(result);
-                }
-            }
-            None
-        }
-        // AiExecutePageJs is handled in main.rs (needs content_views access)
-        AppEvent::AiExecutePageJs { .. } => None,
+        AppEvent::AgentRequest(_) => None,
         AppEvent::SpotlightAiChunk { text, done } => {
             let text_js = serde_json::to_string(&text).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
@@ -5095,6 +5558,17 @@ pub fn handle_app_event_inner(
             ));
             None
         }
+        AppEvent::FileIconsLoaded { icons } => {
+            let map: serde_json::Map<String, serde_json::Value> = icons
+                .into_iter()
+                .map(|(key, url)| (key, serde_json::Value::String(url)))
+                .collect();
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura && window.__neura.setFileIcons({})",
+                serde_json::Value::Object(map)
+            ));
+            None
+        }
         AppEvent::UpdateDownloadProgress { received, total } => {
             if state.update_progress.is_none() {
                 return None;
@@ -5129,6 +5603,7 @@ pub fn handle_app_event_inner(
             selected_text,
             page_url,
             can_back,
+            editor,
         } => {
             if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                 return None;
@@ -5143,13 +5618,14 @@ pub fn handle_app_event_inner(
             let text_js = serde_json::to_string(&selected_text).unwrap_or_default();
             let page_js = serde_json::to_string(&page_url).unwrap_or_default();
             let tab_js = serde_json::to_string(&tab_id).unwrap_or_default();
+            let editor_js = serde_json::to_string(&editor).unwrap_or_else(|_| "null".into());
             let zoom = tab_zoom(state, &tab_id);
             let (off_x, off_y) = content_css_origin(state);
             let adj_x = off_x + x * zoom;
             let adj_y = off_y + y * zoom;
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{}}})",
-                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd
+                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{},editor:{}}})",
+                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd, editor_js
             ));
             None
         }
@@ -5225,14 +5701,18 @@ pub fn handle_app_event_inner(
             if let Some(h) = history {
                 merge_cloud_history(state, &h);
             }
-            if let Some(s) = settings {
-                apply_cloud_settings(state, &s);
-            }
+            let settings_applied = settings
+                .as_deref()
+                .is_some_and(|s| apply_cloud_settings(state, s));
             state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
             state.cached_bookmark_folders =
                 repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
             state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
             state.push_state_to_chrome(chrome);
+            if settings_applied {
+                state.push_newtab_wallpaper_to_chrome(chrome);
+                state.push_quick_link_favicons_to_chrome(chrome);
+            }
             Some(TabAction::SyncViews)
         }
         _ => None,
@@ -5355,12 +5835,12 @@ fn merge_cloud_history(state: &AppState, blob: &str) {
     tracing::info!(target: "ventus::sync", inserted, "merge_cloud_history applied");
 }
 
-fn apply_cloud_settings(state: &mut AppState, blob: &str) {
+fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
     let Ok(settings) = serde_json::from_str::<AppSettings>(blob) else {
-        return;
+        return false;
     };
     if state.settings.settings_rev > 0 && settings.settings_rev <= state.settings.settings_rev {
-        return;
+        return false;
     }
     state.settings = settings;
     state.sidebar_collapsed = matches!(
@@ -5370,7 +5850,8 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) {
     state.sidebar_auto_hide_open = false;
     state.sidebar_pinned = false;
     state.sidebar_clip_w_override = None;
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
+    true
 }
 
 fn should_record_replace_as_visit(old_url: &str, new_url: &str) -> bool {
@@ -5423,43 +5904,57 @@ fn track_https_upgrade(state: &mut AppState, tab_id: &str, before: &str, after: 
 mod tests {
     use super::{
         csp_blocks_translate, effective_tab_zoom, favicon_for_url, load_key, normalize_homepage,
-        should_record_replace_as_visit,
+        should_record_replace_as_visit, zoom_target,
     };
     use std::collections::HashMap;
 
     #[test]
-    fn crash_starved_load_reloads_inside_the_window() {
-        assert!(super::crash_starved(
-            true,
-            "https://github.com/",
-            0,
-            Some(435)
+    fn a_background_tab_cannot_zoom_the_tab_on_screen() {
+        let on_screen = Some("a".to_string());
+        // No sender: Ventus's own UI and keys.
+        assert_eq!(zoom_target(Some("a"), None), on_screen);
+        assert_eq!(zoom_target(Some("a"), Some("a")), on_screen);
+        assert_eq!(zoom_target(Some("a"), Some("__app__:chat")), on_screen);
+        assert_eq!(zoom_target(Some("a"), Some("b")), None);
+        assert_eq!(zoom_target(None, Some("a")), None);
+    }
+
+    #[test]
+    fn navigation_matching_distinguishes_ports_on_the_same_host() {
+        assert!(!super::same_nav(
+            "https://192.0.2.1:8443/admin",
+            "https://192.0.2.1:9443/admin"
+        ));
+        assert!(!super::same_nav(
+            "https://[2001:db8::1]:8443/",
+            "https://[2001:db8::1]/"
+        ));
+        assert!(super::same_nav(
+            "https://192.0.2.1:443/admin",
+            "https://192.0.2.1/admin"
+        ));
+        assert!(super::same_nav(
+            "http://www.example.com/admin",
+            "https://example.com/admin"
         ));
     }
 
     #[test]
-    fn crash_starved_ignores_healthy_and_stale_loads() {
-        assert!(!super::crash_starved(true, "https://github.com/", 0, None));
-        assert!(!super::crash_starved(
-            true,
-            "https://github.com/",
-            0,
-            Some(9_000)
+    fn ip_certificate_interstitial_covers_ipv4_and_ipv6() {
+        for url in ["https://192.0.2.1/", "https://[2001:db8::1]:8443/admin"] {
+            for status in 1..=5 {
+                assert!(super::uses_ip_certificate_interstitial(url, status));
+            }
+            assert!(!super::uses_ip_certificate_interstitial(url, 12));
+        }
+        assert!(!super::uses_ip_certificate_interstitial(
+            "https://example.com/",
+            5
         ));
-        assert!(!super::crash_starved(
-            false,
-            "https://github.com/",
-            0,
-            Some(435)
+        assert!(!super::uses_ip_certificate_interstitial(
+            "http://192.0.2.1/",
+            5
         ));
-        assert!(!super::crash_starved(true, "neura://newtab", 0, Some(435)));
-    }
-
-    #[test]
-    fn crash_starved_stops_after_the_retry_cap() {
-        assert!(super::crash_starved(true, "https://a.test/", 1, Some(100)));
-        assert!(!super::crash_starved(true, "https://a.test/", 2, Some(100)));
-        assert!(!super::crash_starved(true, "https://a.test/", 9, Some(100)));
     }
 
     #[test]
@@ -5616,6 +6111,7 @@ fn handle_save_settings(
         key.as_str(),
         "new_tab_wallpaper_source" | "new_tab_wallpaper_data"
     );
+    let sync_quick_link_favicons = key == "new_tab_quick_links";
     match key.as_str() {
         "theme" => {
             if let Some(t) = value.as_str() {
@@ -5632,10 +6128,12 @@ fn handle_save_settings(
         }
         "default_engine" => {
             if let Some(id) = value.as_str() {
-                let _ = repositories::set_default_search_engine(&state.conn, id);
-                state.settings.search.default_engine = id.to_string();
-                state.cached_search_engines =
-                    repositories::list_search_engines(&state.conn).unwrap_or_default();
+                if repositories::set_default_search_engine(&state.conn, id).is_ok() {
+                    state.settings.search.default_engine = id.to_string();
+                    // data_version advances for other connections only.
+                    state.search_engines_data_version = None;
+                    state.refresh_search_engines();
+                }
             }
         }
         "ai_keys" => {
@@ -5654,6 +6152,7 @@ fn handle_save_settings(
                         }
                     }
                 }
+                state.refresh_ai_key_status();
                 if save_failed {
                     let _ = chrome.evaluate_script(
                         "window.__neura && window.__neura.showError('Some API keys could not be saved')",
@@ -5707,7 +6206,6 @@ fn handle_save_settings(
             if let Some(v) = value.as_bool() {
                 state.settings.privacy.ad_blocker_enabled = v;
                 state.ad_block_engine.set_enabled(v);
-                let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
             }
         }
         "https_only" => {
@@ -6059,24 +6557,69 @@ fn handle_save_settings(
         }
     }
     state.settings.settings_rev = chrono::Utc::now().timestamp_millis();
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
     state.push_state_to_chrome(chrome);
     if sync_wallpaper_data {
         state.push_newtab_wallpaper_to_chrome(chrome);
+    }
+    if sync_quick_link_favicons {
+        state.push_quick_link_favicons_to_chrome(chrome);
     }
 }
 
 fn ai_model_for(provider: &str) -> &'static str {
     match normalize_ai_provider(provider) {
-        "anthropic" => "claude-3-5-sonnet-20241022",
-        "gemini" => "gemini-3.5-flash",
-        _ => "gpt-5.4-mini",
+        "anthropic" => "claude-sonnet-5-5",
+        "gemini" => "gemini-4-neon",
+        "openrouter" => "openai/gpt-6.2-sol",
+        "chatgpt" | "ollama" => "",
+        _ => "gpt-6.2-sol",
+    }
+}
+
+fn migrate_retired_ai_model(ai: &mut crate::config::AiSettings) {
+    let provider = normalize_ai_provider(&ai.default_provider);
+    let model = ai.default_model.as_str();
+    let retired = match provider {
+        "openai" if ai.openai_base_url.trim_end_matches('/') == crate::ai::chatgpt::API => {
+            matches!(
+                model,
+                "chatgpt-4o-latest"
+                    | "gpt-4o-2024-05-13"
+                    | "gpt-4.1-nano"
+                    | "gpt-5"
+                    | "gpt-5-mini"
+                    | "gpt-5-nano"
+                    | "gpt-5.1"
+                    | "gpt-5.4-nano"
+                    | "gpt-5.3-codex"
+                    | "o1"
+                    | "o3"
+                    | "o3-mini"
+            )
+        }
+        "anthropic"
+            if ai.anthropic_base_url.trim_end_matches('/') == "https://api.anthropic.com/v1" =>
+        {
+            model.starts_with("claude-3-") || model == "claude-sonnet-4-5-20250929"
+        }
+        "gemini"
+            if ai.gemini_base_url.trim_end_matches('/')
+                == "https://generativelanguage.googleapis.com/v1beta" =>
+        {
+            let model = model.strip_prefix("models/").unwrap_or(model);
+            model.starts_with("gemini-1.5") || model == "gemini-4-argon"
+        }
+        _ => false,
+    };
+    if retired {
+        ai.default_model = ai_model_for(provider).into();
     }
 }
 
 fn normalize_ai_provider(provider: &str) -> &str {
     match provider {
-        "openai_compatible" | "openai-compatible" | "openrouter" | "ollama" => "openai",
+        "openai_compatible" | "openai-compatible" => "openai",
         "anthropic_compatible" | "anthropic-compatible" => "anthropic",
         "gemini_compatible" | "gemini-compatible" => "gemini",
         other => other,
@@ -6106,8 +6649,12 @@ fn clean_reasoning_effort(value: &str) -> &'static str {
 }
 
 fn ai_model_matches_provider(provider: &str, model: &str) -> bool {
+    let provider = normalize_ai_provider(provider);
+    if matches!(provider, "chatgpt" | "openrouter" | "ollama") {
+        return !model.trim().is_empty();
+    }
     match ai_provider_for_model(model) {
-        Some(model_provider) => model_provider == normalize_ai_provider(provider),
+        Some(model_provider) => model_provider == provider,
         None => !model.trim().is_empty(),
     }
 }
@@ -6134,6 +6681,9 @@ fn ai_provider_for_model(model: &str) -> Option<&'static str> {
 
 fn get_search_url(state: &AppState) -> String {
     let engine_id = &state.settings.search.default_engine;
+    if let Some(engine) = state.cached_search_engines.iter().find(|e| e.is_default) {
+        return engine.url_template.clone();
+    }
     if let Ok(Some(engine)) = repositories::get_default_search_engine(&state.conn) {
         return engine.url_template;
     }
@@ -6147,27 +6697,51 @@ fn get_search_url(state: &AppState) -> String {
     }
 }
 
-fn resolve_navigation_url(input: &str, state: &AppState) -> String {
+pub(crate) fn resolve_navigation_url(input: &str, state: &mut AppState) -> String {
     resolve_navigation_url_with_policy(input, state, state.settings.privacy.https_only)
 }
 
-fn resolve_navigation_url_with_policy(input: &str, state: &AppState, https_only: bool) -> String {
+fn resolve_navigation_url_with_policy(
+    input: &str,
+    state: &mut AppState,
+    https_only: bool,
+) -> String {
+    resolve_navigation_target(input, state, https_only).url
+}
+
+pub(crate) fn resolve_navigation_target(
+    input: &str,
+    state: &mut AppState,
+    https_only: bool,
+) -> crate::browser::navigation::NavigationResult {
+    state.refresh_search_engines();
     if state.settings.search.site_shortcuts_enabled {
-        if let Ok(engines) = repositories::list_search_engines(&state.conn) {
-            if let Some((_, url)) = crate::browser::search_engine::SearchEngine::resolve_shortcut(
-                input.trim(),
-                &engines,
-            ) {
-                let url =
-                    crate::browser::search_engine::add_google_context(&url, &state.settings.region);
-                return secure_nav_url_with_policy(&url, https_only);
-            }
+        let engines_slice: &[crate::browser::search_engine::SearchEngine];
+        let fallback_engines;
+        if !state.cached_search_engines.is_empty() {
+            engines_slice = &state.cached_search_engines;
+        } else {
+            fallback_engines = repositories::list_search_engines(&state.conn).unwrap_or_default();
+            engines_slice = &fallback_engines;
+        }
+        if let Some((_, url)) = crate::browser::search_engine::SearchEngine::resolve_shortcut(
+            input.trim(),
+            engines_slice,
+        ) {
+            let url =
+                crate::browser::search_engine::add_google_context(&url, &state.settings.region);
+            return crate::browser::navigation::NavigationResult {
+                url: secure_nav_url_with_policy(&url, https_only),
+                is_search: true,
+            };
         }
     }
     let search_url = get_search_url(state);
-    let url = crate::browser::navigation::resolve_input(input, &search_url).url;
-    let url = crate::browser::search_engine::add_google_context(&url, &state.settings.region);
-    secure_nav_url_with_policy(&url, https_only)
+    let mut result = crate::browser::navigation::resolve_input(input, &search_url);
+    let url =
+        crate::browser::search_engine::add_google_context(&result.url, &state.settings.region);
+    result.url = secure_nav_url_with_policy(&url, https_only);
+    result
 }
 
 fn secure_nav_url(url: &str, state: &AppState) -> String {
@@ -6311,4 +6885,435 @@ fn pick_download_folder(current: &str) -> Option<String> {
     }
     dlg.pick_folder()
         .map(|path| path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod settings_merge_tests {
+    use super::merge_setting_changes;
+    use serde_json::json;
+
+    #[test]
+    fn a_window_keeps_changes_another_window_saved() {
+        // Both windows loaded `base`. The other window then saved theme=light; this window
+        // changed only zoom, and its stale copy still says theme=dark.
+        let base = json!({"appearance": {"theme": "dark", "zoom": 1.0}, "homepage": "a"});
+        let ours = json!({"appearance": {"theme": "dark", "zoom": 1.2}, "homepage": "a"});
+        let stored = json!({"appearance": {"theme": "light", "zoom": 1.0}, "homepage": "b"});
+        let merged = merge_setting_changes(&base, &ours, stored);
+        assert_eq!(
+            merged,
+            json!({"appearance": {"theme": "light", "zoom": 1.2}, "homepage": "b"})
+        );
+    }
+
+    #[test]
+    fn lists_and_new_keys_take_this_windows_value() {
+        let base = json!({"privacy": {"exceptions": ["a.com"]}});
+        let ours = json!({"privacy": {"exceptions": ["a.com", "b.com"], "added": true}});
+        let stored = json!({"privacy": {"exceptions": ["a.com"], "other": 1}});
+        let merged = merge_setting_changes(&base, &ours, stored);
+        assert_eq!(
+            merged,
+            json!({"privacy": {"exceptions": ["a.com", "b.com"], "added": true, "other": 1}})
+        );
+    }
+
+    #[test]
+    fn nothing_changed_keeps_the_stored_copy() {
+        let base = json!({"theme": "dark"});
+        let stored = json!({"theme": "light"});
+        assert_eq!(
+            merge_setting_changes(&base, &base.clone(), stored.clone()),
+            stored
+        );
+    }
+}
+
+#[cfg(test)]
+mod held_content_tests {
+    use super::AppState;
+    use crate::config::AppSettings;
+    use rusqlite::Connection;
+
+    fn test_state() -> AppState {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        let _ = crate::storage::migrations::run(&conn);
+        let dir = std::env::temp_dir().join(format!("ventus-hold-test-{}", uuid::Uuid::new_v4()));
+        let state = AppState::new(
+            conn,
+            AppSettings::default(),
+            &dir,
+            "dev".into(),
+            "sess".into(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        state
+    }
+
+    #[test]
+    fn search_navigation_uses_the_default_saved_by_another_connection() {
+        use super::{repositories, resolve_navigation_url};
+        let mut state = test_state();
+        let uri = format!(
+            "file:ventus-search-{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let first = rusqlite::Connection::open(&uri).unwrap();
+        let second = rusqlite::Connection::open(&uri).unwrap();
+        crate::storage::migrations::run(&first).unwrap();
+        repositories::seed_search_engines(&first).unwrap();
+        state.conn = first;
+
+        let query = "shared engine test";
+        let search_host = |url: String| {
+            url::Url::parse(&url)
+                .unwrap()
+                .host_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            search_host(resolve_navigation_url(query, &mut state)),
+            "www.google.com"
+        );
+
+        repositories::set_default_search_engine(&second, "bing").unwrap();
+        assert_eq!(
+            search_host(resolve_navigation_url(query, &mut state)),
+            "www.bing.com"
+        );
+
+        repositories::set_default_search_engine(&second, "brave").unwrap();
+        assert!(state.reload_settings());
+        assert!(!state.reload_settings());
+        assert_eq!(
+            search_host(resolve_navigation_url(query, &mut state)),
+            "search.brave.com"
+        );
+    }
+
+    #[test]
+    fn uncached_favicon_can_retry_after_the_fetch_window() {
+        let mut state = test_state();
+        let now = super::Instant::now();
+        let domain = "fixture.test";
+        let first = "https://fixture.test/favicon.png";
+        assert!(state.should_fetch_favicon(domain, first, now));
+        assert!(!state.should_fetch_favicon(domain, first, now));
+        let later = now + super::FAVICON_RETRY_DELAY;
+        assert!(state.should_fetch_favicon(domain, first, later));
+
+        super::repositories::set_favicon_data(
+            &state.conn,
+            domain,
+            first,
+            "data:image/png;base64,fixture",
+        )
+        .unwrap();
+        assert!(!state.should_fetch_favicon(domain, first, later + super::FAVICON_RETRY_DELAY));
+        assert!(state.should_fetch_favicon(domain, "https://fixture.test/other.png", later));
+    }
+
+    #[test]
+    fn lost_files_reload_every_damaged_tab_but_never_forever() {
+        use super::{clear_crash_reloads, lost_files_reload, TabAction};
+        let mut state = test_state();
+        let first = state
+            .tab_manager
+            .new_tab(Some("https://one.test/"))
+            .id
+            .clone();
+        let second = state
+            .tab_manager
+            .new_tab(Some("https://two.test/"))
+            .id
+            .clone();
+        let blank = state.tab_manager.new_tab(None).id.clone();
+
+        // A page cannot cause a reload without a crash.
+        assert!(lost_files_reload(&mut state, &first).is_none());
+
+        state.network_crash_at[1] = Some(std::time::Instant::now());
+        assert!(lost_files_reload(&mut state, &first).is_none());
+        state.network_crash_at[0] = Some(std::time::Instant::now());
+        for tab in [&first, &second] {
+            assert!(matches!(
+                lost_files_reload(&mut state, tab),
+                Some(TabAction::UserReload { tab_id, bypass_cache: false, .. }) if &tab_id == tab
+            ));
+        }
+        assert!(lost_files_reload(&mut state, &blank).is_none());
+
+        // Finishing a load between crashes must not reset the cap.
+        clear_crash_reloads(&mut state, &first);
+        assert!(lost_files_reload(&mut state, &first).is_some());
+        clear_crash_reloads(&mut state, &first);
+        assert!(lost_files_reload(&mut state, &first).is_none());
+    }
+
+    #[test]
+    fn normal_content_to_newtab_holds_and_ignores_stale_release() {
+        let mut state = test_state();
+        let tab_a = state
+            .tab_manager
+            .new_tab(Some("https://example.com"))
+            .id
+            .clone();
+        let _newtab_1 = state.tab_manager.new_tab(None).id.clone();
+
+        let (seq1, entered) = state.update_held_content(Some((tab_a.clone(), false)));
+        let seq1 = seq1.expect("should hold tab A");
+        assert!(entered);
+        assert_eq!(state.held_content_id_for_sync(), Some(tab_a.as_str()));
+
+        // Switch to tab B, then open a second new tab -> seq2 supersedes seq1.
+        let tab_b = state
+            .tab_manager
+            .new_tab(Some("https://rust-lang.org"))
+            .id
+            .clone();
+        let (none, entered) = state.update_held_content(None);
+        assert!(none.is_none() && !entered);
+        assert_eq!(state.held_content_id_for_sync(), None);
+
+        let _newtab_2 = state.tab_manager.new_tab(None).id.clone();
+        let (seq2, entered) = state.update_held_content(Some((tab_b.clone(), false)));
+        let seq2 = seq2.expect("should hold tab B");
+        assert!(entered);
+        assert_ne!(seq1, seq2);
+
+        // Stale ack from seq1 must not hide tab B.
+        assert_eq!(state.release_held_content(seq1), None);
+        assert_eq!(state.held_content_id_for_sync(), Some(tab_b.as_str()));
+
+        // Matching ack releases tab B.
+        assert_eq!(state.release_held_content(seq2), Some(tab_b));
+        assert_eq!(state.held_content_id_for_sync(), None);
+    }
+
+    #[test]
+    fn incognito_isolation_and_deleted_workspace_fail_closed() {
+        let mut state = test_state();
+        let normal_ws = state.tab_manager.active_workspace_id.clone();
+        let incog_ws = state
+            .tab_manager
+            .add_workspace("Private", true, None)
+            .id
+            .clone();
+        assert!(state.tab_manager.switch_workspace(&incog_ws));
+
+        let incog_tab = state
+            .tab_manager
+            .new_tab(Some("https://secret.test"))
+            .id
+            .clone();
+        let _incog_newtab = state.tab_manager.new_tab(None).id.clone();
+
+        // Incognito -> incognito newtab holds.
+        let (seq, entered) = state.update_held_content(Some((incog_tab.clone(), true)));
+        assert!(seq.is_some() && entered);
+        assert_eq!(state.held_content_id_for_sync(), Some(incog_tab.as_str()));
+
+        // Deleting the incognito workspace lands on the normal workspace's newtab;
+        // held_content must fail closed even though tab_is_incognito(incog_tab) is now false.
+        assert!(state.tab_manager.delete_workspace(&incog_ws));
+        assert_eq!(state.tab_manager.active_workspace_id, normal_ws);
+        assert_eq!(state.held_content_id_for_sync(), None);
+        let (seq_after, _) = state.update_held_content(None);
+        assert!(seq_after.is_none());
+        assert!(state.held_content.is_none());
+
+        // Direct switch from incognito content -> normal newtab never holds, still focuses chrome.
+        let incog_ws2 = state
+            .tab_manager
+            .add_workspace("Private 2", true, None)
+            .id
+            .clone();
+        assert!(state.tab_manager.switch_workspace(&incog_ws2));
+        let incog_tab2 = state
+            .tab_manager
+            .new_tab(Some("https://secret2.test"))
+            .id
+            .clone();
+        assert!(state.tab_manager.switch_workspace(&normal_ws));
+        let (seq_cross, entered_cross) = state.update_held_content(Some((incog_tab2, true)));
+        assert!(seq_cross.is_none());
+        assert!(entered_cross);
+        assert_eq!(state.held_content_id_for_sync(), None);
+    }
+
+    #[test]
+    fn closed_or_in_tab_navigated_to_newtab_is_not_held() {
+        let mut state = test_state();
+        let tab_a = state
+            .tab_manager
+            .new_tab(Some("https://example.com"))
+            .id
+            .clone();
+        state.tab_manager.close_tab(&tab_a);
+        let (seq, entered) = state.update_held_content(Some((tab_a, false)));
+        assert!(seq.is_none());
+        assert!(entered);
+        assert!(state.held_content.is_none());
+
+        let tab_b = state
+            .tab_manager
+            .new_tab(Some("https://example.org"))
+            .id
+            .clone();
+        if let Some(t) = state.tab_manager.get_tab_mut(&tab_b) {
+            t.url = crate::browser::tab::Tab::new_tab_url().to_string();
+        }
+        let (seq, entered) = state.update_held_content(Some((tab_b, false)));
+        assert!(seq.is_none());
+        assert!(entered);
+        assert!(state.held_content.is_none());
+    }
+
+    #[test]
+    fn non_newtab_neura_page_and_minimize_clear_hold() {
+        let mut state = test_state();
+        let tab_a = state
+            .tab_manager
+            .new_tab(Some("https://example.com"))
+            .id
+            .clone();
+        let _newtab = state.tab_manager.new_tab(None).id.clone();
+        let (seq, _) = state.update_held_content(Some((tab_a.clone(), false)));
+        assert!(seq.is_some());
+
+        // Minimizing suppresses and clears the hold.
+        state.minimized = true;
+        assert_eq!(state.held_content_id_for_sync(), None);
+        state.update_held_content(None);
+        assert!(state.held_content.is_none());
+
+        // Switching to neura://apps (not neura://newtab) clears any hold.
+        state.minimized = false;
+        let _apps = state.tab_manager.new_tab(Some("neura://apps")).id.clone();
+        let (seq, entered) = state.update_held_content(Some((tab_a, false)));
+        assert!(seq.is_none() && !entered);
+        assert!(state.held_content.is_none());
+    }
+
+    #[test]
+    fn interrupted_redirect_restarts_at_the_original_get_and_yields_to_new_navigation() {
+        let mut state = test_state();
+        let start = "https://auth.example/switch?account=2";
+        let end = "https://app.example/home";
+        let tab = state.tab_manager.new_tab(Some(start)).id.clone();
+        state.tab_manager.set_tab_loading(&tab, true);
+        state.native_nav_ids.insert(tab.clone(), 6);
+        for _ in 0..super::CRASH_RELOAD_MAX {
+            let Some(super::TabAction::RetryAbortedNav {
+                nav_id, retry_url, ..
+            }) = super::crash_reload_aborted_nav(&mut state, &tab, end, start)
+            else {
+                panic!("expected delayed retry")
+            };
+            assert_eq!(nav_id, 6);
+            assert_eq!(retry_url, start);
+            assert!(
+                matches!(super::aborted_nav_retry_action(&state, tab.clone(), nav_id, retry_url),
+                Some(super::TabAction::ReloadContent { url, .. }) if url == start)
+            );
+        }
+        assert!(super::crash_reload_aborted_nav(&mut state, &tab, end, start).is_none());
+        state.native_nav_ids.insert(tab.clone(), 7);
+        assert!(super::aborted_nav_retry_action(&state, tab, 6, start.into()).is_none());
+    }
+
+    #[test]
+    fn slow_live_requests_survive_every_watchdog_interval_after_a_crash() {
+        use super::{load_key, recover_uncommitted_in_flight, TabAction, IN_FLIGHT_PATIENT_TRIES};
+        let mut state = test_state();
+        let url = "https://app.example/home".to_owned();
+        let tab = state.tab_manager.new_tab(Some(&url)).id.clone();
+        let key = load_key(&tab, &url);
+        state.network_crash_at[0] = Some(std::time::Instant::now());
+        for active in [false, true] {
+            for tries in 0..=IN_FLIGHT_PATIENT_TRIES {
+                let action = recover_uncommitted_in_flight(
+                    &mut state,
+                    tab.clone(),
+                    url.clone(),
+                    &key,
+                    active,
+                    tries,
+                );
+                match (active, tries) {
+                    (_, IN_FLIGHT_PATIENT_TRIES) => assert!(action.is_none()),
+                    (true, 0) => assert!(matches!(action, Some(TabAction::NudgeContent { .. }))),
+                    _ => assert!(matches!(action, Some(TabAction::ExtendLoadWatch { .. }))),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stale_nav_id_matches_zero_or_mismatched_tracked_nav() {
+        let mut state = test_state();
+        let tab_id = state
+            .tab_manager
+            .new_tab(Some("https://meet.google.com/home"))
+            .id
+            .clone();
+
+        // No tracked nav_id yet -> not stale.
+        assert!(!state.is_stale_nav_id(&tab_id, 17));
+
+        // UserReload inserts 0 before NavigationStarting assigns the new nav_id -> old nav_id 17 is stale.
+        state.native_nav_ids.insert(tab_id.clone(), 0);
+        assert!(state.is_stale_nav_id(&tab_id, 17));
+        assert!(state.is_stale_nav_id(&tab_id, 0));
+
+        // Once nav_id 18 is tracked, 17 and 0 are stale while 18 is current.
+        state.native_nav_ids.insert(tab_id.clone(), 18);
+        assert!(state.is_stale_nav_id(&tab_id, 17));
+        assert!(state.is_stale_nav_id(&tab_id, 0));
+        assert!(!state.is_stale_nav_id(&tab_id, 18));
+    }
+
+    #[test]
+    fn spa_history_title_updates_when_document_title_arrives_later() {
+        use super::update_last_history_title;
+        let mut state = test_state();
+        let tab_id = state
+            .tab_manager
+            .new_tab(Some("https://music.youtube.com/watch?v=track2"))
+            .id
+            .clone();
+        let url = "https://music.youtube.com/watch?v=track2";
+        let row_id = crate::storage::repositories::add_history(
+            &state.conn,
+            url,
+            "Old Song - YT Music",
+            None,
+        )
+        .unwrap();
+        state
+            .history_last_saved
+            .insert(tab_id.clone(), (url.to_string(), row_id));
+        state.cached_history.insert(
+            0,
+            crate::storage::repositories::HistoryEntry {
+                id: row_id,
+                url: url.to_string(),
+                title: "Old Song - YT Music".to_string(),
+                workspace_id: None,
+                visited_at: 1,
+                favicon: None,
+            },
+        );
+
+        // Delayed DocumentTitleChanged updates both cached_history and SQLite row.
+        update_last_history_title(&mut state, &tab_id, url, "New Song - YT Music");
+        assert_eq!(state.cached_history[0].title, "New Song - YT Music");
+        let persisted = crate::storage::repositories::list_history(&state.conn, 10).unwrap();
+        assert_eq!(persisted[0].title, "New Song - YT Music");
+
+        // URL-fallback title must not overwrite a real title.
+        update_last_history_title(&mut state, &tab_id, url, url);
+        assert_eq!(state.cached_history[0].title, "New Song - YT Music");
+    }
 }

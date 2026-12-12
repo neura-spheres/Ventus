@@ -1,19 +1,84 @@
+pub(crate) const APP_ID: &str = "NeuraSpheres.Ventus";
+
+#[derive(Default)]
+pub struct TaskbarAttention {
+    flashing: bool,
+}
+
+impl TaskbarAttention {
+    fn start(&mut self, foreground: bool, silent: bool) -> bool {
+        if self.flashing || foreground || silent {
+            return false;
+        }
+        self.flashing = true;
+        true
+    }
+
+    fn stop(&mut self) -> bool {
+        std::mem::take(&mut self.flashing)
+    }
+
+    pub fn request(&mut self, window: &tao::window::Window, silent: bool) {
+        #[cfg(windows)]
+        if window.is_visible() && self.start(imp::is_foreground(window), silent) {
+            imp::flash_taskbar(window, true);
+            tracing::debug!(target: "ventus::notifications", "taskbar attention requested");
+        }
+        #[cfg(not(windows))]
+        let _ = (window, silent);
+    }
+
+    pub fn clear(&mut self, window: &tao::window::Window) {
+        #[cfg(windows)]
+        if self.stop() {
+            imp::flash_taskbar(window, false);
+            tracing::debug!(target: "ventus::notifications", "taskbar attention cleared");
+        }
+        #[cfg(not(windows))]
+        let _ = window;
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
+    use tao::platform::windows::WindowExtWindows;
     use windows::core::{IInspectable, HSTRING, PCWSTR};
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FlashWindowEx, GetForegroundWindow, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY,
+    };
     use windows::UI::Notifications::{
         ToastDismissedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
     };
 
-    const AUMID: &str = "NeuraSpheres.Ventus";
-
     static TOASTS: OnceLock<Mutex<HashMap<String, ToastNotification>>> = OnceLock::new();
     static NOTIFIER: OnceLock<ToastNotifier> = OnceLock::new();
+
+    pub fn is_foreground(window: &tao::window::Window) -> bool {
+        !window.is_minimized() && unsafe { GetForegroundWindow() } == HWND(window.hwnd())
+    }
+
+    pub fn flash_taskbar(window: &tao::window::Window, enabled: bool) {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: HWND(window.hwnd()),
+            dwFlags: if enabled {
+                FLASHW_TRAY | FLASHW_TIMERNOFG
+            } else {
+                FLASHW_STOP
+            },
+            uCount: if enabled { u32::MAX } else { 0 },
+            dwTimeout: 0,
+        };
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
+    }
 
     fn toasts() -> &'static Mutex<HashMap<String, ToastNotification>> {
         TOASTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -22,7 +87,7 @@ mod imp {
     fn notifier() -> Option<&'static ToastNotifier> {
         if NOTIFIER.get().is_none() {
             if let Ok(n) =
-                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))
+                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(super::APP_ID))
             {
                 let _ = NOTIFIER.set(n);
             }
@@ -35,7 +100,10 @@ mod imp {
             RegCloseKey, RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
             REG_OPTION_NON_VOLATILE,
         };
-        let subkey = wide("Software\\Classes\\AppUserModelId\\NeuraSpheres.Ventus");
+        let subkey = wide(&format!(
+            "Software\\Classes\\AppUserModelId\\{}",
+            super::APP_ID
+        ));
         let icon_path = ensure_toast_icon(data_dir);
         unsafe {
             let mut hkey = HKEY::default();
@@ -81,24 +149,32 @@ mod imp {
         Some(path)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         id: &str,
         title: &str,
         body: &str,
         site: &str,
         icon: &str,
+        silent: bool,
         mut on_click: Box<dyn FnMut() + Send + 'static>,
         mut on_close: Box<dyn FnMut() + Send + 'static>,
     ) {
         let Some(notifier) = notifier() else { return };
         let image = image_xml(icon);
         let site = site_xml(site);
+        let audio = if silent {
+            "<audio silent=\"true\"/>"
+        } else {
+            ""
+        };
         let xml = format!(
-            "<toast><visual><binding template=\"ToastGeneric\">{}<text>{}</text><text>{}</text>{}</binding></visual></toast>",
+            "<toast><visual><binding template=\"ToastGeneric\">{}<text>{}</text><text>{}</text>{}</binding></visual>{}</toast>",
             image,
             esc(title),
             esc(body),
-            site
+            site,
+            audio
         );
         let Ok(doc) = XmlDocument::new() else { return };
         if doc.LoadXml(&HSTRING::from(xml)).is_err() {
@@ -177,12 +253,14 @@ pub use imp::{hide, register_aumid, show};
 pub fn register_aumid(_data_dir: &std::path::Path) {}
 
 #[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     _id: &str,
     _title: &str,
     _body: &str,
     _site: &str,
     _icon: &str,
+    _silent: bool,
     _on_click: Box<dyn FnMut() + Send + 'static>,
     _on_close: Box<dyn FnMut() + Send + 'static>,
 ) {
@@ -190,3 +268,20 @@ pub fn show(
 
 #[cfg(not(windows))]
 pub fn hide(_id: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::TaskbarAttention;
+
+    #[test]
+    fn background_alerts_coalesce_until_the_window_is_acknowledged() {
+        let mut attention = TaskbarAttention::default();
+        assert!(!attention.start(true, false));
+        assert!(!attention.start(false, true));
+        assert!(attention.start(false, false));
+        assert!(!attention.start(false, false));
+        assert!(attention.stop());
+        assert!(!attention.stop());
+        assert!(attention.start(false, false));
+    }
+}

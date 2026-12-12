@@ -744,10 +744,13 @@ impl InnerWebView {
     attributes: &mut WebViewAttributes,
     token: &mut EventRegistrationToken,
   ) -> Result<()> {
+    // Configurable, so a page's own top-level `let`/`const`/`class ipc` is allowed. A
+    // non-configurable global makes that declaration a SyntaxError and kills the page's whole
+    // script (Google Docs' homescreen bundle declares `ipc`). Ventus scripts use `window.ipc`.
     Self::add_script_to_execute_on_document_created(
       webview,
       String::from(
-        r#"Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: s=> window.chrome.webview.postMessage(s) }) });"#,
+        r#"Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: s=> window.chrome.webview.postMessage(s) }), configurable: true });"#,
       ),
     )?;
 

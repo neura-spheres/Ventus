@@ -633,7 +633,7 @@ impl Default for AiSettings {
         Self {
             enabled: true,
             default_provider: "openai".to_string(),
-            default_model: "gpt-4o-mini".to_string(),
+            default_model: "gpt-6.2-sol".to_string(),
             openai_base_url: "https://api.openai.com/v1".to_string(),
             anthropic_base_url: "https://api.anthropic.com/v1".to_string(),
             gemini_base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),
@@ -790,6 +790,89 @@ pub struct AppSettings {
     pub dev: DevSettings,
 }
 
+/// Zero-copy borrowed projection of `AppSettings` for `chrome_state_json()`, omitting
+/// `new_tab.wallpaper_data` without cloning or building a `serde_json::Value` tree.
+#[derive(Serialize)]
+pub struct ChromeNewTabSettings<'a> {
+    pub show_search: bool,
+    pub show_quick_links: bool,
+    pub show_background: bool,
+    pub feed_layout: &'a str,
+    pub theme: &'a str,
+    pub clock_style: &'a str,
+    pub wallpaper_source: &'a str,
+    pub wallpaper_url: &'a str,
+    pub wallpaper_color: &'a str,
+    pub wallpaper_data: &'static str,
+    pub font_color: &'a str,
+    pub quick_links: &'a [QuickLink],
+}
+
+#[derive(Serialize)]
+pub struct ChromeAppSettings<'a> {
+    pub homepage: &'a str,
+    pub startup_behavior: &'a StartupBehavior,
+    pub appearance: &'a AppearanceSettings,
+    pub search: &'a SearchSettings,
+    pub tabs: &'a TabSettings,
+    pub new_tab: ChromeNewTabSettings<'a>,
+    pub privacy: &'a PrivacySettings,
+    pub downloads: &'a DownloadSettings,
+    pub ai: &'a AiSettings,
+    pub performance: &'a PerformanceSettings,
+    pub window_width: u32,
+    pub window_height: u32,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub sidebar_width: u32,
+    pub region: &'a str,
+    pub custom_apps: &'a [CustomApp],
+    pub settings_rev: i64,
+    pub beta_channel: bool,
+    pub dev: &'a DevSettings,
+}
+
+impl AppSettings {
+    pub fn for_chrome(&self) -> ChromeAppSettings<'_> {
+        let nt = &self.new_tab;
+        ChromeAppSettings {
+            homepage: &self.homepage,
+            startup_behavior: &self.startup_behavior,
+            appearance: &self.appearance,
+            search: &self.search,
+            tabs: &self.tabs,
+            new_tab: ChromeNewTabSettings {
+                show_search: nt.show_search,
+                show_quick_links: nt.show_quick_links,
+                show_background: nt.show_background,
+                feed_layout: &nt.feed_layout,
+                theme: &nt.theme,
+                clock_style: &nt.clock_style,
+                wallpaper_source: &nt.wallpaper_source,
+                wallpaper_url: &nt.wallpaper_url,
+                wallpaper_color: &nt.wallpaper_color,
+                wallpaper_data: "",
+                font_color: &nt.font_color,
+                quick_links: &nt.quick_links,
+            },
+            privacy: &self.privacy,
+            downloads: &self.downloads,
+            ai: &self.ai,
+            performance: &self.performance,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            window_x: self.window_x,
+            window_y: self.window_y,
+            sidebar_width: self.sidebar_width,
+            region: &self.region,
+            custom_apps: &self.custom_apps,
+            settings_rev: self.settings_rev,
+            beta_channel: self.beta_channel,
+            dev: &self.dev,
+        }
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -820,6 +903,16 @@ impl Default for AppSettings {
 #[cfg(test)]
 mod tests {
     use super::AppSettings;
+
+    #[test]
+    fn for_chrome_matches_app_settings_without_wallpaper_data() {
+        let mut settings = AppSettings::default();
+        settings.new_tab.wallpaper_data = "data:image/png;base64,HUGE".to_string();
+        let mut expected = serde_json::to_value(&settings).unwrap();
+        expected["new_tab"]["wallpaper_data"] = serde_json::Value::String(String::new());
+        let actual = serde_json::to_value(settings.for_chrome()).unwrap();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn old_settings_keep_defaults() {

@@ -3,11 +3,7 @@ fn content_initialization_script(
     ad_block_script: &str,
     fingerprint: bool,
     fingerprint_seed: &str,
-    x_login_compat: bool,
-    strict: bool,
-    site_permissions: &config::SitePermissionMap,
-    default_permissions: &config::SitePermissions,
-) -> String {
+) -> std::borrow::Cow<'static, str> {
     let ad_prefix = if ad_block_script.is_empty() {
         String::new()
     } else {
@@ -16,33 +12,29 @@ fn content_initialization_script(
     let privacy_prefix = privacy_initialization_script(
         fingerprint,
         fingerprint_seed,
-        x_login_compat,
-        strict,
-        site_permissions,
-        default_permissions,
     );
     let script = r#"
 (() => {
-  try {
-    if (window.top !== window) return;
-    if (!/^https?:$/.test(location.protocol)) return;
-    const h = location.hostname || '';
-    if (!h) return;
-    const ex = '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/';
-    const del = (d) => { try { document.cookie = 'googtrans' + ex + (d ? (';domain=' + d) : ''); } catch (_) {} };
-    del('');
-    const parts = h.split('.');
-    for (let i = 0; i < parts.length - 1; i++) {
-      const d = parts.slice(i).join('.');
-      del(d);
-      del('.' + d);
-    }
-  } catch (_) {}
+  const framePress = 'ventus:frame-pointer-down';
+  const report = () => window.ipc?.postMessage('{"cmd":"content_pointer_down"}');
+  if (window === window.top) {
+    // WebView2's main web-message handler receives IPC from the top frame.
+    window.addEventListener('message', event => {
+      if (event.data === framePress && event.source && event.source !== window &&
+          event.source.top === window) report();
+    });
+  }
+  document.addEventListener('pointerdown', event => {
+    if (!event.isTrusted) return;
+    if (window === window.top) report();
+    else window.top.postMessage(framePress, '*');
+  }, {capture: true, passive: true});
 })();
 (() => {
   let isTop = false;
   try { isTop = window.top === window; } catch (_) {}
-  if (window.__neuraContentBridgeInstalled) return;
+  // Iframes get nothing: captcha and sign-in frames must see an untouched page.
+  if (!isTop || window.__neuraContentBridgeInstalled) return;
   window.__neuraContentBridgeInstalled = true;
   const post = (payload) => {
     try {
@@ -51,7 +43,45 @@ fn content_initialization_script(
       }
     } catch (_) {}
   };
-  if (!isTop) return;
+  // Proxies keep a native function's name, length and "[native code]" toString, so bot
+  // checks that probe these APIs do not see a script-defined replacement.
+  const wrapNative = (obj, name, apply) => {
+    const orig = obj && obj[name];
+    if (typeof orig === 'function') obj[name] = new Proxy(orig, {apply});
+  };
+  // All tabs share one network process. When it dies, files still downloading fail and the
+  // page never asks for them again (blank icons, missing styles). Rust calls this in every
+  // page after such a crash; only a page that really lost something asks to be reloaded.
+  try {
+    const failed = [];
+    // Not navigator.userActivation: media keys and notification clicks switch that on too.
+    let used = false;
+    for (const type of ['pointerdown', 'keydown']) {
+      window.addEventListener(type, e => { if (e.isTrusted) used = true; }, {capture: true, passive: true});
+    }
+    const note = entries => {
+      for (const e of entries) {
+        if (e.responseStatus || e.encodedBodySize || e.transferSize) continue;
+        failed.push({end: performance.timeOrigin + e.responseEnd, type: e.initiatorType});
+        if (failed.length > 200) failed.shift();
+      }
+    };
+    const watcher = new PerformanceObserver(list => note(list.getEntries()));
+    watcher.observe({type: 'resource', buffered: true});
+    window.__neuraReportLostFiles = crashedAt => setTimeout(() => {
+      note(watcher.takeRecords());
+      // Rust can hear about the crash late when its main thread is busy.
+      const from = crashedAt - 1500, to = crashedAt + 500;
+      const lost = failed.filter(f => f.end >= from && f.end <= to);
+      const loaded = performance.getEntriesByType('navigation')[0]?.loadEventStart;
+      const loading = !loaded || performance.timeOrigin + loaded >= from;
+      // A loaded page retries its own fetches, and reloading one in use would lose work.
+      const files = ['css', 'link', 'script', 'img', 'image'];
+      const broken = loading ? lost.length > 0 :
+        !used && lost.some(f => files.includes(f.type));
+      if (broken) post({cmd: 'content_lost_files'});
+    }, 500);
+  } catch (_) {}
   (() => {
     const Native = window.Notification;
     if (!Native) return;
@@ -64,6 +94,7 @@ fn content_initialization_script(
       this.body = opts.body || '';
       this.icon = opts.icon || '';
       this.tag = opts.tag || '';
+      this.silent = Boolean(opts.silent);
       this.data = opts.data;
       this.dir = opts.dir || 'auto';
       this.lang = opts.lang || '';
@@ -81,15 +112,72 @@ fn content_initialization_script(
       live[id] = this;
       let icon = '';
       try { if (this.icon) icon = new URL(this.icon, location.href).href; } catch (_) {}
-      post({cmd: 'web_notification', id, title: this.title, body: this.body, icon, origin: location.origin});
+      post({cmd: 'web_notification', id, title: this.title, body: this.body, icon, silent: this.silent});
       setTimeout(() => this._fire('show'), 0);
     }
-    Object.defineProperty(VN, 'permission', {get: () => Native.permission, configurable: true});
-    VN.requestPermission = function() { try { return Native.requestPermission.apply(Native, arguments); } catch (_) { return Promise.resolve(Native.permission); } };
-    try { VN.maxActions = Native.maxActions; } catch (_) {}
     window.__neuraNotifClick = (id) => { const n = live[id]; if (n) { n._fire('click'); try { window.focus(); } catch (_) {} } };
     window.__neuraNotifClose = (id) => { const n = live[id]; if (n) { n._fire('close'); delete live[id]; } };
-    try { window.Notification = VN; } catch (_) {}
+    // permission, requestPermission and maxActions fall through to the native constructor.
+    const construct = (_, args) => Object.setPrototypeOf(new VN(...args), Native.prototype);
+    try { window.Notification = new Proxy(Native, {construct}); } catch (_) {}
+  })();
+  (() => {
+    if (location.origin !== 'https://chatgpt.com') return;
+    const stopButton = 'button[data-testid="stop-button"], form[data-chatgpt-composer] button[aria-label="Stop"], button[aria-label="Stop generating"], button[aria-label="Stop streaming"]';
+    const copyButton = 'button[data-testid="copy-turn-action-button"], button[aria-label="Copy response"]';
+    const assistantTurn = '[data-turn="assistant"], [data-testid^="conversation-turn-"]';
+    const latestCompletedReply = () => {
+      const copies = document.querySelectorAll(copyButton);
+      for (let i = copies.length - 1; i >= 0; i--) {
+        const turn = copies[i].closest(assistantTurn);
+        const message = turn?.querySelector('[data-message-author-role="assistant"]');
+        if (message && copies[i].getClientRects().length) {
+          return message.getAttribute('data-message-id') || turn;
+        }
+      }
+      return null;
+    };
+
+    let reply = null;
+    let checkQueued = false;
+    let lastHiddenCheck = 0;
+    const checkReply = () => {
+      checkQueued = false;
+      if (document.hidden) lastHiddenCheck = Date.now();
+      const conversation = location.pathname.match(/\/c\/[^/]+/)?.[0] || '';
+      const generating = document.querySelector(stopButton);
+      if (reply && reply.conversation !== conversation && (reply.conversation || !generating)) {
+        reply = null;
+        return;
+      }
+      if (generating) {
+        // A new conversation gets its permanent URL after generation starts.
+        reply ||= { conversation, previous: latestCompletedReply(), cancelled: false, endedAt: 0 };
+        reply.conversation ||= conversation;
+        reply.endedAt = 0;
+        return;
+      }
+      if (!reply) return;
+      reply.endedAt ||= Date.now();
+      const completed = latestCompletedReply();
+      if (reply.cancelled || Date.now() - reply.endedAt > 8000) {
+        reply = null;
+      } else if (completed && completed !== reply.previous) {
+        reply = null;
+        post({cmd: 'chatgpt_response_ready'});
+      }
+    };
+    document.addEventListener('click', e => {
+      if (reply && e.target?.closest?.(stopButton)) reply.cancelled = true;
+    }, true);
+    // Observe the controls only. The notification does not read or transfer conversation text.
+    new MutationObserver(() => {
+      if (checkQueued) return;
+      checkQueued = true;
+      if (document.hidden && Date.now() - lastHiddenCheck >= 150) queueMicrotask(checkReply);
+      else setTimeout(checkReply, 150);
+    }).observe(document, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-testid', 'aria-label', 'data-message-id']});
+    checkReply();
   })();
   const findApi = (() => {
     let q = '';
@@ -313,10 +401,17 @@ fn content_initialization_script(
       replace
     });
   };
+  let pendingMetaReplace = true;
   const queueMetadata = (replace = false, wait = 50) => {
+    if (!replace) pendingMetaReplace = false;
     clearTimeout(metaTimer);
-    metaTimer = setTimeout(() => sendMetadata(replace), wait);
+    metaTimer = setTimeout(() => {
+      const r = pendingMetaReplace;
+      pendingMetaReplace = true;
+      sendMetadata(r);
+    }, wait);
   };
+  let spaTimer = 0;
   const sendLocationChange = (replace = false) => {
     if (!isTop || isErrorDoc()) return;
     const href = location.href;
@@ -328,36 +423,13 @@ fn content_initialization_script(
       return;
     }
     lastHref = href;
-    post({cmd:'content_load_start', url: href});
-    sendProgress(0.22);
-    let done = false;
-    let obs = null;
-    let settleTimer = 0;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(settleTimer);
-      if (obs) obs.disconnect();
-      queueMetadata(replace);
+    clearTimeout(spaTimer);
+    queueMetadata(replace, 50);
+    sendNavState();
+    spaTimer = setTimeout(() => {
+      queueMetadata(true, 50);
       sendNavState();
-      sendProgress(0.96);
-    };
-    const settle = () => {
-      clearTimeout(settleTimer);
-      settleTimer = setTimeout(finish, 600);
-    };
-    try {
-      if (document.body) {
-        obs = new MutationObserver(settle);
-        obs.observe(document.body, {childList:true, subtree:true});
-      }
-    } catch (_) {}
-    setTimeout(() => {
-      queueMetadata(replace);
-      sendNavState();
-      sendProgress(0.72);
-    }, 350);
-    setTimeout(finish, 8000);
+    }, 450);
   };
   const sendNavState = () => {
     if (!isTop) return;
@@ -383,11 +455,19 @@ fn content_initialization_script(
   sendProgress(0.12);
   const sendFirstPaint = () => {
     if (!isTop || isErrorDoc()) return;
+    const send = () => post({cmd:'content_first_paint', url: location.href});
     try {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        post({cmd:'content_first_paint', url: location.href});
-      }));
-    } catch (_) {}
+      // Wait for the first contentful paint: the first frame of a document that builds
+      // itself with script (Google Meet, Gmail) is still empty, and lifting the loading
+      // cover then shows a blank page.
+      new PerformanceObserver((list, obs) => {
+        if (!list.getEntriesByName('first-contentful-paint').length) return;
+        obs.disconnect();
+        send();
+      }).observe({type: 'paint', buffered: true});
+    } catch (_) {
+      try { requestAnimationFrame(() => requestAnimationFrame(send)); } catch (_) {}
+    }
   };
   sendFirstPaint();
   document.addEventListener('readystatechange', () => {
@@ -406,6 +486,7 @@ fn content_initialization_script(
     sendNavState();
   });
   window.addEventListener('load', () => {
+    lastMeta = '';
     queueMetadata();
     sendNavState();
     sendProgress(0.96);
@@ -437,20 +518,19 @@ fn content_initialization_script(
   } catch (_) {}
   setInterval(() => {
     if (location.href !== lastHref) sendLocationChange(false);
-  }, 1000);
-  const pushState = history.pushState;
-  history.pushState = function() {
-    const result = pushState.apply(this, arguments);
+  }, 2000);
+  wrapNative(History.prototype, 'pushState', (target, self, args) => {
+    const result = Reflect.apply(target, self, args);
     sendLocationChange(false);
     return result;
-  };
-  const replaceState = history.replaceState;
-  history.replaceState = function() {
-    const result = replaceState.apply(this, arguments);
+  });
+  wrapNative(History.prototype, 'replaceState', (target, self, args) => {
+    const result = Reflect.apply(target, self, args);
     sendLocationChange(true);
     return result;
-  };
+  });
   window.addEventListener('popstate', () => { sendLocationChange(true); });
+  window.addEventListener('hashchange', () => { sendLocationChange(false); });
   setTimeout(sendMetadata, 1200);
 
 
@@ -513,30 +593,9 @@ fn content_initialization_script(
     post({cmd:'sidebar_auto_close'});
   }, false);
 
-  const fsChange = function() {
-    post({cmd: 'content_fullscreen_change', active: !!document.fullscreenElement || !!document.webkitFullscreenElement});
-  };
-  const fsNames = ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'msRequestFullscreen'];
-  const fsName = fsNames.find(name => typeof Element.prototype[name] === 'function');
-  const reqFs = fsName ? Element.prototype[fsName] : null;
-  if (reqFs && !Element.prototype.__neuraFs) {
-    Element.prototype.__neuraFs = true;
-    const reqWrap = function() {
-      post({cmd: 'content_fullscreen_change', active: true});
-      const p = reqFs.apply(this, arguments);
-      return p;
-    };
-    fsNames.forEach(name => {
-      if (typeof Element.prototype[name] === 'function') Element.prototype[name] = reqWrap;
-    });
-  }
+  // No shortcut or enter-fullscreen messages from here: pages can fake them. Rust gets both
+  // natively (attach_accelerators, attach_fullscreen_handler).
   document.addEventListener('keydown', function(e) {
-    if (e.key === 'F11') {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'toggle_fullscreen'});
-      return;
-    }
     if (e.key === 'Escape' && window.__neuraContentFullscreen) {
       e.preventDefault();
       e.stopPropagation();
@@ -544,71 +603,92 @@ fn content_initialization_script(
         try { document.exitFullscreen().catch(function() {}); } catch(_) {}
       }
       post({cmd:'content_fullscreen_change', active:false});
-      return;
-    }
-    const ctrl = e.ctrlKey || e.metaKey;
-    if (!ctrl) return;
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'switch_tab_offset', delta:e.shiftKey ? -1 : 1});
-      return;
-    }
-    const key = e.key.toLowerCase();
-    if (key === 't' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'begin_spotlight'});
-    } else if (key === 't' && e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'reopen_tab'});
-    } else if (key === 'h' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'open_history_panel'});
-    } else if (key === 'j' && !e.shiftKey) {
-      e.preventDefault();
-      e.stopPropagation();
-      post({cmd:'open_downloads_panel'});
     }
   }, true);
   window.addEventListener('wheel', function(e) {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    post({cmd:'zoom_delta', delta});
-  }, {capture:true, passive:false});
+    if (!e.isTrusted || (!e.ctrlKey && !e.metaKey)) return;
+    // Decide after dispatch: pages with their own zoom (Figma, maps) call preventDefault.
+    setTimeout(function() {
+      if (!e.defaultPrevented) post({cmd:'zoom_delta', delta: e.deltaY < 0 ? 0.1 : -0.1});
+    }, 0);
+  }, {capture:true, passive:true});
+  // Zoom keys reach the page first too (see attach_accelerators); same keys as msg_shortcut.
+  window.addEventListener('keydown', function(e) {
+    if (!e.isTrusted || !e.ctrlKey || e.altKey || e.repeat) return;
+    const k = e.keyCode;
+    const zoom = k === 48 || k === 96 ? {cmd:'zoom_reset'}
+      : e.shiftKey ? null
+      : k === 187 || k === 107 ? {cmd:'zoom_delta', delta:0.1}
+      : k === 189 || k === 109 ? {cmd:'zoom_delta', delta:-0.1}
+      : null;
+    if (!zoom) return;
+    setTimeout(function() { if (!e.defaultPrevented) post(zoom); }, 0);
+  }, true);
 
-  // Signal Rust when cursor enters the content area so the auto-hide sidebar can close
-  // or open at the left window edge. Chrome's SetWindowRgn clip means WM_MOUSELEAVE never
-  // fires when cursor moves between sidebar and content area.
-  const __isContentFullscreen = function() {
-    return !!(window.__neuraContentFullscreen || document.fullscreenElement || document.webkitFullscreenElement);
-  };
+  // Signal Rust when cursor enters the content area so the auto-hide sidebar can close.
+  // Chrome's SetWindowRgn clip means WM_MOUSELEAVE never fires when cursor moves between
+  // sidebar and content area. Opening at the left edge is watched natively (edge watch).
   let __sbThrottle = false;
-  let atSidebarEdge = false;
   document.addEventListener('mousemove', function(e) {
-    const nearEdge = !__isContentFullscreen() && window.__vLeftEdge === 0 && e.clientX < 5;
-    if (nearEdge && !atSidebarEdge) post({cmd:'drag_edge_peek'});
-    atSidebarEdge = nearEdge;
-    if (!nearEdge && !__sbThrottle) {
-      __sbThrottle = true;
-      try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
-      setTimeout(function() { __sbThrottle = false; }, 300);
-    }
+    // The left edge is where the sidebar opens, so it must not close it again.
+    if (e.clientX < 5 || __sbThrottle) return;
+    __sbThrottle = true;
+    try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
+    setTimeout(function() { __sbThrottle = false; }, 300);
   }, {passive: true, capture: true});
 
-  document.addEventListener('mousedown', function() {
-    // A press inside the live page dismisses chrome popovers that are clipped to their
-    // own rect (e.g. the download panel), giving them click-outside-to-close behaviour
-    // without the chrome having to cover — and block — the whole page.
-    try { post({cmd: 'content_pointer_down'}); } catch(_) {}
-  }, {capture: true});
+  const contextTextField = el => {
+    const field = el?.closest?.('input,textarea');
+    if (field) {
+      const acceptsText = field.selectionStart !== null || ['email', 'number'].includes(field.type);
+      return acceptsText && !field.matches(':disabled') ? field : null;
+    }
+    if (!el?.isContentEditable) return null;
+    while (el.parentElement?.isContentEditable) el = el.parentElement;
+    return el;
+  };
 
-  const __neuraPostContextMenu = function(e) {
-    const target = (e.composedPath && e.composedPath()[0]) || e.target;
+  let contextTextEdit = null;
+  window.__neuraPrepareTextEdit = (id, action) => {
+    // No field: copy whatever the page has selected, like Chrome's own menu.
+    if (!id) return action === 'copy' && !!window.getSelection()?.toString().trim();
+    const edit = contextTextEdit;
+    if (!edit || edit.id !== id) return false;
+    contextTextEdit = null;
+    const {field, start, end, direction, selection, range} = edit;
+    if (!field.isConnected || contextTextField(field) !== field) return false;
+    if (field.readOnly && (action === 'cut' || action === 'paste')) return false;
+    if ((action === 'cut' || action === 'copy') && (field.type === 'password' || !edit.canCopy)) return false;
+    field.focus({preventScroll: true});
+    if (field.getRootNode().activeElement !== field) return false;
+    if (range && field.contains(range.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    } else if (start != null && field.selectionStart != null) {
+      field.setSelectionRange(start, end, direction);
+    }
+    return true;
+  };
+
+  const captureContextTextEdit = (field, e) => {
+    if (!field) return null;
+    const {selectionStart: start, selectionEnd: end, selectionDirection: direction} = field;
+    const root = field.getRootNode();
+    const selection = field.isContentEditable ? root.getSelection?.() || window.getSelection() : null;
+    const selectedRange = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const inField = selectedRange && field.contains(selectedRange.commonAncestorContainer);
+    const caret = selection && !inField ? document.caretRangeFromPoint?.(e.clientX, e.clientY) : null;
+    const range = inField ? selectedRange.cloneRange() :
+      caret && field.contains(caret.commonAncestorContainer) ? caret : null;
+    const hasSelection = selection ? inField && !selectedRange.collapsed :
+      start != null ? end > start : root.activeElement === field && document.queryCommandEnabled('copy');
+    return {
+      id: crypto.getRandomValues(new Uint32Array(4)).join('-'), field, start, end, direction,
+      selection, range, writable: !field.readOnly, canCopy: field.type !== 'password' && !!hasSelection,
+    };
+  };
+
+  const __neuraPostContextMenu = function(e, target) {
     const el = target && target.nodeType === 1 ? target : (target && target.parentElement ? target.parentElement : null);
     window.__ventusInspectTarget = el;
     const linkEl = el && el.closest ? el.closest('a[href]') : null;
@@ -620,55 +700,187 @@ fn content_initialization_script(
     } else if (tag === 'VIDEO' || tag === 'AUDIO') {
       imageSrc = el.src || el.currentSrc || '';
     }
-    const sel = window.getSelection ? window.getSelection().toString().trim() : '';
+    contextTextEdit = captureContextTextEdit(contextTextField(el), e);
+    const editor = contextTextEdit && {
+      id: contextTextEdit.id, writable: contextTextEdit.writable, canCopy: contextTextEdit.canCopy,
+    };
+    const sel = !editor && window.getSelection ? window.getSelection().toString().trim() : '';
     post({
       cmd: 'context_menu',
       x: e.clientX,
       y: e.clientY,
       link_url: linkUrl,
       image_src: imageSrc,
-      selected_text: sel.length > 300 ? sel.slice(0, 300) : sel,
+      // Only for the menu's label and web search; Copy uses the live selection. A cut emoji
+      // leaves half a character, which Rust rejects along with the whole menu.
+      selected_text: sel.slice(0, 300).replace(/[\ud800-\udbff]$/, ''),
+      editor,
       page_url: location.href,
       can_back: history.length > 1
     });
   };
-  document.addEventListener('contextmenu', function(e) {
+  // A site that stops the event before it reaches window owns this menu.
+  window.addEventListener('contextmenu', function(e) {
+    if (e.defaultPrevented || e.cancelBubble) return;
+    const target = (e.composedPath && e.composedPath()[0]) || e.target;
     setTimeout(function() {
       if (e.defaultPrevented) return;
-      __neuraPostContextMenu(e);
+      __neuraPostContextMenu(e, target);
     }, 0);
-  }, true);
-
-  // Relay native fullscreen changes (e.g. YouTube player fullscreen button)
-  // so Rust can resize the content WebView to fill the entire window.
-  document.addEventListener('fullscreenchange', fsChange);
-  document.addEventListener('webkitfullscreenchange', fsChange);
+  });
 
   // Audio/video playback detection — reports tab_audio_state to Rust via IPC so the
-  // sidebar can show an animated speaker indicator and allow mute from the tab list.
+  // sidebar can show a speaker indicator and allow mute from the tab list.
   if (isTop) {
     let __audioPlaying = false;
     let __mediaActive = false;
+    let __hadMediaPlayback = false;
+    let __lastMediaKey = '';
+    const __mediaActions = new Map();
+    const __trackedMedia = new Set();
+    try {
+      if (window.HTMLMediaElement && HTMLMediaElement.prototype) {
+        wrapNative(HTMLMediaElement.prototype, 'play', (orig, self, args) => {
+          if (self) {
+            if (__trackedMedia.size > 32) {
+              for (const el of __trackedMedia) {
+                if (!el.isConnected && (el.paused || el.ended)) __trackedMedia.delete(el);
+              }
+            }
+            __trackedMedia.add(self);
+          }
+          return orig.apply(self, args);
+        });
+      }
+      if (navigator.mediaSession) {
+        wrapNative(navigator.mediaSession, 'setActionHandler', (orig, self, args) => {
+          const action = args && args[0];
+          const handler = args && args[1];
+          if (action) {
+            if (typeof handler === 'function') __mediaActions.set(action, handler);
+            else __mediaActions.delete(action);
+          }
+          try { return orig.apply(self, args); } catch (_) { return undefined; }
+        });
+      }
+    } catch (_) {}
+    const __collectMedia = () => {
+      const seen = new Set(document.querySelectorAll('audio,video'));
+      for (const el of __trackedMedia) {
+        if (el.isConnected || (!el.paused && !el.ended)) seen.add(el);
+        else __trackedMedia.delete(el);
+      }
+      return Array.from(seen);
+    };
+    const __pickArtwork = (list) => {
+      if (!list || !list.length) return '';
+      const best = Array.from(list).reduce((acc, item) => {
+        const src = item && item.src ? String(item.src).trim() : '';
+        if (!src) return acc;
+        let href = '';
+        try {
+          const u = new URL(src, location.href);
+          if (!/^https?:$/i.test(u.protocol)) return acc;
+          href = u.href;
+        } catch (_) { return acc; }
+        const m = (item.sizes ? String(item.sizes) : '').match(/(\d+)\s*[xX]\s*(\d+)/);
+        const score = m ? Number(m[1]) * Number(m[2]) : 0;
+        return score >= acc.score ? { score, href } : acc;
+      }, { score: -1, href: '' });
+      return best.href;
+    };
+    const __cleanDocTitle = () => (document.title || '').replace(/^[\u25B6\u23F8]\s*/, '').trim();
+    const __syncMediaSession = function(all) {
+      const playingEl = all.find(m => !m.paused && !m.ended && m.readyState > 1);
+      const pausedEl = !playingEl && all.find(m => m.paused && !m.ended && m.currentTime > 0 && m.readyState > 1);
+      if (playingEl) __hadMediaPlayback = true;
+      const ms = navigator.mediaSession;
+      const msState = ms && ms.playbackState ? ms.playbackState : 'none';
+      const meta = ms && ms.metadata ? ms.metadata : null;
+      if (!all.length && msState === 'none') __hadMediaPlayback = false;
+      let state = 'none';
+      if (playingEl || msState === 'playing') {
+        __hadMediaPlayback = true;
+        state = 'playing';
+      } else if ((msState === 'paused' && (meta || __hadMediaPlayback)) || (__hadMediaPlayback && pausedEl)) {
+        state = 'paused';
+      }
+      const title = state === 'none' ? '' : ((meta && meta.title ? String(meta.title).trim() : '') || __cleanDocTitle() || location.hostname.replace(/^www\./, '') || 'Ventus');
+      const artist = state === 'none' ? '' : ((meta && meta.artist ? String(meta.artist).trim() : '') || location.hostname.replace(/^www\./, ''));
+      const album = state === 'none' ? '' : (meta && meta.album ? String(meta.album).trim() : '');
+      const artwork = state === 'none' ? '' : __pickArtwork(meta && meta.artwork);
+      const can_next = __mediaActions.has('nexttrack');
+      const can_prev = __mediaActions.has('previoustrack');
+      const key = [state, title, artist, album, artwork, can_next ? 1 : 0, can_prev ? 1 : 0].join('\n');
+      if (key !== __lastMediaKey) {
+        __lastMediaKey = key;
+        post({cmd:'media_session_update', state, title, artist, album, artwork, can_next, can_prev});
+      }
+    };
+    window.__neuraMediaAction = (action) => {
+      try {
+        const fn = __mediaActions.get(action);
+        if (typeof fn === 'function') {
+          fn({action});
+          setTimeout(() => __syncMediaSession(__collectMedia()), 120);
+          return;
+        }
+        const all = __collectMedia();
+        if (action === 'play') {
+          const target = all.find(m => m.paused && !m.ended && m.currentTime > 0) || all.find(m => m.paused && !m.ended);
+          if (target && typeof target.play === 'function') target.play().catch(() => {});
+        } else if (action === 'pause') {
+          all.forEach(m => { if (!m.paused && typeof m.pause === 'function') m.pause(); });
+        } else if (action === 'stop') {
+          all.forEach(m => { if (!m.paused && typeof m.pause === 'function') m.pause(); });
+          __hadMediaPlayback = false;
+          __lastMediaKey = '';
+          post({cmd:'media_session_update', state:'none', title:'', artist:'', album:'', artwork:'', can_next:false, can_prev:false});
+          return;
+        }
+        setTimeout(() => __syncMediaSession(__collectMedia()), 120);
+      } catch (_) {}
+    };
     const __checkAudio = function() {
-      const all = Array.from(document.querySelectorAll('audio,video'));
+      const all = __collectMedia();
+      if (!all.length && !__audioPlaying && !__mediaActive && !__lastMediaKey) return;
       const audible = all.some(function(m) { return !m.paused && !m.muted && !m.ended && m.readyState > 2; });
-      const watching = all.some(function(m) {
+      const active = audible || all.some(function(m) {
         if (m.tagName !== 'VIDEO' || m.paused || m.ended || m.readyState < 3) return false;
         const r = m.getBoundingClientRect();
         return (r.width * r.height) >= 30000;
       });
-      const active = audible || watching;
       if (audible !== __audioPlaying || active !== __mediaActive) {
         __audioPlaying = audible;
         __mediaActive = active;
         post({cmd:'tab_audio_state', playing: audible, active: active});
       }
+      __syncMediaSession(all);
     };
+    let __audioTimer = 0;
+    const __scheduleAudio = () => {
+      if (__audioTimer) return;
+      if (document.hidden) {
+        __audioTimer = -1;
+        queueMicrotask(() => { if (__audioTimer === -1) { __audioTimer = 0; __checkAudio(); } });
+      } else {
+        __audioTimer = setTimeout(() => { __audioTimer = 0; __checkAudio(); }, 150);
+      }
+    };
+    window.addEventListener('pagehide', () => {
+      if (__audioTimer > 0) clearTimeout(__audioTimer);
+      __audioTimer = 0;
+      __hadMediaPlayback = false;
+      if (__lastMediaKey) {
+        __lastMediaKey = '';
+        post({cmd:'media_session_update', state:'none', title:'', artist:'', album:'', artwork:'', can_next:false, can_prev:false});
+      }
+    });
     // 'playing'/'waiting'/'loadeddata' matter for livestreams: a stream that rebuffers fires
     // 'waiting' then 'playing' (not 'play') when it resumes, so without these the keep-alive
     // state could stay stale across a stall.
     ['play','playing','pause','ended','waiting','volumechange','ratechange','loadeddata','emptied','seeked']
-      .forEach(function(ev){ document.addEventListener(ev, __checkAudio, true); });
+      .forEach(function(ev){ document.addEventListener(ev, __scheduleAudio, true); });
     setInterval(__checkAudio, 3000);
   }
 })();
@@ -683,7 +895,12 @@ fn content_initialization_script(
     const r = el.getBoundingClientRect();
     return r.width > 4 && r.height > 4;
   };
-  const pwFields = () => Array.prototype.slice.call(document.querySelectorAll('input[type=password]')).filter(vis);
+  const hasAnyPw = () => !!document.querySelector('input[type=password]');
+  const pwFields = () => {
+    const raw = document.querySelectorAll('input[type=password]');
+    if (!raw.length) return [];
+    return Array.prototype.slice.call(raw).filter(vis);
+  };
   const userFor = (pw) => {
     const scope = pw.form || document;
     const inputs = Array.prototype.slice.call(scope.querySelectorAll('input'));
@@ -707,8 +924,9 @@ fn content_initialization_script(
   };
   // Sign-up and change-password fields: marked new-password, or password + confirm
   // (2 fields) / current + new + confirm (3 fields) in the same form.
-  const newFields = () => {
-    const pws = pwFields();
+  const newFields = (prePws) => {
+    const pws = prePws || pwFields();
+    if (!pws.length) return [];
     const marked = pws.filter((p) => /new-password/i.test(p.getAttribute('autocomplete') || ''));
     if (marked.length) {
       // Confirm fields often have no hint: take the rest of the form from the first marked field.
@@ -739,8 +957,10 @@ fn content_initialization_script(
   let askedFill = '';
   let askedNew = '';
   const ask = () => {
-    if (!pwFields().length) return;
-    if (newFields().length) {
+    if (!hasAnyPw()) return;
+    const pws = pwFields();
+    if (!pws.length) return;
+    if (newFields(pws).length) {
       if (askedNew === location.origin) return;
       askedNew = location.origin;
       post({ cmd: 'pwd_signup_form' });
@@ -751,21 +971,23 @@ fn content_initialization_script(
     post({ cmd: 'pwd_fill_request' });
   };
   const capture = () => {
+    if (!hasAnyPw()) return;
     const pws = pwFields();
     if (!pws.length) return;
-    const pw = newFields().filter((p) => p.value)[0] || pws.filter((p) => p.value)[0] || pws[0];
+    const pw = newFields(pws).filter((p) => p.value)[0] || pws.filter((p) => p.value)[0] || pws[0];
     if (!pw.value) return;
     const u = userFor(pw);
     post({ cmd: 'pwd_capture', username: u ? u.value : '', password: pw.value });
   };
   document.addEventListener('submit', capture, true);
   document.addEventListener('click', (e) => {
+    if (!hasAnyPw()) return;
     const t = e.target;
     const b = t && t.closest && t.closest('button, input[type=submit], input[type=button], [role=button]');
     if (b) setTimeout(capture, 60);
   }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') setTimeout(capture, 60);
+    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && hasAnyPw()) setTimeout(capture, 60);
   }, true);
   const start = () => ask();
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
@@ -774,30 +996,29 @@ fn content_initialization_script(
   const iv = setInterval(() => { n++; ask(); if (n > 25) clearInterval(iv); }, 600);
 })();
 "#;
-    format!("{ad_prefix}{privacy_prefix}{script}")
+    if ad_prefix.is_empty() && privacy_prefix.is_empty() {
+        return std::borrow::Cow::Borrowed(script);
+    }
+    let mut out = String::with_capacity(ad_prefix.len() + privacy_prefix.len() + script.len());
+    out.push_str(&ad_prefix);
+    out.push_str(&privacy_prefix);
+    out.push_str(script);
+    std::borrow::Cow::Owned(out)
 }
 
 fn privacy_initialization_script(
     fingerprint: bool,
     fingerprint_seed: &str,
-    x_login_compat: bool,
-    strict: bool,
-    site_permissions: &config::SitePermissionMap,
-    default_permissions: &config::SitePermissions,
 ) -> String {
-    let fingerprint_script = if fingerprint {
+    if fingerprint {
         let seed_json =
             serde_json::to_string(fingerprint_seed).unwrap_or_else(|_| "\"\"".to_string());
         r#"
 (() => {
+  // Captcha and sign-in iframes read canvas to verify the browser; noise there fails them.
+  try { if (window.top !== window) return; } catch (_) { return; }
   if (window.__neuraPrivacyFp) return;
   window.__neuraPrivacyFp = true;
-  const fpCompat = __X_LOGIN_COMPAT__;
-  const fpHost = String(location.hostname || '').toLowerCase();
-  const fpAuthHost = fpHost === 'x.com' || fpHost.endsWith('.x.com') || fpHost === 'twitter.com' || fpHost.endsWith('.twitter.com');
-  const fpPath = String(location.pathname || '/').toLowerCase();
-  const fpAuthPath = fpPath === '/' || fpPath === '/login' || fpPath.startsWith('/i/flow/') || fpPath.startsWith('/account/') || fpPath.startsWith('/oauth/') || fpPath.startsWith('/i/oauth');
-  if (fpCompat && fpAuthHost && fpAuthPath && (location.protocol === 'https:' || location.protocol === 'http:')) return;
   const fpProfileSeed = __FINGERPRINT_SEED__;
   const fpHash = value => {
     let h = 2166136261 >>> 0;
@@ -845,13 +1066,13 @@ fn privacy_initialization_script(
     }
     return c;
   };
+  // A Proxy keeps the native name, length and toString, so the patch itself is not a tell.
   const patch = (obj, name, fn) => {
     try {
       const orig = obj && obj[name];
-      if (typeof orig !== 'function' || orig.__neuraPatched) return;
+      if (typeof orig !== 'function') return;
       const wrapped = fn(orig);
-      wrapped.__neuraPatched = true;
-      Object.defineProperty(obj, name, {value: wrapped, configurable:true, writable:true});
+      obj[name] = new Proxy(orig, {apply: (_, self, args) => wrapped.apply(self, args)});
     } catch (_) {}
   };
   patch(window.CanvasRenderingContext2D && window.CanvasRenderingContext2D.prototype, 'getImageData', orig => function() {
@@ -879,141 +1100,9 @@ fn privacy_initialization_script(
 })();
 "#
         .replace("__FINGERPRINT_SEED__", &seed_json)
-        .replace(
-            "__X_LOGIN_COMPAT__",
-            if x_login_compat { "true" } else { "false" },
-        )
     } else {
         String::new()
-    };
-    let site_permissions_json =
-        serde_json::to_string(site_permissions).unwrap_or_else(|_| "{}".to_string());
-    let default_permissions_json =
-        serde_json::to_string(default_permissions).unwrap_or_else(|_| "{}".to_string());
-    let has_default = default_permissions_json != "{}";
-    let strict_script = if strict || !site_permissions.is_empty() || has_default {
-        r#"
-(() => {
-  if (window.__neuraPrivacyPerms) return;
-  window.__neuraPrivacyPerms = true;
-  const sitePermissions = __SITE_PERMISSIONS__;
-  const defaultPermissions = __DEFAULT_PERMISSIONS__;
-  const strictDefault = __STRICT__;
-  const rules = (() => {
-    try { return sitePermissions[location.origin] || {}; } catch (_) { return {}; }
-  })();
-  const decisive = v => (v === 'allow' || v === 'block') ? v : null;
-  const askByDefault = key => key === 'microphone' || key === 'camera' || key === 'notifications';
-  const action = key => decisive(rules[key]) || decisive(defaultPermissions[key]) || ((strictDefault && !askByDefault(key)) ? 'block' : 'ask');
-  const isBlocked = key => action(key) === 'block';
-  const nativeMask = (fn, name) => {
-    try { if (name) Object.defineProperty(fn, 'name', {value: name, configurable: true}); } catch (_) {}
-    try {
-      const s = 'function ' + (name || fn.name || '') + '() { [native code] }';
-      Object.defineProperty(fn, 'toString', {value: () => s, configurable: true, writable: true});
-    } catch (_) {}
-    return fn;
-  };
-  const blk = name => nativeMask(function () { return Promise.reject(new DOMException('Blocked by Ventus strict permissions', 'NotAllowedError')); }, name);
-  try {
-    if (navigator.geolocation && isBlocked('geolocation')) {
-      navigator.geolocation.getCurrentPosition = nativeMask(function(_, err) {
-        if (typeof err === 'function') setTimeout(() => err({code:1, message:'Blocked by Ventus strict permissions'}), 0);
-      }, 'getCurrentPosition');
-      navigator.geolocation.watchPosition = nativeMask(function(_, err) {
-        if (typeof err === 'function') setTimeout(() => err({code:1, message:'Blocked by Ventus strict permissions'}), 0);
-        return 0;
-      }, 'watchPosition');
-      navigator.geolocation.clearWatch = nativeMask(function() {}, 'clearWatch');
     }
-  } catch (_) {}
-  try {
-    if (navigator.clipboard && isBlocked('clipboard')) {
-      navigator.clipboard.read = blk('read');
-      navigator.clipboard.readText = blk('readText');
-    }
-  } catch (_) {}
-  try {
-    if (window.queryLocalFonts && isBlocked('local_fonts')) window.queryLocalFonts = blk('queryLocalFonts');
-  } catch (_) {}
-  try {
-    if (navigator.requestMIDIAccess && isBlocked('midi')) navigator.requestMIDIAccess = blk('requestMIDIAccess');
-  } catch (_) {}
-  try {
-    if (window.getScreenDetails && isBlocked('window_management')) window.getScreenDetails = blk('getScreenDetails');
-  } catch (_) {}
-  try {
-    if (window.showOpenFilePicker && isBlocked('file_system')) window.showOpenFilePicker = blk('showOpenFilePicker');
-    if (window.showSaveFilePicker && isBlocked('file_system')) window.showSaveFilePicker = blk('showSaveFilePicker');
-    if (window.showDirectoryPicker && isBlocked('file_system')) window.showDirectoryPicker = blk('showDirectoryPicker');
-  } catch (_) {}
-  try {
-    if (window.Notification && Notification.requestPermission && isBlocked('notifications')) {
-      Notification.requestPermission = nativeMask(function(cb) {
-        if (typeof cb === 'function') setTimeout(() => cb('denied'), 0);
-        return Promise.resolve('denied');
-      }, 'requestPermission');
-    }
-  } catch (_) {}
-})();
-"#
-        .replace("__SITE_PERMISSIONS__", &site_permissions_json)
-        .replace("__DEFAULT_PERMISSIONS__", &default_permissions_json)
-        .replace("__STRICT__", if strict { "true" } else { "false" })
-    } else {
-        String::new()
-    };
-    let ua_data_script = ua_data_initialization_script();
-    format!("{ua_data_script}{fingerprint_script}{strict_script}")
-}
-
-fn ua_data_initialization_script() -> String {
-    r#"
-(() => {
-  if (window.__neuraUAData) return;
-  window.__neuraUAData = true;
-  try {
-    const ua = navigator.userAgent;
-    const m = ua.match(/Chrome\/(\d+)/);
-    const major = m ? m[1] : '149';
-    const brands = [
-      {brand: 'Not)A;Brand', version: '24'},
-      {brand: 'Chromium', version: major},
-      {brand: 'Google Chrome', version: major},
-      {brand: 'Ventus', version: major}
-    ];
-    const fullVersionList = [
-      {brand: 'Not)A;Brand', version: '24.0.0.0'},
-      {brand: 'Chromium', version: major + '.0.0.0'},
-      {brand: 'Google Chrome', version: major + '.0.0.0'},
-      {brand: 'Ventus', version: major + '.0.0.0'}
-    ];
-    const ghev = function getHighEntropyValues(hints) {
-      const r = {};
-      const h = hints || [];
-      if (h.includes('brands')) r.brands = brands;
-      if (h.includes('mobile')) r.mobile = false;
-      if (h.includes('platform')) r.platform = 'Windows';
-      if (h.includes('platformVersion')) r.platformVersion = '10.0.0';
-      if (h.includes('architecture')) r.architecture = 'x86';
-      if (h.includes('bitness')) r.bitness = '64';
-      if (h.includes('model')) r.model = '';
-      if (h.includes('uaFullVersion')) r.uaFullVersion = major + '.0.0.0';
-      if (h.includes('fullVersionList')) r.fullVersionList = fullVersionList;
-      if (h.includes('wow64')) r.wow64 = false;
-      return Promise.resolve(r);
-    };
-    try {
-      Object.defineProperty(ghev, 'toString', {value: function() { return 'function getHighEntropyValues() { [native code] }'; }, configurable: true});
-    } catch (_) {}
-    const uaData = {brands, mobile: false, platform: 'Windows', getHighEntropyValues: ghev, toJSON() { return {brands, mobile: false, platform: 'Windows'}; }};
-    try {
-      Object.defineProperty(navigator, 'userAgentData', {get: () => uaData, configurable: true});
-    } catch (_) {}
-  } catch (_) {}
-})();
-"#
-    .to_string()
 }
 
 #[cfg(test)]
@@ -1021,20 +1110,15 @@ mod content_menu_tests {
     use super::*;
 
     fn script() -> String {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        content_initialization_script(1.0, "", false, "test-seed", false, false, &sites, &defaults)
+        content_initialization_script(1.0, "", false, "test-seed").into_owned()
     }
 
     #[test]
     fn content_context_menu_respects_page_prevent_default() {
         let script = script();
-        assert!(script.contains("setTimeout(function() {"));
+        assert!(script.contains("window.addEventListener('contextmenu'"));
+        assert!(script.contains("if (e.defaultPrevented || e.cancelBubble) return;"));
         assert!(script.contains("if (e.defaultPrevented) return;"));
-        assert!(script.contains("__neuraPostContextMenu(e);"));
-        assert!(!script.contains("__neuraSiteCtx"));
-        assert!(!script.contains("e.stopImmediatePropagation();\n      __neuraPostContextMenu(e);"));
-        assert!(!script.contains("e.preventDefault();\n    e.stopPropagation();\n    const target = e.target;"));
     }
 
     #[test]
@@ -1045,5 +1129,13 @@ mod content_menu_tests {
         assert!(!script.contains("document.documentElement.clientWidth"));
         assert!(script.contains("drag_edge_peek"));
         assert!(script.contains("sidebar_auto_close"));
+    }
+
+    #[test]
+    fn spa_location_change_updates_metadata_without_load_spinner() {
+        let script = script();
+        assert!(!script.contains("cmd:'content_load_start'"));
+        assert!(script.contains("let pendingMetaReplace = true;"));
+        assert!(script.contains("queueMetadata(replace, 50);"));
     }
 }

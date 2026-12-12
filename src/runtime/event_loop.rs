@@ -8,14 +8,64 @@
             label: event_label(&event),
         };
 
+        if matches!(&event, Event::UserEvent(AppEvent::Chrome(
+            ChromeCommand::AiStop | ChromeCommand::AiMessage { .. } |
+            ChromeCommand::AiQuickAction { .. } | ChromeCommand::AiClearChat | ChromeCommand::LoadAiSession { .. }
+        ))) {
+            agent_paused = false;
+            held_agent_request = None;
+            agent_approval = None;
+            let previous=ai_generation.fetch_add(1, Ordering::SeqCst);
+            let reason = match &event {
+                Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiStop)) => "stop",
+                Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiClearChat)) => "clear",
+                Event::UserEvent(AppEvent::Chrome(ChromeCommand::LoadAiSession{..})) => "change_session",
+                _ => "new_request",
+            };
+            if previous!=0 {
+                tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(previous),reason,
+                    pending=state.ai_pending_tools.lock().unwrap().len(),"generation retired");
+            }
+            state.ai_pending_tools.lock().unwrap().clear();
+        }
+
         match event {
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiPause { paused })) => {
+                tracing::info!(target:"ventus::ai::agent",run=agent_log::id(ai_generation.load(Ordering::SeqCst)),
+                    paused,awaiting_approval=agent_approval.is_some(),"pause changed");
+                agent_paused = paused;
+                if !paused {
+                    if let Some(request) = held_agent_request.take() {
+                        let _ = proxy_main.send_event(AppEvent::AgentRequest(request));
+                    }
+                }
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiDecision { id, allow })) => {
+                if agent_approval.as_ref() == Some(&id) && (!allow || !agent_paused) {
+                    agent_approval = None;
+                    agent_reply(&state.ai_pending_tools, &id, agent_json!(allow));
+                } else {
+                    tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(ai_generation.load(Ordering::SeqCst)),
+                        agent_paused,allow,"stale or paused decision ignored");
+                }
+            }
+            Event::UserEvent(AppEvent::ChromeLoadStarted) => {
+                chrome_ready_done = false;
+            }
+
             Event::UserEvent(AppEvent::ChromeReady) => {
+                if chrome_ready_done {
+                    return;
+                }
+                chrome_ready_done = true;
+                reset_chrome_layout_caches();
                 let js = state.chrome_state_json();
                 let _ = chrome
                     .evaluate_script(&format!("window.__neura&&window.__neura.setState({})", js));
                 sync_window_maximized(&chrome, custom_maximized || window.is_maximized());
                 apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
                 state.push_newtab_wallpaper_to_chrome(&chrome);
+                state.push_quick_link_favicons_to_chrome(&chrome);
                 if state.content_cover_open {
                     let _ = chrome.evaluate_script(
                         "window.__neura&&window.__neura.showContentLoading&&window.__neura.showContentLoading()",
@@ -93,17 +143,16 @@
                 tracing::info!(target: "ventus::feature", action = "load_neura_feed", "feature action");
                 let proxy_feed = proxy_main.clone();
                 rt.spawn(async move {
-                    let client = reqwest::Client::builder()
-                        .user_agent(crate::version::USER_AGENT)
-                        .build();
-                    let res = match client {
-                        Ok(client) => {
+                    let res = match shared_http_client() {
+                        Some(client) => {
                             client
                                 .get("https://feed.neuraspheres.com/api/recent-news?limit=15")
+                                .timeout(std::time::Duration::from_secs(10))
                                 .send()
                                 .await
+                                .map_err(|e| e.to_string())
                         }
-                        Err(e) => Err(e),
+                        None => Err("http client unavailable".to_string()),
                     };
                     match res {
                         Ok(resp) => match resp.json::<serde_json::Value>().await {
@@ -136,16 +185,17 @@
                 tracing::info!(target: "ventus::feature", action = "fetch_currency_rates", "feature action");
                 let proxy_cur = proxy_main.clone();
                 rt.spawn(async move {
-                    let client = reqwest::Client::builder()
-                        .user_agent(crate::version::USER_AGENT)
-                        .timeout(std::time::Duration::from_secs(10))
-                        .build();
-                    let res = match client {
-                        Ok(c) => c.get("https://open.er-api.com/v6/latest/USD").send().await,
-                        Err(e) => Err(e),
+                    let res = match shared_http_client() {
+                        Some(c) => c
+                            .get("https://open.er-api.com/v6/latest/USD")
+                            .timeout(std::time::Duration::from_secs(10))
+                            .send()
+                            .await
+                            .ok(),
+                        None => None,
                     };
                     match res {
-                        Ok(resp) => match resp.json::<serde_json::Value>().await {
+                        Some(resp) => match resp.json::<serde_json::Value>().await {
                             Ok(json) => {
                                 if let Some(rates) = json.get("rates").cloned() {
                                     let _ = proxy_cur
@@ -158,17 +208,59 @@
                                 let _ = proxy_cur.send_event(AppEvent::CurrencyRatesFailed);
                             }
                         },
-                        Err(_) => {
+                        None => {
                             let _ = proxy_cur.send_event(AppEvent::CurrencyRatesFailed);
                         }
                     }
                 });
             }
 
-            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiMessage { text })) => {
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::GetOllamaModels)) => {
+                let proxy = proxy_main.clone();
+                rt.spawn(async move {
+                    let models = ai::ollama::installed_models().await.unwrap_or_default();
+                    let _ = proxy.send_event(AppEvent::OllamaModels(models));
+                });
+            }
+            Event::UserEvent(AppEvent::OllamaModels(models)) => {
+                if let Ok(result) = serde_json::to_string(&models) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.setOllamaModels({result})"
+                    ));
+                }
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::ChatGptAccount { action, profile })) => {
+                if action == ai::chatgpt::AccountAction::Cancel {
+                    if let Some(task) = chatgpt_account_task.take() {
+                        task.abort();
+                    }
+                }
+                if chatgpt_account_task.is_none() {
+                    chatgpt_account_request = chatgpt_account_request.wrapping_add(1);
+                    let request = chatgpt_account_request;
+                    let proxy = proxy_main.clone();
+                    chatgpt_account_task = Some(rt.spawn(async move {
+                        let state = ai::chatgpt::account_action(action, profile.as_deref()).await;
+                        let _ = proxy.send_event(AppEvent::ChatGptAccountState(request, state));
+                    }));
+                }
+            }
+            Event::UserEvent(AppEvent::ChatGptAccountState(request, state)) => {
+                if request != chatgpt_account_request {
+                    return;
+                }
+                chatgpt_account_task = None;
+                if let Ok(result) = serde_json::to_string(&state) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.setChatGptAccount({result})"
+                    ));
+                }
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiMessage { text, browse })) => {
                 let attachments = std::mem::take(&mut state.pending_ai_attachments);
                 if let Err(attachments) = handle_ai_message(
                     text,
+                    browse,
                     attachments,
                     &state,
                     &chrome,
@@ -190,7 +282,6 @@
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiStop)) => {
                 tracing::info!(target: "ventus::ai", "ai stop requested");
-                ai_generation.fetch_add(1, Ordering::SeqCst);
             }
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AuthSignUp { email, password })) => {
@@ -264,21 +355,6 @@
                 }
             }
 
-            // Execute JS in the active content WebView on behalf of the AI agent loop
-            Event::UserEvent(AppEvent::AiExecutePageJs {
-                ref call_id,
-                ref tab_id,
-                ref js,
-            }) => {
-                if let Some(wv) = content_views.get(tab_id) {
-                    let _ = wv.evaluate_script(js);
-                } else if let Ok(mut map) = state.ai_pending_tools.lock() {
-                    if let Some(tx) = map.remove(call_id) {
-                        let _ = tx.send(r#"{"error":"tab is not available"}"#.to_string());
-                    }
-                }
-            }
-
             Event::UserEvent(AppEvent::CopyImageResult { success }) => {
                 let js = if success {
                     "window.__neura && window.__neura.showSuccess('Image copied to clipboard')"
@@ -327,7 +403,7 @@
                         .ok()
                         .and_then(|url| crate::storage::passwords::page_origin(&url));
                     if here.as_deref() == Some(c.origin.as_str()) {
-                        let _ = wv.evaluate_script(&format!(
+                        eval_page(wv, &format!(
                             "window.__ventusPwd && window.__ventusPwd.fill({},{})",
                             serde_json::to_string(&c.username).unwrap_or_default(),
                             serde_json::to_string(&c.password).unwrap_or_default()
@@ -362,7 +438,7 @@
                         .and_then(|url| crate::storage::passwords::page_origin(&url));
                     // Same check as filling a saved login: only the site it was offered to.
                     if here.as_deref() == Some(origin.as_str()) {
-                        let _ = wv.evaluate_script(&format!(
+                        eval_page(wv, &format!(
                             "window.__ventusPwd && window.__ventusPwd.fillNew({})",
                             serde_json::to_string(&password).unwrap_or_default()
                         ));
@@ -599,9 +675,28 @@
                 );
             }
 
+            Event::UserEvent(
+                AppEvent::Chrome(ChromeCommand::NewtabPainted { id })
+                | AppEvent::NewtabHoldTimeout { id },
+            ) => {
+                if let Some(tab_id) = state.release_held_content(id) {
+                    let still_active_content = state
+                        .tab_manager
+                        .active_tab()
+                        .is_some_and(|tab| tab.id == tab_id && !tab.is_neura_page());
+                    if !still_active_content {
+                        if let Some(wv) = content_views.get(&tab_id) {
+                            let _ = wv.set_visible(false);
+                        }
+                    }
+                }
+            }
+
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowClose)) => {
                 tracing::info!(target: "ventus::window", action = "close", "window action");
                 let _ = window.set_visible(false);
+                #[cfg(windows)]
+                destroy_popup_shadow();
                 if !new_window {
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
@@ -625,9 +720,7 @@
                     &mut incognito_web_context,
                 );
                 trash_incognito_dir(&incognito_data_dir);
-                if new_window {
-                    std::fs::remove_dir_all(&webview_data_dir).ok();
-                }
+                clear_media_controls(&mut media_controls);
                 exit_now();
             }
 
@@ -723,6 +816,7 @@
                         let hwnd = webview_hwnd(&wv);
                         content_views.insert(tab_id.clone(), wv);
                         track_content_hwnd(hwnd, &tab_id, &mut content_hwnds);
+                        state.clear_held_content();
                         state.push_state_to_chrome(&chrome);
                         apply_layout(
                             &chrome,
@@ -768,8 +862,8 @@
             }
 
             Event::UserEvent(AppEvent::SaveSession { id }) => {
-                if save_id == id {
-                    save_id = 0;
+                if pending_session_save == Some(id) {
+                    pending_session_save = None;
                     save_session(&state);
                 }
             }
@@ -782,9 +876,21 @@
                     app_panel_sleep_id = 0;
                     app_panel_sleep_task = None;
                     let count = app_panel_views.len();
-                    app_panel_views.clear();
-                    app_panel_suspended.clear();
-                    tracing::debug!("app_panel_sleep: released {} view(s)", count);
+                    app_panel_views.retain(|_, view| {
+                        view.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
+                    });
+                    app_panel_suspended.retain(|url| app_panel_views.contains_key(url));
+                    reconcile_media_controls(
+                        &mut media_controls,
+                        &content_views,
+                        &suspended_tabs,
+                        &app_panel_views,
+                        &app_panel_suspended,
+                        &rt,
+                        &proxy_main,
+                        state.settings.privacy.https_only,
+                    );
+                    tracing::debug!("app_panel_sleep: released {} view(s)", count - app_panel_views.len());
                 }
             }
 
@@ -804,7 +910,208 @@
                 }
             }
 
+            Event::UserEvent(AppEvent::BrowserProcessExited {
+                exit_code,
+                incognito,
+            }) => {
+                if incognito {
+                    tracing::warn!(
+                        target: "ventus::content",
+                        exit_code,
+                        "incognito WebView2 browser process exited unexpectedly — resetting incognito context only"
+                    );
+                    let incog_ids: Vec<String> = state
+                        .tab_manager
+                        .tabs
+                        .iter()
+                        .filter(|t| state.tab_manager.tab_is_incognito(&t.id))
+                        .map(|t| t.id.clone())
+                        .collect();
+                    for id in incog_ids {
+                        discard_content_view(
+                            &id,
+                            &mut content_views,
+                            &mut content_hwnds,
+                            &mut suspended_tabs,
+                            &mut load_watches,
+                            &mut state,
+                        );
+                    }
+                    reconcile_media_controls(
+                        &mut media_controls,
+                        &content_views,
+                        &suspended_tabs,
+                        &app_panel_views,
+                        &app_panel_suspended,
+                        &rt,
+                        &proxy_main,
+                        state.settings.privacy.https_only,
+                    );
+                    incognito_ubol = UbolGate::default();
+                    drop(incognito_web_context.take());
+                    trash_incognito_dir(&incognito_data_dir);
+                    let _ = std::fs::create_dir_all(&incognito_data_dir);
+                    encrypt_app_storage(&incognito_data_dir);
+                    #[cfg(windows)]
+                    sync_webview_secure_dns_prefs(&incognito_data_dir, &state.settings);
+                    incognito_web_context =
+                        Some(wry::WebContext::new(Some(incognito_data_dir.clone())));
+                    if let Some(active_id) = state.tab_manager.active_tab_id.clone() {
+                        if state.tab_manager.tab_is_incognito(&active_id) {
+                            let active_url = state
+                                .tab_manager
+                                .get_tab(&active_id)
+                                .map(|t| t.url.clone())
+                                .unwrap_or_default();
+                            if !active_url.is_empty() && !active_url.starts_with("neura://") {
+                                let layout = AppLayout::calculate(
+                                    layout_size(&window, &state),
+                                    window.scale_factor(),
+                                    &state,
+                                    &layout_config,
+                                );
+                                if let Ok(wv) = build_content_webview(
+                                    &window,
+                                    &active_id,
+                                    &active_url,
+                                    layout.content,
+                                    proxy_main.clone(),
+                                    incognito_web_context.as_mut().unwrap(),
+                                    true,
+                                    std::sync::Arc::clone(&shared_dl_dir),
+                                    &state,
+                                    &browser_args,
+                                    false,
+                                ) {
+                                    #[cfg(windows)]
+                                    let hwnd = webview_hwnd(&wv);
+                                    content_views.insert(active_id.clone(), wv);
+                                    state.tab_manager.wake_tab(&active_id);
+                                    begin_native_load(&mut state, &chrome, &active_id);
+                                    #[cfg(windows)]
+                                    track_content_hwnd(hwnd, &active_id, &mut content_hwnds);
+                                    apply_layout(
+                                        &chrome,
+                                        chrome_hwnd,
+                                        &content_views,
+                                        &state,
+                                        &layout_config,
+                                        &window,
+                                    );
+                                    load_url_or_gate_ubol(
+                                        &content_views,
+                                        &active_id,
+                                        &active_url,
+                                        &state,
+                                        &mut normal_ubol,
+                                        &mut incognito_ubol,
+                                        ubol_dir.as_deref(),
+                                        &window,
+                                        &proxy_main,
+                                        &rt,
+                                        &mut incognito_web_context,
+                                        &shared_dl_dir,
+                                        &browser_args,
+                                        &mut load_watches,
+                                        &mut load_watch_next,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    apply_layout(
+                        &chrome,
+                        chrome_hwnd,
+                        &content_views,
+                        &state,
+                        &layout_config,
+                        &window,
+                    );
+                    state.push_state_to_chrome(&chrome);
+                    return;
+                }
+                if browser_relaunching {
+                    return;
+                }
+                browser_relaunching = true;
+                tracing::error!(
+                    target: "ventus::content",
+                    exit_code,
+                    new_window,
+                    "WebView2 browser process exited unexpectedly — recovering"
+                );
+                let _ = window.set_visible(false);
+                #[cfg(windows)]
+                destroy_popup_shadow();
+                #[cfg(windows)]
+                native_inspector::close_all();
+                let mut should_relaunch = false;
+                if !new_window {
+                    save_window_size(&window, &mut state, custom_maximized);
+                    save_session(&state);
+                    close_secondary_windows(&data_dir);
+                    let marker = data_dir.join("browser_crash_relaunch.txt");
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    should_relaunch = should_relaunch_after_browser_crash(&marker, now_ms, 30_000);
+                }
+                #[cfg(windows)]
+                {
+                    let _ = auth_window.take();
+                }
+                popups.clear();
+                close_chrome_controller(&chrome);
+                drop(normal_ubol.probe.take());
+                drop(incognito_ubol.probe.take());
+                shutdown_webview2(
+                    crash_sentinel.as_deref(),
+                    &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
+                    &mut content_views,
+                    &mut content_hwnds,
+                    &mut app_panel_views,
+                    &mut content_web_context,
+                    &mut incognito_web_context,
+                );
+                trash_incognito_dir(&incognito_data_dir);
+                if !new_window {
+                    if should_relaunch {
+                        relaunch_self(true);
+                    } else {
+                        tracing::error!(
+                            target: "ventus::content",
+                            "skipping auto-relaunch after repeated WebView2 browser crashes within 30s"
+                        );
+                        show_startup_error(
+                            "Ventus's browser engine crashed repeatedly and could not recover automatically.\n\nYour tabs were saved — please reopen Ventus to restore your session.",
+                        );
+                    }
+                }
+                clear_media_controls(&mut media_controls);
+                exit_now();
+            }
+
             Event::UserEvent(AppEvent::ContentProcessFailed { tab_id, fatal }) => {
+                if tab_id == "__chrome__" {
+                    tracing::error!(
+                        target: "ventus::content",
+                        fatal,
+                        "chrome UI renderer process failed"
+                    );
+                    if fatal {
+                        chrome_ready_done = false;
+                        reset_chrome_layout_caches();
+                        if !reload_chrome_html(&chrome) {
+                            tracing::error!(
+                                target: "ventus::content",
+                                "failed to reload chrome UI after renderer crash — escalating to browser relaunch"
+                            );
+                            let _ = proxy_main.send_event(AppEvent::BrowserProcessExited {
+                                exit_code: -1,
+                                incognito: false,
+                            });
+                        }
+                    }
+                    return;
+                }
                 tracing::warn!(
                     target: "ventus::content",
                     tab = %tab_id,
@@ -878,17 +1185,31 @@
                     }
                 }
                 if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
-                    drop_content_view(&mut content_views, &tab_id);
-                    content_hwnds.remove(&tab_id);
-                    suspended_tabs.remove(&tab_id);
-                    clear_load_watches(&mut load_watches, &tab_id);
+                    teardown_content_view(
+                        &tab_id,
+                        &mut content_views,
+                        &mut content_hwnds,
+                        &mut suspended_tabs,
+                        &mut load_watches,
+                        &mut state,
+                        &mut media_controls,
+                        &rt,
+                        &proxy_main,
+                    );
                     state.load_progress.remove(&tab_id);
                     return;
                 }
-                drop_content_view(&mut content_views, &tab_id);
-                content_hwnds.remove(&tab_id);
-                suspended_tabs.remove(&tab_id);
-                clear_load_watches(&mut load_watches, &tab_id);
+                teardown_content_view(
+                    &tab_id,
+                    &mut content_views,
+                    &mut content_hwnds,
+                    &mut suspended_tabs,
+                    &mut load_watches,
+                    &mut state,
+                    &mut media_controls,
+                    &rt,
+                    &proxy_main,
+                );
                 let layout = AppLayout::calculate(
                     layout_size(&window, &state),
                     window.scale_factor(),
@@ -960,9 +1281,11 @@
             Event::UserEvent(AppEvent::CoverWatchdog { id }) => {
                 if id == cover_watch_id && state.content_cover_open {
                     let blank_for = state.content_cover_since.map(|since| since.elapsed()).unwrap_or_default();
+                    // ContentFirstPaint lifts the cover once the page draws something. Until
+                    // then a loading page is still blank, so keep the spinner up to the stall cap.
                     if active_navigation_held_for_ubol(&state, &normal_ubol, &incognito_ubol)
                         || (blank_for < Duration::from_secs(LOAD_STALL_AFTER)
-                            && active_view_still_blank(&state, &content_views))
+                            && active_tab_loading(&state))
                     {
                         arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
                         return;
@@ -1047,7 +1370,13 @@
                 body,
                 icon,
                 origin,
+                silent,
             }) => {
+                let view = notification_view(&tab_id, &content_views, &app_panel_views);
+                let Some(origin) = allowed_notification_origin(&origin, view, &state.settings) else {
+                    return;
+                };
+                taskbar_attention.request(&window, silent);
                 tracing::info!(
                     target: "ventus::notifications",
                     tab = %tab_id,
@@ -1057,7 +1386,7 @@
                     "web notification requested"
                 );
                 let tab = state.tab_manager.get_tab(&tab_id);
-                let site = notification_site(&origin, tab.map(|t| t.url.as_str()).unwrap_or(""));
+                let site = notification_site_label(&origin);
                 let icons =
                     notification_icons(&icon, &origin, tab.and_then(|t| t.favicon.as_deref()));
                 let proxy_ready = proxy_main.clone();
@@ -1070,8 +1399,46 @@
                         body,
                         site,
                         icon,
+                        origin,
+                        silent,
                     });
                 });
+            }
+            Event::UserEvent(
+                edge @ (AppEvent::ContentEdgePeek { .. } | AppEvent::WindowEdgePeek),
+            ) => {
+                // Pages can't know where they sit in the window, so the edge check lives here:
+                // only the active tab, flush with the window's left edge, may open the sidebar.
+                let is_active = match &edge {
+                    AppEvent::ContentEdgePeek { tab_id } => {
+                        state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str())
+                    }
+                    _ => true,
+                };
+                let at_window_edge = AppLayout::calculate(
+                    layout_size(&window, &state),
+                    window.scale_factor(),
+                    &state,
+                    &layout_config,
+                )
+                .content
+                .x
+                    <= 0;
+                if is_active && at_window_edge {
+                    let _ = handle_app_event_inner(
+                        AppEvent::Chrome(ChromeCommand::DragEdgePeek),
+                        &mut state,
+                        &chrome,
+                    );
+                }
+            }
+            Event::UserEvent(AppEvent::ChatGptResponseReady { tab_id, origin }) => {
+                let view = notification_view(&tab_id, &content_views, &app_panel_views);
+                if allowed_notification_origin(&origin, view, &state.settings).as_deref()
+                    == Some("https://chatgpt.com")
+                {
+                    taskbar_attention.request(&window, false);
+                }
             }
             Event::UserEvent(AppEvent::WebNotificationReady {
                 tab_id,
@@ -1080,7 +1447,13 @@
                 body,
                 site,
                 icon,
+                origin,
+                silent,
             }) => {
+                let view = notification_view(&tab_id, &content_views, &app_panel_views);
+                if allowed_notification_origin(&origin, view, &state.settings).is_none() {
+                    return;
+                }
                 tracing::info!(
                     target: "ventus::notifications",
                     tab = %tab_id,
@@ -1098,6 +1471,7 @@
                     &body,
                     &site,
                     &icon,
+                    silent,
                     Box::new(move || {
                         let _ = proxy_click.send_event(AppEvent::NotificationClicked {
                             tab_id: tc.clone(),
@@ -1116,6 +1490,59 @@
                 tracing::info!(target: "ventus::notifications", id = %id, "web notification closed");
                 notify::hide(&id);
             }
+            Event::UserEvent(AppEvent::ShowWindow) => {
+                bring_window_to_foreground(&window);
+                let (lock, cv) = &*show_ack;
+                if let Ok(mut v) = lock.lock() {
+                    *v = v.wrapping_add(1);
+                    cv.notify_all();
+                }
+            }
+            Event::UserEvent(AppEvent::MediaSessionUpdate(mut update)) => {
+                let Some(wv) = notification_view(&update.tab_id, &content_views, &app_panel_views) else {
+                    return;
+                };
+                if update.state == smtc::MediaPlaybackState::Playing
+                    && !update.tab_id.starts_with("__app__:")
+                {
+                    let tab_playing = state
+                        .tab_manager
+                        .get_tab(&update.tab_id)
+                        .is_some_and(|t| t.native_audio || t.is_media_active);
+                    if !tab_playing && webview_is_playing_audio(wv) == Some(false) {
+                        return;
+                    }
+                }
+                if state.tab_manager.tab_is_incognito(&update.tab_id) {
+                    update.title = "Ventus".to_string();
+                    update.artist.clear();
+                    update.album.clear();
+                    update.artwork.clear();
+                }
+                if let Some(mc) = media_controls.as_mut() {
+                    let req = mc.update(update);
+                    spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
+                }
+            }
+            Event::UserEvent(AppEvent::MediaArtworkReady { tab_id, url, png }) => {
+                if let Some(mc) = media_controls.as_mut() {
+                    mc.apply_artwork(&tab_id, &url, png.as_deref());
+                }
+            }
+            Event::UserEvent(AppEvent::MediaKeyAction { action }) => {
+                if let Some(tab_id) = media_controls
+                    .as_ref()
+                    .and_then(|mc| mc.active_tab())
+                    .map(str::to_string)
+                {
+                    if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
+                        eval_page_as_click(wv, &format!(
+                            "window.__neuraMediaAction&&window.__neuraMediaAction({})",
+                            serde_json::to_string(&action).unwrap_or_default()
+                        ));
+                    }
+                }
+            }
             Event::UserEvent(AppEvent::NotificationClicked { tab_id, id }) => {
                 tracing::info!(
                     target: "ventus::notifications",
@@ -1123,17 +1550,29 @@
                     id = %id,
                     "web notification clicked"
                 );
-                window.set_minimized(false);
-                window.set_focus();
-                if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str())
-                    && state.tab_manager.get_tab(&tab_id).is_some()
+                bring_window_to_foreground(&window);
+                taskbar_attention.clear(&window);
+                if let Some(url) = tab_id.strip_prefix("__app__:") {
+                    if app_panel_views.contains_key(url) {
+                        let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::AppPanelSelect {
+                            url: url.to_string(),
+                        }));
+                    }
+                } else if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str())
                 {
-                    let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SwitchTab {
-                        id: tab_id.clone(),
-                    }));
+                    if let Some(tab) = state.tab_manager.get_tab(&tab_id) {
+                        if tab.workspace_id != state.tab_manager.active_workspace_id {
+                            let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SwitchWorkspace {
+                                id: tab.workspace_id.clone(),
+                            }));
+                        }
+                        let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SwitchTab {
+                            id: tab_id.clone(),
+                        }));
+                    }
                 }
-                if let Some(wv) = content_views.get(&tab_id) {
-                    let _ = wv.evaluate_script(&format!(
+                if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
+                    eval_page_as_click(wv, &format!(
                         "window.__neuraNotifClick&&window.__neuraNotifClick({})",
                         serde_json::to_string(&id).unwrap_or_default()
                     ));
@@ -1146,14 +1585,133 @@
                     id = %id,
                     "web notification dismissed"
                 );
-                if let Some(wv) = content_views.get(&tab_id) {
-                    let _ = wv.evaluate_script(&format!(
+                if let Some(wv) = notification_view(&tab_id, &content_views, &app_panel_views) {
+                    eval_page(wv, &format!(
                         "window.__neuraNotifClose&&window.__neuraNotifClose({})",
                         serde_json::to_string(&id).unwrap_or_default()
                     ));
                 }
             }
             Event::UserEvent(app_event) => {
+                let mut agent_navigation = None;
+                let mut agent_activation = None;
+                let app_event = if let AppEvent::AgentRequest(request) = app_event {
+                    let pending = state.ai_pending_tools.clone();
+                    let run = agent_log::id(request.generation);
+                    if request.generation != ai_generation.load(Ordering::SeqCst) {
+                        tracing::debug!(target:"ventus::ai::agent",run,"stale request ignored");
+                        pending.lock().unwrap().remove(&request.id);
+                        return;
+                    }
+                    if !pending.lock().unwrap().contains_key(&request.id) {
+                        return;
+                    }
+                    if agent_paused {
+                        tracing::debug!(target:"ventus::ai::agent",run,"request paused");
+                        held_agent_request = Some(request);
+                        return;
+                    }
+                    let AgentRequest { id, tab, operation, .. } = request;
+                    let reply = |value| agent_reply(&pending, &id, value);
+                    // Only static reasons from this dispatch table, never page or provider strings.
+                    let fail = |message: &'static str| {
+                        tracing::debug!(target:"ventus::ai::agent",run,reason=message,"dispatch rejected");
+                        reply(agent_json!({"agent_error":message}));
+                    };
+                    let Some(target) = state.tab_manager.get_tab(&tab) else {
+                        fail("The target tab was closed.");
+                        return;
+                    };
+                    if target.workspace_id != state.tab_manager.active_workspace_id
+                        || state.tab_manager.tab_is_incognito(&tab)
+                        || utils::url::is_chatgpt_sign_in_url(&target.url) {
+                        fail("This tab is outside the current browser task.");
+                        return;
+                    }
+                    // AppState strips tracking fields. Bind actions to the actual document URL.
+                    let document_url = content_views.get(&tab)
+                        .and_then(|view| view.url().ok())
+                        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+                        .unwrap_or_else(|| target.url.clone());
+                    if utils::url::is_chatgpt_sign_in_url(&document_url) {
+                        fail("Sign-in pages are unavailable to the browser agent.");
+                        return;
+                    }
+                    let active = state.tab_manager.active_tab_id.as_ref() == Some(&tab);
+                    if !active && matches!(&operation, AgentOperation::Protocol(..) | AgentOperation::History { .. } | AgentOperation::Navigate { .. }) {
+                        fail("The active tab changed. Return to the task tab to continue.");
+                        return;
+                    }
+                    match operation {
+                        AgentOperation::Activate(expected) => {
+                            if document_url != expected && utils::url::clean_tracking_url(&document_url) != expected {
+                                fail("Page changed during approval.");
+                                return;
+                            }
+                            if active {
+                                reply(agent_json!(true));
+                                return;
+                            }
+                            agent_activation = Some((id,tab.clone()));
+                            AppEvent::Chrome(ChromeCommand::SwitchTab { id:tab })
+                        }
+                        AgentOperation::Snapshot(history) => {
+                            let mut snapshot = build_agent_snapshot(&state, Some(&tab), history);
+                            snapshot.page_url = document_url;
+                            reply(agent_json!(snapshot));
+                            return;
+                        }
+                        AgentOperation::Review(details, prompt) => {
+                            agent_approval = Some(id.clone());
+                            let data = agent_json!({"id":id, "details":details, "prompt":prompt});
+                            if chrome.evaluate_script(&format!("window.__neura.reviewAgentAction({data})")).is_err() {
+                                agent_approval = None;
+                                fail("Could not show the approval request.");
+                            }
+                            return;
+                        }
+                        AgentOperation::Resolve(input) => {
+                            let https_only = state.settings.privacy.https_only;
+                            let target = app::resolve_navigation_target(&input, &mut state, https_only);
+                            reply(agent_json!({"url":target.url,"search":target.is_search}));
+                            return;
+                        }
+                        AgentOperation::Protocol(method, params) => {
+                            if let Some(view) = content_views.get(&tab) {
+                                let allowed = view.url().is_ok_and(|url| (url.starts_with("https://") || url.starts_with("http://"))
+                                    && !utils::url::is_chatgpt_sign_in_url(url.as_str()));
+                                #[cfg(windows)]
+                                if allowed && agent_protocol(view, method, params, pending.clone(), id.clone()).is_ok() {
+                                    return;
+                                }
+                            }
+                            fail("Open a loaded web page in the target tab to continue.");
+                            return;
+                        }
+                        AgentOperation::History { back, from } => {
+                            if let Some(view) = content_views.get(&tab) {
+                                if document_url == from && !target.is_neura_page() {
+                                    let result = if back { view.go_back() } else { view.go_forward() };
+                                    if result.is_ok() {
+                                        reply(agent_json!({"dispatched":true,"tab_id":tab}));
+                                        return;
+                                    }
+                                }
+                            }
+                            fail("Tab history is unavailable or the page changed.");
+                            return;
+                        }
+                        AgentOperation::Navigate { url, new_tab, from } => {
+                            if document_url != from {
+                                fail("Page changed during approval.");
+                                return;
+                            }
+                            agent_navigation = Some(id);
+                            AppEvent::Chrome(if new_tab { ChromeCommand::OpenInNewTab { url } }
+                                else { ChromeCommand::Navigate { url } })
+                        }
+                    }
+                } else { app_event };
                 #[cfg(windows)]
                 if let AppEvent::DownloadDone { id, .. } = &app_event {
                     ACCEL_DOWNLOADS.with(|m| m.borrow_mut().remove(id));
@@ -1215,6 +1773,13 @@
                         }
                         // Fail open on a bounded timeout, with an explicit warning instead of a blank page.
                         load_ubol_pending_pages(gate, &content_views, &state, &rt, &proxy_main, &mut load_watches, &mut load_watch_next);
+                        if !incognito {
+                            for url in held_app_panels.drain() {
+                                if let Some(wv) = app_panel_views.get(&url) {
+                                    let _ = wv.load_url(&url);
+                                }
+                            }
+                        }
                         // The held page only starts loading now: give it the full blank-page budget.
                         if state.content_cover_open {
                             state.content_cover_since = Some(Instant::now());
@@ -1253,13 +1818,6 @@
                     }
                     load_watches.remove(&key);
                 }
-                if let AppEvent::ContentSpaStalled { tab_id, url, watch } = &app_event {
-                    let key = app::load_key(tab_id, url);
-                    if load_watches.get(&key).copied() != Some(*watch) {
-                        return;
-                    }
-                    load_watches.remove(&key);
-                }
                 if let AppEvent::ContentBlackProbe { tab_id, url, watch } = &app_event {
                     // Validate the watch is still current, but DO NOT consume it: if the probe
                     // decides not to act (page committed, or not yet black), the full 6s stall
@@ -1269,35 +1827,42 @@
                         return;
                     }
                 }
-                if let AppEvent::ContentLoadEnd { tab_id, url, .. } = &app_event {
-                    // Snapshot cookies after each page load into our isolated store.
-                    // Skip internal pages and incognito tabs (they never share cookies).
-                    if !url.starts_with("neura://") && !state.tab_manager.tab_is_incognito(tab_id) {
+                if let AppEvent::ContentLoadEnd { tab_id, url, nav_id, .. } = &app_event {
+                    if state.is_stale_nav_id(tab_id, *nav_id) {
+                        return;
+                    }
+                    if state.content_fullscreen {
                         if let Some(wv) = content_views.get(tab_id.as_str()) {
-                            browser::cookie_manager::trigger_save(wv, cookie_tx.clone());
+                            sync_content_fullscreen_flag(wv, true);
                         }
                     }
-                    // Page navigation creates a new window context, resetting any JS
-                    // globals we injected via evaluate_script (including __vLeftEdge).
-                    // Re-inject it so the auto-hide sidebar edge peek stays accurate after load.
-                    let nav_layout = AppLayout::calculate(
-                        layout_size(&window, &state),
-                        window.scale_factor(),
-                        &state,
-                        &layout_config,
-                    );
-                    if let Some(wv) = content_views.get(tab_id.as_str()) {
-                        let _ = wv.evaluate_script(&format!(
-                            "window.__vLeftEdge={}",
-                            nav_layout.content.x.max(0)
-                        ));
+                    // Snapshot cookies after page loads into our isolated store (throttled so
+                    // redirect chains / rapid browsing don't run full-profile COM cookie dumps
+                    // on the UI thread back-to-back; periodic timer + shutdown still flush all).
+                    if !url.starts_with("neura://") && !state.tab_manager.tab_is_incognito(tab_id) {
+                        let due = last_cookie_snap_at
+                            .map_or(true, |t| t.elapsed() >= Duration::from_secs(15));
+                        if due {
+                            if let Some(wv) = content_views.get(tab_id.as_str()) {
+                                last_cookie_snap_at = Some(Instant::now());
+                                browser::cookie_manager::trigger_save(wv, cookie_tx.clone());
+                            }
+                        }
                     }
                 }
-                if let AppEvent::ContentNavigationFailed { tab_id, url, .. } = &app_event {
-                    load_watches.remove(&app::load_key(
-                        tab_id,
-                        &crate::utils::url::clean_tracking_url(url),
-                    ));
+                if let AppEvent::ContentNavigationFailed {
+                    tab_id,
+                    url,
+                    nav_id,
+                    ..
+                } = &app_event
+                {
+                    if !state.is_stale_nav_id(tab_id, *nav_id) {
+                        load_watches.remove(&app::load_key(
+                            tab_id,
+                            &crate::utils::url::clean_tracking_url(url),
+                        ));
+                    }
                 }
                 let quiet_nav_event = repeated_native_load_start(&state, &app_event)
                     || stale_canceled_nav_failure(&state, &app_event);
@@ -1305,20 +1870,18 @@
                     tab_id,
                     url,
                     native,
-                    ..
+                    nav_id,
                 } = &app_event
                 {
+                    #[cfg(windows)]
+                    if *native && *nav_id != 0
+                        && !state.is_stale_nav_id(tab_id, *nav_id)
+                        && state.native_nav_ids.get(tab_id) != Some(nav_id)
+                    {
+                        dismiss_tab_permissions(tab_id, &chrome);
+                    }
                     if *native && !quiet_nav_event {
                         watch_load(
-                            &rt,
-                            &proxy_main,
-                            &mut load_watches,
-                            &mut load_watch_next,
-                            tab_id.clone(),
-                            crate::utils::url::clean_tracking_url(url),
-                        );
-                    } else if !*native && !state.native_nav_ids.contains_key(tab_id) {
-                        watch_spa_load(
                             &rt,
                             &proxy_main,
                             &mut load_watches,
@@ -1356,6 +1919,12 @@
                         | AppEvent::ContentNavState { .. }
                         | AppEvent::ContentNavigationFailed { .. }
                 );
+                #[cfg(windows)]
+                if let AppEvent::Chrome(ChromeCommand::PermissionDecision { id, origin, permission, .. }) = &app_event {
+                    if !permission_request_matches(id, origin, permission) {
+                        return;
+                    }
+                }
                 let auth_terminal = matches!(
                     &app_event,
                     AppEvent::AuthApplied { .. } | AppEvent::AuthError { .. }
@@ -1381,7 +1950,50 @@
                 );
                 let cover_before = state.content_cover_open;
                 let app_was_open = state.app_sidebar_open;
+                let shown_before = (!chrome_owns_content(&state))
+                    .then(|| state.tab_manager.active_tab())
+                    .flatten()
+                    .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
+                    .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                if let Some((id,tab)) = agent_activation {
+                    let result = if state.tab_manager.active_tab_id.as_ref() == Some(&tab) {
+                        agent_json!(true)
+                    } else {
+                        agent_json!({"agent_error":"Could not show the requested tab."})
+                    };
+                    agent_reply(&state.ai_pending_tools,&id,result);
+                }
+                if let Some(id) = agent_navigation {
+                    let result = match &action_opt {
+                        Some(TabAction::Create { tab_id, .. }) => agent_json!({"dispatched":true,"tab_id":tab_id}),
+                        Some(TabAction::ContentNavigate(_)) => agent_json!({"dispatched":true,"tab_id":state.tab_manager.active_tab_id}),
+                        _ => agent_json!({"agent_error":"Navigation was blocked."}),
+                    };
+                    agent_reply(&state.ai_pending_tools,&id,result);
+                }
+                if persist_session {
+                    if defer_session {
+                        queue_session_save(
+                            &rt,
+                            &proxy_main,
+                            &mut next_session_save_id,
+                            &mut pending_session_save,
+                        );
+                    } else {
+                        save_session_after_batch = true;
+                    }
+                }
+                let (new_hold, entered_new_tab) = state.update_held_content(shown_before);
+                if entered_new_tab {
+                    let _ = chrome.focus();
+                }
+                if let Some(hold_id) = new_hold {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.ackNewtabHold({hold_id})"
+                    ));
+                    arm_newtab_hold_watch(&rt, &proxy_main, hold_id);
+                }
                 if perf_settings_changed {
                     let enabled = state.settings.performance.memory_saver_enabled;
                     let sites = &state.settings.performance.always_keep_active_sites;
@@ -1508,6 +2120,19 @@
                     refresh_nav_buttons(&chrome, &content_views, &mut state);
                 }
                 if let Some(action) = action_opt {
+                    if let TabAction::LoadFileIcons(keys) = &action {
+                        let keys = keys.clone();
+                        let proxy = proxy_main.clone();
+                        // Shell icon handlers can be slow (or load third-party DLLs), so they
+                        // never run on the event loop thread.
+                        let _ = std::thread::Builder::new()
+                            .name("file-icons".into())
+                            .spawn(move || {
+                                let icons = load_file_icons(&keys);
+                                let _ = proxy.send_event(AppEvent::FileIconsLoaded { icons });
+                            });
+                        return;
+                    }
                     if let TabAction::FetchSearchSuggestions {
                         q,
                         id,
@@ -1546,14 +2171,6 @@
                         }
                         action => (action, None),
                     };
-                    if persist_session {
-                        if defer_session {
-                            queue_session_save(&rt, &proxy_main, &mut save_id);
-                        } else {
-                            save_id = 0;
-                            save_session(&state);
-                        }
-                    }
                     if matches!(action, TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth) {
                         let layout = AppLayout::calculate(
                             layout_size(&window, &state),
@@ -1574,7 +2191,7 @@
                                 sync_devtools_layout(&chrome, layout);
                             }
                         }
-                        sync_chrome_clip(chrome_hwnd, &state, layout);
+                        sync_chrome_clip(chrome_hwnd, &state, layout, &window);
                         #[cfg(windows)]
                         sync_content_clip(&content_views, &state, layout);
                         #[cfg(windows)]
@@ -1586,26 +2203,58 @@
                         return;
                     }
 
+                    let cover_before = state.content_cover_open;
                     let cover = action_content_cover(&action, &state, &content_views);
                     state.set_content_cover(&chrome, cover);
                     if cover {
                         arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
                     }
-                    apply_layout(
-                        &chrome,
-                        chrome_hwnd,
-                        &content_views,
-                        &state,
-                        &layout_config,
-                        &window,
+                    let pure_non_layout_action = matches!(
+                        action,
+                        TabAction::CacheFavicon { .. }
+                            | TabAction::ResolvePermission { .. }
+                            | TabAction::SendReport(_)
+                            | TabAction::ContentScript(_)
+                            | TabAction::ContentScriptOnTab { .. }
+                            | TabAction::SetTabMuted { .. }
+                            | TabAction::ReadClipboardForOmnibox
+                            | TabAction::WriteClipboardText(_)
+                            | TabAction::EditPageText { .. }
+                            | TabAction::FindInPage { .. }
+                            | TabAction::SetZoom(_)
+                            | TabAction::SetZoomFor { .. }
+                            | TabAction::SetZoomAll(_)
+                            | TabAction::SetDefaultZoom(_)
+                            | TabAction::ExtendLoadWatch { .. }
+                            | TabAction::DownloadControl { .. }
+                            | TabAction::DownloadKeep { .. }
+                            | TabAction::DownloadCancelAll
+                            | TabAction::DownloadUpdate(_)
+                            | TabAction::ApplyUpdate(_)
+                            | TabAction::SaveImageAs { .. }
+                            | TabAction::CopyImageToClipboard { .. }
+                            | TabAction::AppPanelReload
                     );
-                    sync_app_panel_views(
-                        &app_panel_views,
-                        &mut app_panel_suspended,
-                        &state,
-                        &window,
-                        &layout_config,
-                    );
+                    if !pure_non_layout_action
+                        || cover_cleared
+                        || state.content_cover_open != cover_before
+                    {
+                        apply_layout(
+                            &chrome,
+                            chrome_hwnd,
+                            &content_views,
+                            &state,
+                            &layout_config,
+                            &window,
+                        );
+                        sync_app_panel_views(
+                            &app_panel_views,
+                            &mut app_panel_suspended,
+                            &state,
+                            &window,
+                            &layout_config,
+                        );
+                    }
                     let layout = AppLayout::calculate(
                         layout_size(&window, &state),
                         window.scale_factor(),
@@ -1616,7 +2265,7 @@
                     let focus_spotlight = matches!(action, TabAction::FocusSpotlight);
                     match action {
                         TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth => unreachable!(),
-                        TabAction::FetchSearchSuggestions { .. } => unreachable!(),
+                        TabAction::FetchSearchSuggestions { .. } | TabAction::LoadFileIcons(_) => unreachable!(),
                         TabAction::UserReload { .. } => unreachable!(),
                         TabAction::CacheFavicon {
                             domain,
@@ -1644,11 +2293,11 @@
                                 }
                             });
                         }
-                        TabAction::ResolvePermission { origin, key, allow } => {
+                        TabAction::ResolvePermission { id, allow } => {
                             #[cfg(windows)]
-                            resolve_permission(&origin, &key, allow);
+                            resolve_permission(&id, allow);
                             #[cfg(not(windows))]
-                            let _ = (origin, key, allow);
+                            let _ = (id, allow);
                         }
                         TabAction::SendReport(report) => {
                             let proxy_r = proxy_main.clone();
@@ -1729,10 +2378,19 @@
                             }
                         }
                         TabAction::Remove(id) => {
-                            drop_content_view(&mut content_views, &id);
-                            content_hwnds.remove(&id);
-                            suspended_tabs.remove(&id);
-                            clear_load_watches(&mut load_watches, &id);
+                            #[cfg(windows)]
+                            dismiss_tab_permissions(&id, &chrome);
+                            teardown_content_view(
+                                &id,
+                                &mut content_views,
+                                &mut content_hwnds,
+                                &mut suspended_tabs,
+                                &mut load_watches,
+                                &mut state,
+                                &mut media_controls,
+                                &rt,
+                                &proxy_main,
+                            );
                             apply_layout(
                                 &chrome,
                                 chrome_hwnd,
@@ -1744,10 +2402,19 @@
                         }
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
-                                drop_content_view(&mut content_views, &id);
-                                content_hwnds.remove(&id);
-                                suspended_tabs.remove(&id);
-                                clear_load_watches(&mut load_watches, &id);
+                                #[cfg(windows)]
+                                dismiss_tab_permissions(&id, &chrome);
+                                teardown_content_view(
+                                    &id,
+                                    &mut content_views,
+                                    &mut content_hwnds,
+                                    &mut suspended_tabs,
+                                    &mut load_watches,
+                                    &mut state,
+                                    &mut media_controls,
+                                    &rt,
+                                    &proxy_main,
+                                );
                             }
                             apply_layout(
                                 &chrome,
@@ -1759,7 +2426,14 @@
                             );
                         }
                         TabAction::DropContent { tab_id } => {
+                            #[cfg(windows)]
+                            dismiss_tab_permissions(&tab_id, &chrome);
+                            if let Some(mc) = media_controls.as_mut() {
+                                let req = mc.clear_tab(&tab_id);
+                                spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
+                            }
                             drop_content_view(&mut content_views, &tab_id);
+                            state.clear_held_content_if(&tab_id);
                             content_hwnds.remove(&tab_id);
                             clear_load_watches(&mut load_watches, &tab_id);
                             apply_layout(
@@ -1875,7 +2549,7 @@
                         TabAction::ContentScript(js) => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 if let Some(wv) = content_views.get(id) {
-                                    let _ = wv.evaluate_script(&js);
+                                    eval_page(wv, &js);
                                 }
                             }
                         }
@@ -1888,7 +2562,7 @@
                         }
                         TabAction::ContentScriptOnTab { tab_id, js } => {
                             if let Some(wv) = content_views.get(&tab_id) {
-                                let _ = wv.evaluate_script(&js);
+                                eval_page(wv, &js);
                             }
                         }
                         TabAction::SetTabMuted { tab_id, muted } => {
@@ -1900,10 +2574,17 @@
                             state.push_state_to_chrome(&chrome);
                         }
                         TabAction::ShowErrorPage { tab_id } => {
-                            drop_content_view(&mut content_views, &tab_id);
-                            content_hwnds.remove(&tab_id);
-                            suspended_tabs.remove(&tab_id);
-                            clear_load_watches(&mut load_watches, &tab_id);
+                            teardown_content_view(
+                                &tab_id,
+                                &mut content_views,
+                                &mut content_hwnds,
+                                &mut suspended_tabs,
+                                &mut load_watches,
+                                &mut state,
+                                &mut media_controls,
+                                &rt,
+                                &proxy_main,
+                            );
                             apply_layout(
                                 &chrome,
                                 chrome_hwnd,
@@ -1941,6 +2622,11 @@
                         TabAction::WriteClipboardText(text) => {
                             let _ = write_clipboard_text(&text, clipboard_owner);
                         }
+                        TabAction::EditPageText { tab_id, editor_id, action } => {
+                            if let Some(wv) = content_views.get(&tab_id) {
+                                edit_page_text(wv, &editor_id, action);
+                            }
+                        }
                         TabAction::FindInPage {
                             tab_id,
                             query,
@@ -1957,14 +2643,13 @@
                             let js = find_page_script(&query, forward);
                             let proxy_find = proxy_main.clone();
                             let tab_id_cb = tab_id.clone();
-                            let failed = wv
-                                .evaluate_script_with_callback(&js, move |result| {
-                                    let _ = proxy_find.send_event(AppEvent::FindResult {
-                                        tab_id: tab_id_cb.clone(),
-                                        result,
-                                    });
-                                })
-                                .is_err();
+                            let failed = run_in_page(wv, &js, false, move |result| {
+                                let _ = proxy_find.send_event(AppEvent::FindResult {
+                                    tab_id: tab_id_cb.clone(),
+                                    result,
+                                });
+                            })
+                            .is_err();
                             if failed {
                                 let _ = proxy_main.send_event(AppEvent::FindResult {
                                     tab_id,
@@ -1998,8 +2683,16 @@
                         }
                         TabAction::ContentNavigate(url) => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
+                                #[cfg(windows)]
+                                dismiss_tab_permissions(id, &chrome);
                                 if url.starts_with("neura://") {
-                                    drop_content_view(&mut content_views, id);
+                                    let id = id.clone();
+                                    if let Some(mc) = media_controls.as_mut() {
+                                        let req = mc.clear_tab(&id);
+                                        spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
+                                    }
+                                    drop_content_view(&mut content_views, &id);
+                                    state.clear_held_content_if(&id);
                                     apply_layout(
                                         &chrome,
                                         chrome_hwnd,
@@ -2148,11 +2841,16 @@
                                 );
                             }
                         }
-                        TabAction::RetryAbortedNav { tab_id, url } => {
+                        TabAction::RetryAbortedNav {
+                            retry_url,
+                            tab_id,
+                            nav_id,
+                            delay_ms,
+                        } => {
                             let proxy = proxy_main.clone();
                             rt.spawn(async move {
-                                tokio::time::sleep(ABORT_RETRY_DELAY).await;
-                                let _ = proxy.send_event(AppEvent::AbortedNavRetry { tab_id, url });
+                                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                                let _ = proxy.send_event(AppEvent::AbortedNavRetry { tab_id, nav_id, retry_url });
                             });
                         }
                         TabAction::ReloadContent { tab_id, url } => {
@@ -2162,7 +2860,13 @@
                                 state
                                     .pending_nav_urls
                                     .insert(tab_id.clone(), url.clone());
-                                wake_content_webview(wv);
+                                let active = state.tab_manager.active_tab_id.as_deref()
+                                    == Some(tab_id.as_str());
+                                if active {
+                                    wake_content_webview(wv);
+                                } else {
+                                    resume_content_webview(wv);
+                                }
                                 let gate = if state.tab_manager.tab_is_incognito(&tab_id) {
                                     &incognito_ubol
                                 } else {
@@ -2339,7 +3043,7 @@
                                     if let Some(TabAction::ContentScriptOnTab { js, .. }) =
                                         app::translate_probe_action(&tab_id, &url, &state)
                                     {
-                                        let _ = wv.evaluate_script(&js);
+                                        eval_page(wv, &js);
                                     }
                                 }
                             } else {
@@ -2357,15 +3061,24 @@
                             }
                         }
                         TabAction::RebuildContent { tab_id, url } => {
+                            #[cfg(windows)]
+                            dismiss_tab_permissions(&tab_id, &chrome);
                             state.native_nav_ids.insert(tab_id.clone(), 0);
                             state.native_loads.remove(&tab_id);
                             state
                                 .pending_nav_urls
                                 .insert(tab_id.clone(), url.clone());
-                            drop_content_view(&mut content_views, &tab_id);
-                            content_hwnds.remove(&tab_id);
-                            suspended_tabs.remove(&tab_id);
-                            clear_load_watches(&mut load_watches, &tab_id);
+                            teardown_content_view(
+                                &tab_id,
+                                &mut content_views,
+                                &mut content_hwnds,
+                                &mut suspended_tabs,
+                                &mut load_watches,
+                                &mut state,
+                                &mut media_controls,
+                                &rt,
+                                &proxy_main,
+                            );
                             let is_incog = state.tab_manager.tab_is_incognito(&tab_id);
                             let ctx = if is_incog {
                                 incognito_web_context.as_mut().unwrap()
@@ -2446,6 +3159,7 @@
                                 save_session(&state);
                                 save_open_cookies(&content_views, &state, &data_dir);
                                 popups.clear();
+                                close_secondary_windows(&data_dir);
                                 relaunch_self(true);
                                 // Close chrome's controller so the shared msedgewebview2.exe can
                                 // flush its cookie DB and exit, releasing the profile lock before
@@ -2463,6 +3177,7 @@
                                     &mut incognito_web_context,
                                 );
                                 trash_incognito_dir(&incognito_data_dir);
+                                clear_media_controls(&mut media_controls);
                                 exit_now();
                             }
                         }
@@ -2517,6 +3232,9 @@
                                 ));
                                 return;
                             }
+                            // The installer waits for this process, then swaps ventus.exe, which
+                            // every open window locks: close them before this one exits.
+                            close_secondary_windows(&data_dir);
                             if !new_window {
                                 save_window_size(&window, &mut state, custom_maximized);
                                 save_session(&state);
@@ -2540,9 +3258,7 @@
                                 &mut incognito_web_context,
                             );
                             trash_incognito_dir(&incognito_data_dir);
-                            if new_window {
-                                std::fs::remove_dir_all(&webview_data_dir).ok();
-                            }
+                            clear_media_controls(&mut media_controls);
                             exit_now();
                         }
                         TabAction::SaveImageAs { url } => {
@@ -2618,7 +3334,7 @@
                                         if let Some(wv) =
                                             active.as_ref().and_then(|id| content_views.get(id))
                                         {
-                                            let _ = wv.evaluate_script(&script);
+                                            eval_page(wv, &script);
                                             pending_image_saves.insert(
                                                 save_id,
                                                 PendingImageSave {
@@ -2662,7 +3378,7 @@
                                 .as_ref()
                                 .and_then(|id| content_views.get(id))
                             {
-                                let _ = wv.evaluate_script(&copy_image_fetch_script(&url));
+                                eval_page(wv, &copy_image_fetch_script(&url));
                             } else {
                                 let referer = state
                                     .tab_manager
@@ -2730,6 +3446,18 @@
                             if !app_panel_views.contains_key(&url) {
                                 let panel_id = app_panel_id(&url);
                                 let rect = layout.app_panel_body.unwrap_or(layout.content);
+                                // Same rule as tabs: nothing reaches the network before uBOL is ready.
+                                let sites = ubol_sites(&state);
+                                let hold = state.settings.privacy.ad_blocker_enabled
+                                    && is_web_url(&url)
+                                    && !normal_ubol.failed
+                                    && !ubol_ready(&normal_ubol, &sites)
+                                    && ubol_dir.is_some();
+                                if hold && !normal_ubol.running {
+                                    if let Some(dir) = ubol_dir.as_deref() {
+                                        start_ubol_sync(&mut normal_ubol, false, sites, &chrome, None, dir, &proxy_main, &rt);
+                                    }
+                                }
                                 let ctx = content_web_context.as_mut().unwrap();
                                 match build_content_webview(
                                     &window,
@@ -2742,9 +3470,14 @@
                                     std::sync::Arc::clone(&shared_dl_dir),
                                     &state,
                                     &browser_args,
-                                    true,
+                                    !hold,
                                 ) {
                                     Ok(wv) => {
+                                        if hold {
+                                            held_app_panels.insert(url.clone());
+                                        } else {
+                                            held_app_panels.remove(&url);
+                                        }
                                         app_panel_views.insert(url.clone(), wv);
                                     }
                                     Err(e) => tracing::error!("create app panel view: {}", e),
@@ -2764,7 +3497,7 @@
                         TabAction::AppPanelReload => {
                             if let Some(url) = state.app_panel_active.as_ref() {
                                 if let Some(wv) = app_panel_views.get(url) {
-                                    let _ = wv.evaluate_script("location.reload()");
+                                    eval_page(wv, "location.reload()");
                                 }
                             }
                         }
@@ -2776,6 +3509,16 @@
                                 &window,
                                 &layout_config,
                             );
+                            reconcile_media_controls(
+                                &mut media_controls,
+                                &content_views,
+                                &suspended_tabs,
+                                &app_panel_views,
+                                &app_panel_suspended,
+                                &rt,
+                                &proxy_main,
+                                state.settings.privacy.https_only,
+                            );
                         }
                     }
                     let current_active = state.tab_manager.active_tab_id.clone();
@@ -2785,7 +3528,19 @@
                         if let Some(ref id) = current_active {
                             if let Some(wv) = content_views.get(id) {
                                 if !chrome_owns_content(&state) {
-                                    wake_content_webview(wv);
+                                    let was_suspended = suspended_tabs.remove(id);
+                                    let was_sleeping = state
+                                        .tab_manager
+                                        .get_tab(id)
+                                        .map(|tab| tab.sleeping)
+                                        .unwrap_or(false);
+                                    if was_suspended || was_sleeping {
+                                        state.tab_manager.wake_tab(id);
+                                        wake_content_webview(wv);
+                                        state.push_state_to_chrome(&chrome);
+                                    } else {
+                                        set_content_visible_cached(wv, true);
+                                    }
                                     let _ = wv.focus();
                                 }
                             }
@@ -2794,8 +3549,12 @@
                                 let is_neura = tab.is_neura_page();
                                 let loading =
                                     tab.status == crate::browser::tab::TabStatus::Loading;
+                                let already_queued = pending_wake_build
+                                    .as_ref()
+                                    .map(|(pid, _)| pid.as_str() == id.as_str())
+                                    .unwrap_or(false);
                                 let missing = tab_needs_content(tab, content_views.contains_key(id));
-                                if missing {
+                                if missing && !already_queued {
                                     state.tab_manager.wake_tab(id);
                                     state.set_content_cover(&chrome, true);
                                     state.push_state_to_chrome(&chrome);
@@ -2820,14 +3579,6 @@
                         last_active_tab_id = current_active;
                     }
                 } else {
-                    if persist_session {
-                        if defer_session {
-                            queue_session_save(&rt, &proxy_main, &mut save_id);
-                        } else {
-                            save_id = 0;
-                            save_session(&state);
-                        }
-                    }
                     if cover_cleared {
                         apply_layout(
                             &chrome,
@@ -2851,6 +3602,11 @@
             }
 
             Event::MainEventsCleared => {
+                // Persist navigation and explicit tab/workspace changes once per event batch.
+                if std::mem::take(&mut save_session_after_batch) {
+                    pending_session_save = None;
+                    save_session(&state);
+                }
                 #[cfg(windows)]
                 {
                     let stale = native_inspector::stale_tabs(&state, &content_hwnds, chrome_hwnd);
@@ -2921,6 +3677,37 @@
                     }
                 }
                 cover_was_open = state.content_cover_open;
+                SIDEBAR_AUTO_HIDE_PEEKING.store(
+                    state.sidebar_auto_hide_open && !state.sidebar_pinned,
+                    Ordering::Relaxed,
+                );
+                let ew_size = layout_size(&window, &state);
+                let ew_scale = window.scale_factor().to_bits();
+                let ew_rows = ui::chrome::ChromeRows::for_state(&state).total();
+                let ew_key = (
+                    (ew_size.width, ew_size.height),
+                    ew_scale,
+                    ew_rows,
+                    matches!(state.settings.appearance.tab_layout, config::TabLayout::Horizontal),
+                    matches!(state.settings.appearance.sidebar_mode, config::SidebarMode::AutoHide),
+                    state.sidebar_auto_hide_open,
+                    state.sidebar_pinned,
+                    state.content_fullscreen,
+                    state.minimized,
+                );
+                if last_edge_watch_key != Some(ew_key) {
+                    last_edge_watch_key = Some(ew_key);
+                    sync_edge_watch(
+                        &edge_watch,
+                        &state,
+                        AppLayout::calculate(
+                            ew_size,
+                            window.scale_factor(),
+                            &state,
+                            &layout_config,
+                        ),
+                    );
+                }
 
                 let code = shortcut_msg.swap(SC_NONE, Ordering::SeqCst);
                 if code != SC_NONE {
@@ -3010,6 +3797,16 @@
                         );
                     }
                     if trim.changed {
+                        reconcile_media_controls(
+                            &mut media_controls,
+                            &content_views,
+                            &suspended_tabs,
+                            &app_panel_views,
+                            &app_panel_suspended,
+                            &rt,
+                            &proxy_main,
+                            state.settings.privacy.https_only,
+                        );
                         state.push_state_to_chrome(&chrome);
                         apply_layout(
                             &chrome,
@@ -3030,6 +3827,7 @@
                     if let Some(id) = active_id {
                         if !state.tab_manager.tab_is_incognito(&id) {
                             if let Some(wv) = content_views.get(&id) {
+                                last_cookie_snap_at = Some(Instant::now());
                                 browser::cookie_manager::trigger_save(wv, cookie_tx.clone());
                             }
                         }
@@ -3155,12 +3953,23 @@
             }
 
             Event::WindowEvent {
+                event: WindowEvent::Moved(_),
+                ..
+            } => {
+                #[cfg(windows)]
+                sync_popup_shadow_position(window.hwnd() as isize);
+            }
+
+            Event::WindowEvent {
                 event: WindowEvent::Resized(size),
                 ..
             } => {
                 if size.width == 0 || size.height == 0 || window.is_minimized() {
+                    #[cfg(windows)]
+                    hide_popup_shadow();
                     if !state.minimized {
                         state.minimized = true;
+                        state.clear_held_content();
                         let low_mem = state.settings.performance.memory_saver_enabled;
                         suspend_all_for_minimize(
                             &chrome,
@@ -3209,8 +4018,28 @@
 
             Event::WindowEvent {
                 event: WindowEvent::Focused(true),
+                window_id,
                 ..
-            } => {
+            } if window_id == window.id() => {
+                taskbar_attention.clear(&window);
+                // Another window may have changed settings while this one was in the background.
+                let zoom_before = state.settings.appearance.zoom_level;
+                if state.reload_settings() {
+                    // The permission handler reads this process-local copy, not state.settings.
+                    #[cfg(windows)]
+                    set_permission_policy(&state.settings);
+                    let zoom = state.settings.appearance.zoom_level;
+                    if zoom != zoom_before {
+                        // Same as SetDefaultZoom: tabs with their own zoom keep it.
+                        for (id, wv) in &content_views {
+                            if !state.zoom_levels.contains_key(id) {
+                                let _ = wv.zoom(zoom);
+                            }
+                        }
+                    }
+                    state.push_state_to_chrome(&chrome);
+                    apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
+                }
                 if chrome_owns_content(&state) {
                     return;
                 }
@@ -3262,6 +4091,8 @@
             } => {
                 let _ = window.set_visible(false);
                 #[cfg(windows)]
+                destroy_popup_shadow();
+                #[cfg(windows)]
                 native_inspector::close_all();
                 if !new_window {
                     save_window_size(&window, &mut state, custom_maximized);
@@ -3286,9 +4117,7 @@
                     &mut incognito_web_context,
                 );
                 trash_incognito_dir(&incognito_data_dir);
-                if new_window {
-                    std::fs::remove_dir_all(&webview_data_dir).ok();
-                }
+                clear_media_controls(&mut media_controls);
                 exit_now();
             }
 

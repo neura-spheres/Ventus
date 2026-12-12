@@ -47,29 +47,39 @@ pub fn save_session(
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM tabs", [])?;
     tx.execute("DELETE FROM workspaces", [])?;
+    let mut ws_stmt = tx.prepare_cached(
+        "INSERT INTO workspaces(id, name, icon, accent_color, position, created_at, is_incognito) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+    )?;
     for ws in &state.workspaces {
-        tx.execute(
-            "INSERT INTO workspaces(id, name, icon, accent_color, position, created_at, is_incognito) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![ws.id, ws.name, ws.icon, ws.accent_color, ws.position, ws.created_at, ws.is_incognito as i32],
-        )?;
+        ws_stmt.execute(params![
+            ws.id,
+            ws.name,
+            ws.icon,
+            ws.accent_color,
+            ws.position,
+            ws.created_at,
+            ws.is_incognito as i32
+        ])?;
     }
+    drop(ws_stmt);
+    let mut tab_stmt = tx.prepare_cached(
+        "INSERT INTO tabs(id, workspace_id, url, title, pinned, is_essential, position, created_at, last_active_at) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+    )?;
     for tab in &state.tabs {
-        tx.execute(
-            "INSERT INTO tabs(id, workspace_id, url, title, pinned, is_essential, position, created_at, last_active_at) \
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                tab.id,
-                tab.workspace_id,
-                tab.url,
-                tab.title,
-                tab.pinned as i32,
-                tab.is_essential as i32,
-                tab.position as i64,
-                tab.created_at,
-                tab.last_active_at,
-            ],
-        )?;
+        tab_stmt.execute(params![
+            tab.id,
+            tab.workspace_id,
+            tab.url,
+            tab.title,
+            tab.pinned as i32,
+            tab.is_essential as i32,
+            tab.position as i64,
+            tab.created_at,
+            tab.last_active_at,
+        ])?;
     }
+    drop(tab_stmt);
     tx.execute(
         "INSERT INTO settings(key, value) VALUES('session_state', ?1) ON CONFLICT(key) DO UPDATE SET value=?1",
         [json],
@@ -148,7 +158,7 @@ fn build_session(
     let fallback_ws = safe_workspaces[0].id.clone();
     let mut safe_tabs = Vec::new();
     for (pos, tab) in tabs.iter().enumerate() {
-        if !safe_id(&tab.id) || !safe_url(&tab.url) {
+        if !safe_id(&tab.id) || !safe_tab_url(&tab.url) {
             continue;
         }
         if private_ids.contains(&tab.workspace_id) {
@@ -248,7 +258,7 @@ fn normalize_session(mut state: SessionState) -> Option<SessionState> {
         state.workspaces.iter().map(|ws| ws.id.clone()).collect();
     let fallback_ws = state.workspaces[0].id.clone();
     state.tabs.retain(|tab| {
-        safe_id(&tab.id) && safe_url(&tab.url) && !private_ids.contains(&tab.workspace_id)
+        safe_id(&tab.id) && safe_tab_url(&tab.url) && !private_ids.contains(&tab.workspace_id)
     });
     for (pos, tab) in state.tabs.iter_mut().enumerate() {
         if !workspace_ids.contains(&tab.workspace_id) {
@@ -319,6 +329,14 @@ fn safe_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Open tabs may also be local files (a PDF opened from Explorer), as in Chromium's session.
+fn safe_tab_url(url: &str) -> bool {
+    if crate::utils::url::is_chatgpt_sign_in_url(url) {
+        return false;
+    }
+    safe_url(url) || (url.len() <= 4096 && url.trim().starts_with("file:///"))
 }
 
 fn safe_url(url: &str) -> bool {
@@ -460,26 +478,24 @@ pub fn move_bookmark(conn: &Connection, id: &str, before_id: Option<&str>) -> Re
         .and_then(|bid| ids.iter().position(|b| b == bid))
         .unwrap_or(ids.len());
     ids.insert(insert_at, moved);
-    for (pos, bid) in ids.iter().enumerate() {
-        conn.execute(
-            "UPDATE bookmarks SET position = ?1 WHERE id = ?2",
-            params![pos as i32, bid],
-        )?;
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut stmt = tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE id = ?2")?;
+        for (pos, bid) in ids.iter().enumerate() {
+            stmt.execute(params![pos as i32, bid])?;
+        }
     }
+    tx.commit()?;
     Ok(())
 }
 
 pub fn is_bookmarked(conn: &Connection, url: &str) -> Result<bool> {
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM bookmarks WHERE url = ?1",
-        [url],
-        |row| row.get(0),
-    )?;
-    Ok(count > 0)
+    let mut stmt = conn.prepare_cached("SELECT 1 FROM bookmarks WHERE url = ?1 LIMIT 1")?;
+    Ok(stmt.exists([url])?)
 }
 
 pub fn list_bookmarks(conn: &Connection) -> Result<Vec<Bookmark>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, url, title, favicon, folder_id, position, created_at, icon_only FROM bookmarks ORDER BY position ASC, created_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -607,12 +623,15 @@ pub fn move_bookmark_folder(conn: &Connection, id: &str, before_id: Option<&str>
         .and_then(|bid| ids.iter().position(|f| f == bid))
         .unwrap_or(ids.len());
     ids.insert(insert_at, moved);
-    for (pos, fid) in ids.iter().enumerate() {
-        conn.execute(
-            "UPDATE bookmark_folders SET position = ?1 WHERE id = ?2",
-            params![pos as i32, fid],
-        )?;
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut stmt =
+            tx.prepare_cached("UPDATE bookmark_folders SET position = ?1 WHERE id = ?2")?;
+        for (pos, fid) in ids.iter().enumerate() {
+            stmt.execute(params![pos as i32, fid])?;
+        }
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -683,16 +702,80 @@ pub fn favicon_cached(conn: &Connection, domain: &str, favicon_url: &str) -> Res
     if domain.is_empty() || favicon_url.is_empty() {
         return Ok(false);
     }
-    let mut stmt = conn
-        .prepare("SELECT data_uri FROM favicons WHERE domain = ?1 AND favicon_url = ?2 LIMIT 1")?;
-    let data: Option<String> = stmt
-        .query_row(params![domain, favicon_url], |row| row.get(0))
-        .optional()?
-        .flatten();
-    Ok(data
-        .as_deref()
-        .map(|v| v.starts_with("data:image/"))
-        .unwrap_or(false))
+    let mut stmt = conn.prepare_cached(
+        "SELECT 1 FROM favicons WHERE domain = ?1 AND favicon_url = ?2 AND data_uri LIKE 'data:image/%' LIMIT 1",
+    )?;
+    Ok(stmt.exists(params![domain, favicon_url])?)
+}
+
+pub fn favicons_for_domains<'a, I>(
+    conn: &Connection,
+    domains: I,
+) -> std::collections::HashMap<String, String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut out = std::collections::HashMap::new();
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT favicon_url, data_uri FROM favicons \
+         WHERE domain IN (?1, ?2) \
+         ORDER BY domain = ?1 DESC LIMIT 1",
+    ) else {
+        return out;
+    };
+    for domain in domains {
+        let key = domain.trim().to_ascii_lowercase();
+        if key.is_empty() || out.contains_key(&key) {
+            continue;
+        }
+        let alt = if let Some(bare) = key.strip_prefix("www.") {
+            bare.to_string()
+        } else {
+            format!("www.{key}")
+        };
+        if let Ok(Some((url, data))) = stmt
+            .query_row(params![&key, &alt], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .optional()
+        {
+            let icon = data.filter(|v| v.starts_with("data:image/")).unwrap_or(url);
+            out.insert(key, icon);
+        }
+    }
+    out
+}
+
+pub fn cached_favicon_data_for_domains(
+    conn: &Connection,
+    domains: &[String],
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(mut stmt) = conn.prepare_cached(
+        "SELECT data_uri FROM favicons \
+         WHERE domain IN (?1, ?2) AND data_uri LIKE 'data:image/%' \
+         ORDER BY domain = ?1 DESC LIMIT 1",
+    ) else {
+        return out;
+    };
+    for domain in domains {
+        let key = domain.trim().to_ascii_lowercase();
+        if key.is_empty() || out.contains_key(&key) {
+            continue;
+        }
+        let alt = if let Some(bare) = key.strip_prefix("www.") {
+            bare.to_string()
+        } else {
+            format!("www.{key}")
+        };
+        if let Ok(Some(data)) = stmt
+            .query_row(params![&key, &alt], |row| row.get::<_, String>(0))
+            .optional()
+        {
+            out.insert(key, data);
+        }
+    }
+    out
 }
 
 pub fn all_favicons(conn: &Connection) -> Result<std::collections::HashMap<String, String>> {
@@ -718,12 +801,28 @@ pub fn list_history_page(
     limit: i64,
 ) -> Result<Vec<HistoryEntry>> {
     let trimmed = q.trim();
-    let pattern = if trimmed.is_empty() {
-        "%".to_string()
-    } else {
-        format!("%{}%", trimmed)
-    };
-    let mut stmt = conn.prepare(
+    if trimmed.is_empty() {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, url, title, workspace_id, visited_at FROM history
+             WHERE url NOT LIKE 'neura://%'
+               AND url NOT LIKE 'about:%'
+             ORDER BY visited_at DESC
+             LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![limit, offset], |row| {
+            Ok(HistoryEntry {
+                id: row.get(0)?,
+                url: row.get(1)?,
+                title: row.get(2)?,
+                workspace_id: row.get(3)?,
+                visited_at: row.get(4)?,
+                favicon: None,
+            })
+        })?;
+        return Ok(rows.collect::<rusqlite::Result<_>>()?);
+    }
+    let pattern = format!("%{}%", trimmed);
+    let mut stmt = conn.prepare_cached(
         "SELECT id, url, title, workspace_id, visited_at FROM history
          WHERE (url LIKE ?1 OR title LIKE ?1)
            AND url NOT LIKE 'neura://%'
@@ -802,12 +901,32 @@ pub fn search_history_frecency(
     q: &str,
     limit: usize,
 ) -> Result<Vec<HistoryEntry>> {
-    let pattern = if q.is_empty() {
-        "%".to_string()
-    } else {
-        format!("%{}%", q)
-    };
-    let mut stmt = conn.prepare(
+    if q.is_empty() {
+        let mut stmt = conn.prepare_cached(
+            "SELECT MAX(id), url,
+                    COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
+                    NULL, MAX(visited_at)
+             FROM history
+             WHERE url NOT LIKE 'neura://%'
+               AND url NOT LIKE 'about:%'
+             GROUP BY url
+             ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |row| {
+            Ok(HistoryEntry {
+                id: row.get(0)?,
+                url: row.get(1)?,
+                title: row.get(2)?,
+                workspace_id: row.get(3)?,
+                visited_at: row.get(4)?,
+                favicon: None,
+            })
+        })?;
+        return Ok(rows.collect::<rusqlite::Result<_>>()?);
+    }
+    let pattern = format!("%{}%", q);
+    let mut stmt = conn.prepare_cached(
         "SELECT MAX(id), url,
                 COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
                 NULL, MAX(visited_at)
@@ -817,7 +936,7 @@ pub fn search_history_frecency(
            AND url NOT LIKE 'about:%'
          GROUP BY url
          ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
-         LIMIT ?2"
+         LIMIT ?2",
     )?;
     let rows = stmt.query_map(rusqlite::params![pattern, limit as i64], |row| {
         Ok(HistoryEntry {
@@ -845,12 +964,30 @@ pub fn history_candidates(
     q: &str,
     limit: usize,
 ) -> Result<Vec<HistoryCandidate>> {
-    let pattern = if q.is_empty() {
-        "%".to_string()
-    } else {
-        format!("%{}%", q)
-    };
-    let mut stmt = conn.prepare(
+    if q.is_empty() {
+        let mut stmt = conn.prepare_cached(
+            "SELECT url,
+                    COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
+                    COUNT(*), MAX(visited_at)
+             FROM history
+             WHERE url NOT LIKE 'neura://%'
+               AND url NOT LIKE 'about:%'
+             GROUP BY url
+             ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([limit as i64], |row| {
+            Ok(HistoryCandidate {
+                url: row.get(0)?,
+                title: row.get(1)?,
+                visits: row.get(2)?,
+                last: row.get(3)?,
+            })
+        })?;
+        return Ok(rows.collect::<rusqlite::Result<_>>()?);
+    }
+    let pattern = format!("%{}%", q);
+    let mut stmt = conn.prepare_cached(
         "SELECT url,
                 COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
                 COUNT(*), MAX(visited_at)
@@ -871,6 +1008,51 @@ pub fn history_candidates(
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Fast indexed prefix lookup for a specific host (`https://host/...`, `https://www.host/...`,
+/// `http://host/...`, `http://www.host/...`) using `idx_history_url` range scans instead of a
+/// full-table `LIKE '%host%'` scan.
+pub fn history_candidates_for_host(
+    conn: &Connection,
+    host: &str,
+    limit: usize,
+) -> Result<Vec<HistoryCandidate>> {
+    if host.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT url,
+                COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
+                COUNT(*), MAX(visited_at)
+         FROM history
+         WHERE url >= ?1 AND url < ?2
+         GROUP BY url
+         ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
+         LIMIT ?3",
+    )?;
+    let prefixes = [
+        format!("https://{host}"),
+        format!("https://www.{host}"),
+        format!("http://{host}"),
+        format!("http://www.{host}"),
+    ];
+    for p in &prefixes {
+        let upper = format!("{p}\u{10FFFF}");
+        let rows = stmt.query_map(params![p, &upper, limit as i64], |row| {
+            Ok(HistoryCandidate {
+                url: row.get(0)?,
+                title: row.get(1)?,
+                visits: row.get(2)?,
+                last: row.get(3)?,
+            })
+        })?;
+        for r in rows {
+            out.push(r?);
+        }
+    }
+    Ok(out)
 }
 
 pub fn history_stats(conn: &Connection, url: &str) -> Result<Option<HistoryCandidate>> {
@@ -1013,17 +1195,37 @@ pub fn fail_stale_downloads(conn: &Connection) -> Result<()> {
 }
 
 pub fn seed_search_engines(conn: &Connection) -> Result<()> {
-    for (pos, engine) in SearchEngine::builtin_engines().iter().enumerate() {
-        conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut ins = tx.prepare_cached(
             "INSERT OR IGNORE INTO search_engines(id, name, url_template, shortcut, is_default, is_builtin, icon, position) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![engine.id, engine.name, engine.url_template, engine.shortcut, engine.is_default, engine.is_builtin, engine.icon, pos as i64],
         )?;
-        conn.execute(
+        let mut upd = tx.prepare_cached(
             "UPDATE search_engines SET name = ?2, url_template = ?3, shortcut = ?4, is_builtin = ?5, icon = ?6, position = ?7 WHERE id = ?1",
-            params![engine.id, engine.name, engine.url_template, engine.shortcut, engine.is_builtin, engine.icon, pos as i64],
         )?;
+        for (pos, engine) in SearchEngine::builtin_engines().iter().enumerate() {
+            ins.execute(params![
+                engine.id,
+                engine.name,
+                engine.url_template,
+                engine.shortcut,
+                engine.is_default,
+                engine.is_builtin,
+                engine.icon,
+                pos as i64
+            ])?;
+            upd.execute(params![
+                engine.id,
+                engine.name,
+                engine.url_template,
+                engine.shortcut,
+                engine.is_builtin,
+                engine.icon,
+                pos as i64
+            ])?;
+        }
     }
-    let default_id: Option<String> = conn
+    let default_id: Option<String> = tx
         .query_row(
             "SELECT id FROM search_engines WHERE is_default = 1 LIMIT 1",
             [],
@@ -1031,13 +1233,18 @@ pub fn seed_search_engines(conn: &Connection) -> Result<()> {
         )
         .ok();
     if default_id.as_deref().is_none() || default_id.as_deref() == Some("duckduckgo") {
-        set_default_search_engine(conn, "google")?;
+        tx.execute("UPDATE search_engines SET is_default = 0", [])?;
+        tx.execute(
+            "UPDATE search_engines SET is_default = 1 WHERE id = ?1",
+            ["google"],
+        )?;
     }
+    tx.commit()?;
     Ok(())
 }
 
 pub fn list_search_engines(conn: &Connection) -> Result<Vec<SearchEngine>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, name, url_template, shortcut, is_default, is_builtin, icon FROM search_engines ORDER BY position ASC"
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1062,9 +1269,10 @@ pub fn get_default_search_engine(conn: &Connection) -> Result<Option<SearchEngin
 }
 
 pub fn set_default_search_engine(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("UPDATE search_engines SET is_default = 0", [])?;
+    // Update both flags atomically so other windows see a complete default selection.
     conn.execute(
-        "UPDATE search_engines SET is_default = 1 WHERE id = ?1",
+        "UPDATE search_engines SET is_default = (id = ?1)
+         WHERE is_default != (id = ?1) AND EXISTS (SELECT 1 FROM search_engines WHERE id = ?1)",
         [id],
     )?;
     Ok(())
@@ -1074,6 +1282,44 @@ pub fn set_default_search_engine(conn: &Connection, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::storage::{database, migrations};
+
+    #[test]
+    fn save_session_writes_workspace_table_read_at_startup() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut ws = Workspace::default();
+        ws.accent_color = "#3b82f6".to_string();
+        let tab = Tab::new(ws.id.clone(), "https://example.com");
+
+        save_session(&conn, &[ws.clone()], &ws.id, &[tab.clone()], Some(&tab.id)).unwrap();
+
+        let saved = list_workspaces(&conn).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, ws.id);
+        assert_eq!(saved[0].accent_color, "#3b82f6");
+    }
+
+    #[test]
+    fn session_keeps_local_file_tabs() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let ws = Workspace::default();
+        let pdf = Tab::new(ws.id.clone(), "file:///C:/Docs/R%C3%A9sum%C3%A9.pdf");
+        let bad = Tab::new(ws.id.clone(), "javascript:alert(1)");
+
+        save_session(
+            &conn,
+            &[ws.clone()],
+            &ws.id,
+            &[pdf.clone(), bad],
+            Some(&pdf.id),
+        )
+        .unwrap();
+        let saved = load_session(&conn).unwrap().unwrap();
+
+        assert_eq!(saved.tabs.len(), 1);
+        assert_eq!(saved.tabs[0].url, pdf.url);
+    }
 
     #[test]
     fn session_round_trips_browser_state() {
@@ -1216,5 +1462,36 @@ mod tests {
                 .map(String::as_str),
             Some("https://youtube.com/new.ico")
         );
+    }
+
+    #[test]
+    fn cached_favicon_data_for_domains_matches_www_and_skips_uncached() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+
+        set_favicon(
+            &conn,
+            "www.youtube.com",
+            "https://www.youtube.com/favicon.ico",
+        )
+        .unwrap();
+        set_favicon_data(
+            &conn,
+            "www.youtube.com",
+            "https://www.youtube.com/favicon.ico",
+            "data:image/png;base64,yt",
+        )
+        .unwrap();
+        set_favicon(&conn, "github.com", "https://github.com/favicon.ico").unwrap();
+
+        let map = cached_favicon_data_for_domains(
+            &conn,
+            &["youtube.com".to_string(), "github.com".to_string()],
+        );
+        assert_eq!(
+            map.get("youtube.com").map(String::as_str),
+            Some("data:image/png;base64,yt")
+        );
+        assert!(!map.contains_key("github.com"));
     }
 }

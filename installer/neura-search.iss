@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.45"
+  #define MyAppVersion "1.0.47"
 #endif
 
 #define MyAppName      "Ventus"

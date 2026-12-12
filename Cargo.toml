@@ -1,6 +1,6 @@
 [package]
 name = "ventus"
-version = "1.0.45"
+version = "1.0.47"
 edition = "2021"
 description = "Ventus — a focused desktop browser with AI built in"
 license = "MIT"
@@ -20,7 +20,10 @@ tao = "0.28"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 regex = "1"
+ring = "0.17"
+regex-syntax = "0.8"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json", "stream", "multipart", "form", "query"] }
 anyhow = "1"
@@ -36,6 +39,7 @@ futures-util = "0.3"
 async-trait = "0.1"
 async-stream = "0.3"
 base64 = "0.22"
+bytes = "1"
 aes-gcm = "0.10"
 rand = "0.8"
 image = { version = "0.25", features = ["png", "jpeg", "gif", "webp", "ico"], default-features = false }
@@ -54,18 +58,23 @@ windows = { version = "0.57", features = [
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_EnhancedStorage",
     "Win32_System_Com",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_System_WinRT",
+    "Win32_System_WinRT_Media",
     "Win32_System_DataExchange",
     "Win32_System_Registry",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Controls",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
     "Foundation",
+    "Media",
+    "Storage_Streams",
     "Security_Credentials_UI",
     "Data_Xml_Dom",
     "UI_Notifications"

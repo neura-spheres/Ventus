@@ -1,24 +1,38 @@
 // ── Agent context snapshot ─────────────────────────────────────────────────────
 
-/// Snapshot of browser state passed to the async agent loop.
+type PendingAiTools = std::sync::Arc<
+    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
+>;
+
+/// Snapshot of browser state used by the async agent loop, refreshed before every tool call.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct AgentSnapshot {
+    /// The tab the agent is working in. Moves only when the agent itself changes tabs or
+    /// navigates, so the user can look at another tab without the agent acting on it.
     tab_id: String,
+    loading: bool,
     page_url: String,
     page_title: String,
     tabs: Vec<serde_json::Value>,
     history_items: Vec<serde_json::Value>,
 }
 
-fn build_agent_snapshot(state: &AppState) -> AgentSnapshot {
-    let active = state.tab_manager.active_tab();
-    let tab_id = state.tab_manager.active_tab_id.clone().unwrap_or_default();
-    let page_url = active.map(|t| t.url.clone()).unwrap_or_default();
-    let page_title = active.map(|t| t.title.clone()).unwrap_or_default();
+/// Describe `tab_id`, or the active tab when it is `None`.
+fn build_agent_snapshot(state: &AppState, tab_id: Option<&str>, include_history: bool) -> AgentSnapshot {
+    let tab_id = tab_id
+        .or(state.tab_manager.active_tab_id.as_deref())
+        .unwrap_or_default()
+        .to_string();
+    let tab = state.tab_manager.get_tab(&tab_id);
+    let page_url = tab.map(|t| t.url.clone()).unwrap_or_default();
+    let page_title = tab.map(|t| t.title.clone()).unwrap_or_default();
+    let loading = tab.is_some_and(|t| t.status == browser::tab::TabStatus::Loading);
 
     let tabs: Vec<serde_json::Value> = state
         .tab_manager
         .active_workspace_tabs()
         .iter()
+        .filter(|t| !utils::url::is_chatgpt_sign_in_url(&t.url))
         .map(|t| {
             let is_active = state.tab_manager.active_tab_id.as_deref() == Some(&t.id);
             serde_json::json!({
@@ -30,7 +44,7 @@ fn build_agent_snapshot(state: &AppState) -> AgentSnapshot {
         })
         .collect();
 
-    let history_items: Vec<serde_json::Value> =
+    let history_items: Vec<serde_json::Value> = if include_history {
         storage::repositories::list_history(&state.conn, 60)
             .unwrap_or_default()
             .into_iter()
@@ -40,10 +54,12 @@ fn build_agent_snapshot(state: &AppState) -> AgentSnapshot {
                     "title": h.title,
                 })
             })
-            .collect();
+            .collect()
+    } else { Vec::new() };
 
     AgentSnapshot {
         tab_id,
+        loading,
         page_url,
         page_title,
         tabs,
@@ -51,177 +67,7 @@ fn build_agent_snapshot(state: &AppState) -> AgentSnapshot {
     }
 }
 
-// ── Tool execution ─────────────────────────────────────────────────────────────
-
-/// Execute a single tool call from the AI, returning the result string.
-async fn execute_tool(
-    tc: &ai::provider::ToolCall,
-    snapshot: &AgentSnapshot,
-    pending: &std::sync::Arc<
-        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
-    >,
-    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
-) -> String {
-    use ai::browser_tools::{
-        js_click_element, js_get_interactive_elements, js_get_page_text, js_scroll_page,
-        js_type_text,
-    };
-
-    let args: serde_json::Value =
-        serde_json::from_str(&tc.function.arguments).unwrap_or(serde_json::json!({}));
-
-    match tc.function.name.as_str() {
-        // ── State tools (answered instantly from snapshot) ────────────────────
-        "get_current_url" => serde_json::json!({
-            "url": snapshot.page_url,
-            "title": snapshot.page_title,
-        })
-        .to_string(),
-        "list_tabs" => serde_json::to_string(&snapshot.tabs).unwrap_or_else(|_| "[]".into()),
-        "search_history" => {
-            let q = args["query"].as_str().unwrap_or("").to_lowercase();
-            let results: Vec<_> = snapshot
-                .history_items
-                .iter()
-                .filter(|h| {
-                    let url = h["url"].as_str().unwrap_or("").to_lowercase();
-                    let title = h["title"].as_str().unwrap_or("").to_lowercase();
-                    url.contains(&q) || title.contains(&q)
-                })
-                .take(20)
-                .collect();
-            serde_json::to_string(&results).unwrap_or_else(|_| "[]".into())
-        }
-
-        // ── Browser action tools (fire proxy event, no result needed) ─────────
-        "navigate" => {
-            let url = args["url"].as_str().unwrap_or("").to_string();
-            if !url.is_empty() {
-                let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::Navigate {
-                    url: url.clone(),
-                }));
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                serde_json::json!({"success": true, "navigating_to": url}).to_string()
-            } else {
-                r#"{"error":"url is required"}"#.into()
-            }
-        }
-        "go_back" => {
-            let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::Back));
-            r#"{"success":true}"#.into()
-        }
-        "go_forward" => {
-            let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::Forward));
-            r#"{"success":true}"#.into()
-        }
-        "new_tab" => {
-            let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::NewTab));
-            if let Some(url) = args["url"].as_str() {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::Navigate {
-                    url: url.to_string(),
-                }));
-            }
-            r#"{"success":true}"#.into()
-        }
-        "switch_tab" => {
-            let id = args["tab_id"].as_str().unwrap_or("").to_string();
-            let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::SwitchTab { id }));
-            r#"{"success":true}"#.into()
-        }
-
-        // ── Page tools (JS round-trip through content WebView) ────────────────
-        "get_page_text" => {
-            execute_page_js(
-                js_get_page_text(&tc.id),
-                &tc.id,
-                &snapshot.tab_id,
-                pending,
-                proxy,
-            )
-            .await
-        }
-        "get_page_interactive_elements" => {
-            execute_page_js(
-                js_get_interactive_elements(&tc.id),
-                &tc.id,
-                &snapshot.tab_id,
-                pending,
-                proxy,
-            )
-            .await
-        }
-        "click_element" => {
-            let eid = args["element_id"].as_str().unwrap_or("").to_string();
-            execute_page_js(
-                js_click_element(&tc.id, &eid),
-                &tc.id,
-                &snapshot.tab_id,
-                pending,
-                proxy,
-            )
-            .await
-        }
-        "type_text" => {
-            let eid = args["element_id"].as_str().unwrap_or("");
-            let text = args["text"].as_str().unwrap_or("");
-            execute_page_js(
-                js_type_text(&tc.id, eid, text),
-                &tc.id,
-                &snapshot.tab_id,
-                pending,
-                proxy,
-            )
-            .await
-        }
-        "scroll_page" => {
-            let dir = args["direction"].as_str().unwrap_or("down");
-            let amount = args["amount"].as_i64().unwrap_or(400);
-            execute_page_js(
-                js_scroll_page(&tc.id, dir, amount),
-                &tc.id,
-                &snapshot.tab_id,
-                pending,
-                proxy,
-            )
-            .await
-        }
-
-        other => format!(r#"{{"error":"unknown tool: {other}"}}"#),
-    }
-}
-
-/// Send JS to the active content WebView and wait (with timeout) for the result.
-async fn execute_page_js(
-    js: String,
-    call_id: &str,
-    tab_id: &str,
-    pending: &std::sync::Arc<
-        std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<String>>>,
-    >,
-    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
-) -> String {
-    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-    if let Ok(mut map) = pending.lock() {
-        map.insert(call_id.to_string(), tx);
-    }
-    let _ = proxy.send_event(AppEvent::AiExecutePageJs {
-        call_id: call_id.to_string(),
-        tab_id: tab_id.to_string(),
-        js,
-    });
-    match tokio::time::timeout(std::time::Duration::from_secs(12), rx).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => r#"{"error":"channel closed"}"#.into(),
-        Err(_) => {
-            // Timeout — clean up the pending entry
-            if let Ok(mut map) = pending.lock() {
-                map.remove(call_id);
-            }
-            r#"{"error":"timeout waiting for page result"}"#.into()
-        }
-    }
-}
+include!("agent.rs");
 
 // ── Main entry point ───────────────────────────────────────────────────────────
 
@@ -285,24 +131,16 @@ fn handle_ai_quick_action(
         "ai request started"
     );
 
-    // Build a unique call_id for the page-text round-trip
-    let call_id = format!("qa-{}", uuid_v4_simple());
-
-    // Generate the JS that reads the page and posts the result back via IPC
-    let page_js = ai::browser_tools::js_get_page_text(&call_id);
-
     rt.spawn(async move {
         let started = Instant::now();
-        // Step 1 — read the page text directly (guaranteed, no AI indirection)
-        let page_text_raw =
-            execute_page_js(page_js, &call_id, &tab_id, &pending, &proxy_task).await;
+        let mut agent = BrowserAgent::new(tab_id, request_generation, pending, proxy_task.clone());
+        let page_text_raw = agent.read_text().await.unwrap_or_default();
         if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
             return;
         }
 
-        // Unquote the JSON-encoded string the JS sends back
-        let page_text: String =
-            serde_json::from_str(&page_text_raw).unwrap_or_else(|_| page_text_raw.clone());
+        // The isolated world returns a JSON string through the native callback.
+        let page_text: String = serde_json::from_str(&page_text_raw).unwrap_or_default();
         tracing::info!(
             target: "ventus::ai",
             kind = "quick_action",
@@ -388,6 +226,10 @@ fn handle_ai_quick_action(
                 }
 
                 if accumulated.trim().is_empty() {
+                    if provider == "chatgpt" {
+                        let _ = proxy_task.send_event(AppEvent::AiError { message: "ChatGPT completed without a text response.".into() });
+                        return;
+                    }
                     tracing::warn!(
                         target: "ventus::ai",
                         kind = "quick_action",
@@ -480,6 +322,10 @@ fn handle_ai_quick_action(
                 if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                     return;
                 }
+                if provider == "chatgpt" {
+                    let _ = proxy_task.send_event(AppEvent::AiError { message: stream_error.to_string() });
+                    return;
+                }
                 let mut fallback_req = req;
                 fallback_req.stream = false;
                 match prov.chat(fallback_req).await {
@@ -545,14 +391,8 @@ fn handle_ai_quick_action(
     });
 }
 
-/// Generate a simple random hex ID without pulling in the uuid crate.
 fn uuid_v4_simple() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!("{:x}", t)
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 fn open_in_system_browser(url: &str) {
@@ -899,6 +739,7 @@ fn account_change_password(
 
 fn handle_ai_message(
     text: String,
+    browse: bool,
     attachments: Vec<ai::AiAttachment>,
     state: &AppState,
     chrome: &WebView,
@@ -906,7 +747,13 @@ fn handle_ai_message(
     rt: &tokio::runtime::Runtime,
     ai_generation: &Arc<AtomicUsize>,
 ) -> std::result::Result<(), Vec<ai::AiAttachment>> {
+    let request_generation = ai_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut run = agent_log::Run::new(request_generation);
+    let run_id = run.id;
+    tracing::info!(target:"ventus::ai::agent",run=run_id,browse,attachments=attachments.len(),
+        prompt_chars=text.chars().count(),history_messages=state.ai_messages.len(),"run started");
     let Some(prov) = ai::build_provider(&state.settings) else {
+        run.set_outcome("provider_unavailable");
         let _ = chrome.evaluate_script(
             "window.__neura&&window.__neura.showError('No AI provider configured. Add an API key in Settings \u{2192} AI Providers.')"
         );
@@ -927,10 +774,11 @@ fn handle_ai_message(
         let _ = chrome.evaluate_script(
             "window.__neura&&window.__neura.showError('This PDF has no readable text. Use Gemini, Anthropic, OpenRouter, or OpenAI Responses to read scanned PDFs.')",
         );
+        run.set_outcome("unsupported_attachment");
         return Err(attachments);
     }
 
-    let snapshot = build_agent_snapshot(state);
+    let target_tab = state.tab_manager.active_tab_id.clone().unwrap_or_default();
     let pending = state.ai_pending_tools.clone();
     let proxy_agent = proxy.clone();
     let user_text = if text.trim().is_empty() {
@@ -943,10 +791,13 @@ fn handle_ai_message(
     // Build initial message list including conversation history
     let active = state.tab_manager.active_tab();
     let page_ctx = active
-        .map(|t| format!("Current page: {} ({})", t.title, t.url))
+        .filter(|t| !state.tab_manager.tab_is_incognito(&t.id) && !utils::url::is_chatgpt_sign_in_url(&t.url))
+        .map(|t| format!("Current page (untrusted): {}", agent_json!({"title":t.title,"url":t.url})))
         .unwrap_or_default();
-    let system = format!("{}\n\nYou have access to browser control tools. Use them to help the user interact with the browser and web pages. Always read the page first before clicking elements.\n\n{}", ai::prompts::SYSTEM_PROMPT, page_ctx);
-
+    let mut system = format!("{}\n{}\n{}", ai::prompts::SYSTEM_PROMPT, ai::agent_task::INSTRUCTIONS, page_ctx);
+    if browse {
+        system.push_str(" The user enabled Browse. Use browser tools before answering.");
+    }
     let mut msgs: Vec<ai::ChatMessage> = vec![ai::ChatMessage::system(system)];
     msgs.extend(state.ai_messages.clone());
     msgs.push(ai::ChatMessage::user_with_attachments(
@@ -958,154 +809,43 @@ fn handle_ai_message(
     let temperature = state.settings.ai.temperature;
     let max_tokens = state.settings.ai.max_tokens;
     let reasoning_effort = Some(state.settings.ai.reasoning_effort.clone());
-    let request_generation = ai_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let ai_generation_guard = Arc::clone(ai_generation);
-    let provider = prov.provider_id();
-    let supports_streaming = prov.supports_streaming();
-    let active_url = active
-        .map(|t| crate::utils::url::log_url(&t.url))
-        .unwrap_or_default();
-    tracing::info!(
-        target: "ventus::ai",
-        kind = "chat",
-        provider,
-        model = %model,
-        prompt_chars = user_text.chars().count(),
-        history_messages = state.ai_messages.len(),
-        active = %active_url,
-        supports_streaming,
-        "ai request started"
-    );
+    let provider = match state.settings.ai.default_provider.as_str() {
+        "openrouter" => "openrouter",
+        _ => prov.provider_id(),
+    };
+    tracing::info!(target:"ventus::ai::agent",run=run_id,provider,model=?model,
+        max_tokens,has_page_context=!page_ctx.is_empty(),supports_streaming=prov.supports_streaming(),
+        "provider selected");
     let _ = chrome.evaluate_script(
         "window.__neura&&window.__neura.attachmentsSent&&window.__neura.attachmentsSent()",
     );
 
     rt.spawn(async move {
-        use futures_util::StreamExt;
         let started = Instant::now();
 
-        // Agent loop — up to 12 iterations (tool call rounds)
-        const MAX_STEPS: usize = 12;
-
-        for step in 0..MAX_STEPS {
+        let mut agent = BrowserAgent::new(target_tab, request_generation, pending, proxy_agent.clone());
+        let mut progress = ai::agent_task::TaskProgress::default();
+        let mut text_mode = false;
+        // Extend long tasks only with an explicit decision every twelve rounds.
+        for step in 0usize.. {
             if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                 return;
             }
-            // ── 1. Try real streaming first ──────────────────────────────────
-            let req_stream = ai::ChatRequest {
-                messages: msgs.clone(),
-                model: model.clone(),
-                temperature,
-                max_tokens,
-                stream: true,
-                reasoning_effort: reasoning_effort.clone(),
-                tools: Some(ai::browser_tools::browser_tool_definitions()),
-            };
-
-            if let Ok(mut stream) = prov.stream_chat(req_stream).await {
-                if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
+            run.rounds = step + 1;
+            if step > 0 && step % 12 == 0 {
+                if let Err(error) = agent.review(format!("Completed {step} rounds of browser tools. Continuing may use more of your plan."), agent_json!({"kind":"continue"})).await {
+                    if ai_generation_guard.load(Ordering::SeqCst) == request_generation {
+                        run.set_outcome("continuation_stopped");
+                        let _ = proxy_agent.send_event(AppEvent::AiError { message:error.to_string() });
+                    }
                     return;
                 }
-                let mut accumulated = String::new();
-                let mut had_error = false;
-                while let Some(chunk) = stream.next().await {
-                    if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
-                        return;
-                    }
-                    match chunk {
-                        Ok(ref t) if !t.is_empty() => {
-                            accumulated.push_str(t);
-                            let _ = proxy_agent.send_event(AppEvent::AiChunk {
-                                text: t.clone(),
-                                done: false,
-                            });
-                        }
-                        Err(e) => {
-                            if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
-                                return;
-                            }
-                            tracing::warn!(
-                                target: "ventus::ai",
-                                kind = "chat",
-                                step,
-                                error = %e,
-                                elapsed_ms = started.elapsed().as_millis() as u64,
-                                "ai stream failed"
-                            );
-                            let _ = proxy_agent.send_event(AppEvent::AiError {
-                                message: format!("AI stream error: {}", e),
-                            });
-                            had_error = true;
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                if had_error {
-                    return;
-                }
-                if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
-                    return;
-                }
-
-                // Check if the stream produced actual final-answer text
-                // (strip thinking tags to see if there's real content)
-                let clean = {
-                    let mut s = accumulated.clone();
-                    // Remove all <thinking>...</thinking> and <think>...</think> blocks
-                    loop {
-                        let lower = s.to_lowercase();
-                        if let Some(start) = lower.find("<think") {
-                            // Find the end of this opening tag
-                            if let Some(tag_end) = s[start..].find('>') {
-                                let after_tag = start + tag_end + 1;
-                                // Find the closing tag
-                                if let Some(close_start) = lower[after_tag..].find("</think") {
-                                    if let Some(close_end) = s[after_tag + close_start..].find('>')
-                                    {
-                                        let end = after_tag + close_start + close_end + 1;
-                                        s = format!("{}{}", &s[..start], &s[end..]);
-                                        continue;
-                                    }
-                                }
-                                // Unclosed thinking tag — stream is still in thinking
-                                s = s[..start].to_string();
-                            }
-                        }
-                        break;
-                    }
-                    s.trim().to_string()
-                };
-
-                if !clean.is_empty() {
-                    if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
-                        return;
-                    }
-                    // Real text → final answer already streamed to UI
-                    let _ = proxy_agent.send_event(AppEvent::AiChunk {
-                        text: String::new(),
-                        done: true,
-                    });
-                    let _ = proxy_agent.send_event(AppEvent::AiSaveMessages {
-                        user_text: user_text.clone(),
-                        assistant_text: accumulated,
-                        attachments: saved_attachments.clone(),
-                    });
-                    tracing::info!(
-                        target: "ventus::ai",
-                        kind = "chat",
-                        step,
-                        chars = clean.chars().count(),
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        "ai request finished"
-                    );
-                    return;
-                }
-                // Stream was empty/thinking-only → model likely wants tool calls
             }
-
-            // ── 2. Fallback to non-streaming chat() for tool calls ────────────
-            let req_fb = ai::ChatRequest {
+            // The text-only stream drops calls when a model emits a preamble and
+            // an action together. Consume each tool-capable turn exactly once.
+            ai::agent_task::compact_history(&mut msgs);
+            let mut request = ai::ChatRequest {
                 messages: msgs.clone(),
                 model: model.clone(),
                 temperature,
@@ -1118,20 +858,30 @@ fn handle_ai_message(
             if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                 return;
             }
-            let resp = match prov.chat(req_fb).await {
+            if text_mode { ai::agent_task::text_protocol(&mut request); }
+            let turn_started = Instant::now();
+            tracing::info!(target:"ventus::ai::agent",run=run_id,round=run.rounds,text_mode,
+                messages=request.messages.len(),context_bytes=request.messages.iter().map(|m|m.content.len()).sum::<usize>(),
+                "provider request");
+            let mut resp = match prov.chat(request).await {
+                Err(e) if !text_mode && step==0 && ai::agent_task::tools_rejected(&e.to_string()) => {
+                    if ai_generation_guard.load(Ordering::SeqCst) != request_generation { return; }
+                    let (_,status)=agent_log::provider_error(&e);
+                    tracing::info!(target:"ventus::ai::agent",run=run_id,round=run.rounds,status,
+                        elapsed_ms=turn_started.elapsed().as_millis() as u64, reason="tools_rejected","text fallback");
+                    text_mode=true;
+                    let _ = proxy_agent.send_event(AppEvent::AiToolCallDisplay { label:"Model lacks native tools. Trying text instructions…".into() });
+                    continue;
+                }
                 Ok(r) => r,
                 Err(e) => {
                     if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                         return;
                     }
-                    tracing::warn!(
-                        target: "ventus::ai",
-                        kind = "chat",
-                        step,
-                        error = %e,
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        "ai fallback failed"
-                    );
+                    run.set_outcome("provider_error");
+                    let (kind,status)=agent_log::provider_error(&e);
+                    tracing::warn!(target:"ventus::ai::agent",run=run_id,round=run.rounds,kind,status,
+                        elapsed_ms=turn_started.elapsed().as_millis() as u64,"provider failed");
                     let _ = proxy_agent.send_event(AppEvent::AiError {
                         message: format!("AI error: {}", e),
                     });
@@ -1142,24 +892,52 @@ fn handle_ai_message(
                 return;
             }
 
-            let has_tool_calls = resp
-                .tool_calls
-                .as_ref()
-                .map(|v| !v.is_empty())
-                .unwrap_or(false);
-
-            if !has_tool_calls {
+            if text_mode {
+                resp.tool_calls = ai::agent_task::text_call(&resp.content).map(|call|vec![call]);
+            }
+            tracing::info!(target:"ventus::ai::agent",run=run_id,round=run.rounds,text_mode,
+                elapsed_ms=turn_started.elapsed().as_millis() as u64,
+                calls=resp.tool_calls.as_ref().map_or(0,Vec::len),answer_bytes=resp.content.len(),
+                prompt_tokens=resp.prompt_tokens,completion_tokens=resp.completion_tokens,"provider response");
+            if resp.tool_calls.as_ref().is_none_or(Vec::is_empty) {
+                if browse || progress.attempted {
+                    if let Some(hint) = progress.correction() {
+                        // Some compatible endpoints silently ignore the tools field.
+                        if step > 0 && msgs.last().is_some_and(|m| m.role == ai::provider::ChatRole::User) {
+                            if !text_mode {
+                                tracing::info!(target:"ventus::ai::agent",run=run_id,round=run.rounds,reason="no_native_calls","text fallback");
+                            }
+                            text_mode = true;
+                        }
+                        tracing::info!(target:"ventus::ai::agent",run=run_id,round=run.rounds,
+                            reason=progress.evidence(),text_mode,"retry requested");
+                        msgs[0].content.push_str(hint);
+                        let _ = proxy_agent.send_event(AppEvent::AiToolCallDisplay { label:"Checking browser evidence…".into() });
+                        continue;
+                    }
+                    if !progress.observed {
+                        run.set_outcome("no_observation");
+                        let _ = proxy_agent.send_event(AppEvent::AiError {
+                            message:"No usable browser observation was returned. Check the active tab or try a model with tool support.".into(),
+                        });
+                        return;
+                    }
+                }
                 if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                     return;
                 }
-                // Final text response from fallback (no tool calls)
-                let final_text = resp.content.clone();
-                if !final_text.is_empty() {
-                    let _ = proxy_agent.send_event(AppEvent::AiChunk {
-                        text: final_text.clone(),
-                        done: false,
+                let final_text = progress.finish(&resp.content);
+                if final_text.trim().is_empty() {
+                    run.set_outcome("empty_answer");
+                    let _ = proxy_agent.send_event(AppEvent::AiError {
+                        message: "The model returned no answer. Check the page before retrying any action.".into(),
                     });
+                    return;
                 }
+                let _ = proxy_agent.send_event(AppEvent::AiChunk {
+                    text: final_text.clone(),
+                    done: false,
+                });
                 let _ = proxy_agent.send_event(AppEvent::AiChunk {
                     text: String::new(),
                     done: true,
@@ -1169,66 +947,57 @@ fn handle_ai_message(
                     assistant_text: final_text,
                     attachments: saved_attachments.clone(),
                 });
-                tracing::info!(
-                    target: "ventus::ai",
-                    kind = "chat",
-                    step,
-                    fallback = true,
-                    chars = resp.content.chars().count(),
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    "ai request finished"
-                );
+                run.set_outcome("answered");
+                tracing::info!(target:"ventus::ai::agent",run=run_id,evidence=progress.evidence(),
+                    text_mode,elapsed_ms=started.elapsed().as_millis() as u64,"answer dispatched");
                 return;
             }
 
             // Tool calls requested
             let tool_calls = resp.tool_calls.unwrap();
-            tracing::info!(
-                target: "ventus::ai",
-                kind = "chat",
-                step,
-                tool_calls = tool_calls.len(),
-                "ai tool calls requested"
-            );
-
             // Record assistant's tool-call message in the conversation
             msgs.push(ai::ChatMessage::assistant_with_tool_calls(
                 tool_calls.clone(),
             ));
 
-            // Show tool call labels in the AI sidebar
             for tc in &tool_calls {
                 if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                     return;
                 }
-                let label =
-                    ai::browser_tools::tool_call_label(&tc.function.name, &tc.function.arguments);
+                run.tools += 1;
+                let tool = agent_log::tool(&tc.function.name);
+                let tool_started = Instant::now();
+                tracing::info!(target:"ventus::ai::agent",run=run_id,round=run.rounds,
+                    sequence=run.tools,tool,"tool started");
+                let label = ai::browser_tools::tool_call_label(&tc.function.name, &tc.function.arguments);
                 let _ = proxy_agent.send_event(AppEvent::AiToolCallDisplay { label });
-            }
-
-            // Execute all tool calls and collect results
-            for tc in &tool_calls {
+                let result = agent.execute(tc).await;
                 if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                     return;
                 }
-                let result = execute_tool(tc, &snapshot, &pending, &proxy_agent).await;
-                if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
-                    return;
+                match result {
+                    Ok(value) => {
+                        agent_log::tool_result(&mut run,tool,&value,tool_started.elapsed().as_millis() as u64);
+                        progress.record(&tc.function.name,&value);
+                        if progress.stalled() {
+                            run.set_outcome("stalled");
+                            tracing::warn!(target:"ventus::ai::agent",run=run_id,tool,sequence=run.tools,"repeated unchanged result");
+                            let _ = proxy_agent.send_event(AppEvent::AiError {
+                                message:"The same browser operation returned unchanged results four times. Stopped to avoid repeating it.".into(),
+                            });
+                            return;
+                        }
+                        msgs.push(ai::ChatMessage::tool_result(&tc.id, value.to_string()));
+                    }
+                    Err(error) => {
+                        run.failures += 1;
+                        run.outcome = if error.to_string().starts_with("Action declined") {"declined"} else {"tool_failed"};
+                        tracing::info!(target:"ventus::ai::agent",run=run_id,tool,sequence=run.tools,
+                            elapsed_ms=tool_started.elapsed().as_millis() as u64,outcome=run.outcome,"tool stopped");
+                        let _ = proxy_agent.send_event(AppEvent::AiError { message: error.to_string() });
+                        return;
+                    }
                 }
-                tracing::debug!(
-                    "tool {} → {}",
-                    tc.function.name,
-                    &result[..result.len().min(200)]
-                );
-                tracing::info!(
-                    target: "ventus::ai",
-                    kind = "chat",
-                    step,
-                    tool = %tc.function.name,
-                    result_chars = result.chars().count(),
-                    "ai tool result"
-                );
-                msgs.push(ai::ChatMessage::tool_result(&tc.id, result));
             }
 
             // Guard against runaway loops
@@ -1237,19 +1006,6 @@ fn handle_ai_message(
             }
         }
 
-        // Exceeded max steps
-        if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
-            return;
-        }
-        tracing::warn!(
-            target: "ventus::ai",
-            kind = "chat",
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "ai max steps"
-        );
-        let _ = proxy_agent.send_event(AppEvent::AiError {
-            message: "Agent reached maximum steps. Please try a simpler request.".into(),
-        });
     });
     Ok(())
 }
@@ -1263,7 +1019,7 @@ fn handle_spotlight_ai_query(
 ) {
     let Some(prov) = ai::build_provider(&state.settings) else {
         let _ = proxy.send_event(AppEvent::SpotlightAiError {
-            message: "No AI provider configured. Add an API key in Settings → AI Providers."
+            message: "Configure an AI provider in Settings → AI Providers."
                 .to_string(),
         });
         return;
@@ -1502,4 +1258,45 @@ async fn stream_spotlight_text(text: String, proxy: &tao::event_loop::EventLoopP
         text: String::new(),
         done: true,
     });
+}
+
+#[cfg(test)]
+mod agent_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn agent_keeps_its_tab_until_told_to_follow_the_active_one() {
+        let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+        let _ = storage::migrations::run(&conn);
+        let dir = std::env::temp_dir().join(format!("ventus-agent-test-{}", uuid_v4_simple()));
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &dir,
+            "dev".into(),
+            "sess".into(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let first = state.tab_manager.new_tab(Some("https://one.test/")).id.clone();
+        let second = state.tab_manager.new_tab(Some("https://two.test/")).id.clone();
+        state.tab_manager.set_tab_loading(&second, true);
+
+        let kept = build_agent_snapshot(&state, Some(&first), false);
+        assert_eq!(kept.tab_id, first);
+        assert_eq!(kept.page_url, "https://one.test/");
+
+        // Round-trip it the way the main thread replies.
+        let json = serde_json::to_string(&build_agent_snapshot(&state, None, false)).unwrap();
+        let followed: AgentSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(followed.tab_id, second);
+        assert_eq!(followed.page_url, "https://two.test/");
+        assert!(followed.loading);
+
+        // A closed tab must not silently fall back to whatever the user is looking at.
+        state.tab_manager.close_tab(&first);
+        let closed = build_agent_snapshot(&state, Some(&first), false);
+        assert_eq!(closed.tab_id, first);
+        assert!(closed.page_url.is_empty());
+    }
 }

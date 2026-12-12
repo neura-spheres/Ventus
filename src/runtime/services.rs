@@ -25,10 +25,15 @@ fn save_session(state: &AppState) {
 fn queue_session_save(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
-    id: &mut u64,
+    next_id: &mut u64,
+    pending: &mut Option<u64>,
 ) {
-    *id = id.wrapping_add(1).max(1);
-    let next = *id;
+    if pending.is_some() {
+        return;
+    }
+    *next_id = next_id.wrapping_add(1);
+    let next = *next_id;
+    *pending = Some(next);
     let proxy = proxy.clone();
     rt.spawn(async move {
         tokio::time::sleep(SESSION_SAVE_DELAY).await;
@@ -100,6 +105,7 @@ fn should_save_session(event: &AppEvent) -> bool {
             | AppEvent::Chrome(ChromeCommand::SwitchTab { .. })
             | AppEvent::Chrome(ChromeCommand::PinTab { .. })
             | AppEvent::Chrome(ChromeCommand::UnpinTab { .. })
+            | AppEvent::Chrome(ChromeCommand::MoveTab { .. })
             | AppEvent::Chrome(ChromeCommand::NewWorkspace { .. })
             | AppEvent::Chrome(ChromeCommand::RenameWorkspace { .. })
             | AppEvent::Chrome(ChromeCommand::DeleteWorkspace { .. })
@@ -109,12 +115,28 @@ fn should_save_session(event: &AppEvent) -> bool {
     )
 }
 
-fn notification_site(origin: &str, fallback: &str) -> String {
-    let site = notification_site_label(origin);
-    if !site.is_empty() {
-        return site;
-    }
-    notification_site_label(fallback)
+fn notification_view<'a>(
+    id: &str,
+    tabs: &'a HashMap<String, WebView>,
+    app_panels: &'a HashMap<String, WebView>,
+) -> Option<&'a WebView> {
+    tabs.get(id)
+        .or_else(|| app_panels.get(id.strip_prefix("__app__:")?))
+}
+
+fn allowed_notification_origin(
+    source: &str,
+    view: Option<&WebView>,
+    settings: &config::AppSettings,
+) -> Option<String> {
+    let origin = notification_origin(source)?;
+    let current = notification_origin(&view?.url().ok()?)?;
+    (current == origin && tab_notifications_allowed(&origin, settings)).then_some(origin)
+}
+
+fn notification_origin(raw: &str) -> Option<String> {
+    let url = url::Url::parse(raw).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
 fn notification_site_label(raw: &str) -> String {
@@ -238,6 +260,22 @@ async fn cache_notification_icon(icons: Vec<String>) -> String {
     String::new()
 }
 
+/// Shared pooled HTTP client for Ventus background requests (feed, rates, Wikipedia, DDG, icons).
+/// Keeps `cookie_store(false)` (default) so cookies never leak across unrelated origins.
+fn shared_http_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(crate::version::USER_AGENT)
+                .timeout(Duration::from_secs(10))
+                .pool_idle_timeout(Duration::from_secs(60))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
 async fn cache_notification_icon_url(icon: &str) -> Option<String> {
     let url = url::Url::parse(icon).ok()?;
     if url.scheme() == "file" {
@@ -251,16 +289,21 @@ async fn cache_notification_icon_url(icon: &str) -> Option<String> {
         return notification_icon_file_url(&path);
     }
     let bytes = download_notification_icon(icon).await?;
-    write_notification_icon(&path, &bytes)
+    tokio::task::spawn_blocking(move || write_notification_icon(&path, &bytes))
+        .await
+        .ok()
+        .flatten()
 }
 
 async fn download_notification_icon(icon: &str) -> Option<Vec<u8>> {
-    let client = reqwest::Client::builder()
+    let client = shared_http_client()?;
+    let resp = client
+        .get(icon)
         .timeout(Duration::from_secs(3))
-        .user_agent(browser_user_agent())
-        .build()
+        .header(reqwest::header::USER_AGENT, browser_user_agent())
+        .send()
+        .await
         .ok()?;
-    let resp = client.get(icon).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -354,11 +397,7 @@ fn stale_canceled_nav_failure(state: &AppState, event: &AppEvent) -> bool {
     if !canceled_web_error_status(*status) {
         return false;
     }
-    state
-        .native_nav_ids
-        .get(tab_id)
-        .map(|id| *nav_id == 0 || *id != *nav_id)
-        .unwrap_or(false)
+    state.is_stale_nav_id(tab_id, *nav_id)
 }
 
 fn save_window_size(window: &tao::window::Window, state: &mut AppState, maxed: bool) {
@@ -369,5 +408,5 @@ fn save_window_size(window: &tao::window::Window, state: &mut AppState, maxed: b
     let scale = window.scale_factor().max(1.0);
     state.settings.window_width = (size.width as f64 / scale).round() as u32;
     state.settings.window_height = (size.height as f64 / scale).round() as u32;
-    let _ = settings_store::set(&state.conn, "app_settings", &state.settings);
+    state.save_settings();
 }

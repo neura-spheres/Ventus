@@ -4431,13 +4431,14 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "ventus"
-version = "1.0.45"
+version = "1.0.47"
 dependencies = [
  "aes-gcm",
  "anyhow",
  "async-stream",
  "async-trait",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "directories",
  "futures-util",
@@ -4446,13 +4447,16 @@ dependencies = [
  "pdf-extract",
  "rand 0.8.8",
  "regex",
+ "regex-syntax",
  "reqwest",
  "rfd",
+ "ring",
  "roxmltree",
  "rusqlite",
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tao",
  "thiserror 2.0.21",
  "tokio",

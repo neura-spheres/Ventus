@@ -2,27 +2,34 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Serialize};
 
-pub fn get<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
-    let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
+pub fn get_raw(conn: &Connection, key: &str) -> Result<Option<String>> {
+    let mut stmt = conn.prepare_cached("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
     if let Some(row) = rows.next()? {
-        let value: String = row.get(0)?;
-        Ok(Some(serde_json::from_str(&value)?))
+        Ok(Some(row.get(0)?))
     } else {
         Ok(None)
     }
 }
 
+pub fn get<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
+    let Some(value) = get_raw(conn, key)? else {
+        return Ok(None);
+    };
+    Ok(Some(serde_json::from_str(&value)?))
+}
+
 pub fn set<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<()> {
     let json = serde_json::to_string(value)?;
-    conn.execute(
+    let mut stmt = conn.prepare_cached(
         "INSERT INTO settings(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value=?2",
-        [key, &json],
     )?;
+    stmt.execute([key, &json])?;
     Ok(())
 }
 
 pub fn delete(conn: &Connection, key: &str) -> Result<()> {
-    conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    let mut stmt = conn.prepare_cached("DELETE FROM settings WHERE key = ?1")?;
+    stmt.execute([key])?;
     Ok(())
 }

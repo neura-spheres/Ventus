@@ -37,26 +37,79 @@ impl ChromeRows {
 }
 
 pub fn chrome_html() -> String {
-    let logo = crate::ui::assets::logo_data_url();
-    let logo_text_white = crate::ui::assets::logo_text_white_data_url();
-    let logo_text_black = crate::ui::assets::logo_text_black_data_url();
-    let google_sans = crate::ui::assets::google_sans_font_data_url();
-    let version = crate::version::APP_VERSION;
-    let html = include_str!("chrome.html");
-    html.replace("__LOGO_URL__", &logo)
-        .replace("__LOGO_TEXT_WHITE__", &logo_text_white)
-        .replace("__LOGO_TEXT_BLACK__", &logo_text_black)
-        .replace("__GOOGLE_SANS_WOFF2__", &google_sans)
-        .replace("__APP_VERSION__", version)
-        .replace(
-            "__ENGINE_VERSION__",
-            &wry::webview_version().unwrap_or_else(|_| "unknown".into()),
+    chrome_html_str().to_string()
+}
+
+pub fn chrome_html_str() -> &'static str {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<String> = OnceLock::new();
+    CACHED.get_or_init(|| {
+        let logo = crate::ui::assets::logo_data_url();
+        let logo_text_white = crate::ui::assets::logo_text_white_data_url();
+        let logo_text_black = crate::ui::assets::logo_text_black_data_url();
+        let google_sans = crate::ui::assets::google_sans_font_data_url();
+        let version = crate::version::APP_VERSION;
+        let engine = wry::webview_version().unwrap_or_else(|_| "unknown".into());
+        let html = include_str!("chrome.html");
+        replace_placeholders(
+            html,
+            &[
+                ("__LOGO_URL__", logo),
+                (
+                    "__ASSISTANT_MARK__",
+                    include_str!("../../public/ventus-assistant.svg"),
+                ),
+                ("__LOGO_TEXT_WHITE__", logo_text_white),
+                ("__LOGO_TEXT_BLACK__", logo_text_black),
+                ("__GOOGLE_SANS_WOFF2__", google_sans),
+                ("__APP_VERSION__", version),
+                ("__ENGINE_VERSION__", engine.as_str()),
+            ],
         )
+    })
+}
+
+fn replace_placeholders(template: &str, pairs: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 220_000);
+    let bytes = template.as_bytes();
+    let mut i = 0;
+    let mut last = 0;
+    while i + 2 <= bytes.len() {
+        if bytes[i] == b'_' && bytes[i + 1] == b'_' {
+            let rest = &template[i..];
+            if let Some((needle, value)) = pairs.iter().find(|(k, _)| rest.starts_with(*k)) {
+                out.push_str(&template[last..i]);
+                out.push_str(value);
+                i += needle.len();
+                last = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&template[last..]);
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::chrome_html;
+    // A CRLF checkout would otherwise break the assertions that span lines.
+    fn chrome_html() -> &'static str {
+        static NORMALIZED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        NORMALIZED
+            .get_or_init(|| super::chrome_html_str().replace("\r\n", "\n"))
+            .as_str()
+    }
+
+    #[test]
+    fn assistant_mark_is_embedded_once_and_shared() {
+        let html = chrome_html();
+        assert!(!html.contains("__ASSISTANT_MARK__"));
+        for id in ["va-fold", "va-star"] {
+            assert_eq!(html.matches(&format!(r#"id="{id}""#)).count(), 1);
+            assert!(html.matches(&format!("href=\"#{id}\"")).count() >= 4);
+        }
+    }
 
     #[test]
     fn secure_dns_options_match_supported_provider_ids() {
@@ -165,6 +218,13 @@ mod tests {
     }
 
     #[test]
+    fn context_menu_search_for_uses_clean_closing_quote() {
+        let html = chrome_html();
+        assert!(html.contains("item('search_text', `Search for “${shortText}”`);"));
+        assert!(!html.contains("â€"));
+    }
+
+    #[test]
     fn folder_bookmark_new_tab_closes_the_folder() {
         let html = chrome_html();
         assert!(html.contains(
@@ -267,5 +327,154 @@ mod tests {
                 "missing Performance settings UI element: {expected}"
             );
         }
+    }
+
+    #[test]
+    fn workspace_colors_and_switcher_actions_are_wired() {
+        let html = chrome_html();
+        for expected in [
+            "--ws-color",
+            "function wsAccent(ws)",
+            ".ws-switcher-actions",
+            r#"title="Edit workspace""#,
+            r#"title="Delete workspace""#,
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing workspace UI element: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_toolbar_url_area_uses_flex_flow() {
+        let html = chrome_html();
+        assert!(!html.contains("width:clamp(220px,calc(100vw - 560px),560px);"));
+    }
+
+    #[test]
+    fn inline_autocomplete_supports_domain_label_matching() {
+        let html = chrome_html();
+        assert!(html.contains("function inlineTargetValue(input)"));
+        assert!(html.contains("function matchesDomainSegment(query, url)"));
+        assert!(html.contains("activeSuggestionIndex = 0;"));
+    }
+
+    #[test]
+    fn history_popup_panel_is_wired_with_overlay_clipping() {
+        let html = chrome_html();
+        for expected in [
+            r#"id="history-panel""#,
+            r#"id="hist-panel-search""#,
+            r#"id="hist-panel-list""#,
+            r#"onclick="toggleHistoryPanel(event)""#,
+            r#"id="sb-history-btn" onclick="toggleHistoryPanel(event,'sidebar')""#,
+            "setChromeOverlayForEl('history', panel)",
+            "clearChromeOverlay('history')",
+            "closeHistoryPanel();openSettings('history')",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing History popup element/hook: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn vertical_active_tab_removes_left_accent_stripe() {
+        let html = chrome_html();
+        assert!(
+            html.contains("#sb-page .tab-item.active{background:rgba(var(--ws-glow-rgb),0.16)}")
+        );
+        assert!(!html.contains("box-shadow:inset 2.5px 0 0 var(--ws-color)"));
+    }
+
+    #[test]
+    fn light_theme_uses_neutral_surfaces_and_crisp_fields() {
+        let html = chrome_html();
+        assert!(html.contains("--bg:#fafafa;"));
+        assert!(html.contains("--primary-btn-bg:#18181b;"));
+        assert!(html.contains("color-scheme:light;"));
+        assert!(!html.contains("rgba(30,40,100,"));
+        assert!(!html.contains("--bg-hover:#eef0fd;"));
+    }
+
+    #[test]
+    fn ai_sidebar_redesign_keeps_core_controls() {
+        let html = chrome_html();
+        for expected in [
+            "class=\"ai-hero-badge\"",
+            "class=\"ai-composer-bar\"",
+            "id=\"ai-composer-context-label\"",
+            "id=\"ai-page-fav\"",
+            "onclick=\"toggleAi()\" title=\"Close AI sidebar\"",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing redesigned AI sidebar element: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn address_bar_preserves_partial_text_selection() {
+        let html = chrome_html();
+        assert!(html.contains(r#"<div id="address-bar" onclick="handleAddressBarClick(event)">"#));
+        assert!(!html.contains(r#"<div id="address-bar" onclick="focusUrl()">"#));
+        assert!(html.contains("function handleUrlMouseDown(e)"));
+        assert!(html.contains("function handleUrlMouseUp(e)"));
+    }
+
+    #[test]
+    fn update_modal_clips_to_rounded_panel_without_square_padding_box() {
+        let html = chrome_html();
+        assert!(html.contains("setChromeOverlayForEl('update-modal', panel)"));
+        assert!(!html.contains("const padX = 40, padTop = 30, padBottom = 50;"));
+        assert!(!html.contains(
+            "setChromeOverlay('update-modal', {x:0, y:0, width:window.innerWidth, height:window.innerHeight})"
+        ));
+    }
+
+    #[test]
+    fn calendar_popup_replaces_native_date_picker_with_themed_overlay() {
+        let html = chrome_html();
+        for expected in [
+            "input[type=\"date\"]::-webkit-calendar-picker-indicator{display:none}",
+            ".vcal-menu{",
+            "function openDateMenu(inp)",
+            "setChromeOverlayForEl('date-menu', _calMenu)",
+            "if (inside('.vsel-menu') || inside('.vcal-menu')) return;",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing custom calendar popup piece: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn horizontal_mode_uses_chromium_sized_tab_and_address_bar_fonts() {
+        let html = chrome_html();
+        assert!(html.contains("#app.tabs-horizontal #url-field{font-size:14px}"));
+        assert!(html.contains(
+            "#url-field{flex:1;min-width:0;height:100%;position:relative;display:flex;align-items:center;font-size:13px}"
+        ));
+        assert!(html.contains("font-size:inherit;outline:none;font-family:var(--font);"));
+        assert!(html.contains("color:var(--text);font-size:inherit;font-family:var(--font);"));
+        assert!(html.contains(
+            "#app.compact-tabs:not(.tabs-horizontal) .tab-favicon{width:12px;height:12px}"
+        ));
+        assert!(html.contains("#app.compact-tabs:not(.tabs-horizontal) .tab-title{font-size:11px}"));
+    }
+
+    #[test]
+    fn site_info_and_permission_popups_use_panel_open_animation() {
+        let html = chrome_html();
+        assert!(html.contains(
+            "#site-info-popover.open{display:flex;animation:dlPanelIn .2s cubic-bezier(.16,1,.3,1)}"
+        ));
+        assert!(html.contains(
+            "#perm-prompt.open{display:flex;animation:dlPanelIn .2s cubic-bezier(.16,1,.3,1)}"
+        ));
     }
 }

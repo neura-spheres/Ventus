@@ -103,6 +103,11 @@
         "path": "/rulesets/main/annoyances-notifications.json"
       },
       {
+        "id": "stevoisiak-ai",
+        "enabled": false,
+        "path": "/rulesets/main/stevoisiak-ai.json"
+      },
+      {
         "id": "ublock-experimental",
         "enabled": false,
         "path": "/rulesets/main/ublock-experimental.json"
@@ -316,6 +321,7 @@
     "64": "img/icon_64.png",
     "128": "img/icon_128.png"
   },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqzZ5bmPi9FxxK/oSlp47yZy8eW9qVC6pNsLDrX3tSM3vWx3gbJdJyAKb28gfT2rCDGcl6e4+Dh2TsPqxX4cwdYoSkS78DemhhD7nCg1jRrsFhY91jXpYVpUILp/2NSa9kpemUBE7iNKlt38/HChL5sGWpvzgfSRvXeoyWcF3ZkDTS+I4tFtYgnHorfhhoEHK2QzdepgW4ahchoQWLtf5Jt8igbNIEO5Evjr3GNyJkB4OylC8IBQRpyQrYrbMLErB/Q1saHUoXgbzaHFPcQeYGW1+RI1PcomjK/kgDyLSUkc/BxyaLG+77Rq2M4edIo1JEsKD92P5A3qcOk6y8tuCEQIDAQAB",
   "manifest_version": 3,
   "minimum_chrome_version": "122.0",
   "name": "__MSG_extName__",
@@ -334,7 +340,7 @@
   "storage": {
     "managed_schema": "managed_storage.json"
   },
-  "version": "2026.1127.1828",
+  "version": "2026.1210.1510",
   "web_accessible_resources": [
     {
       "resources": [
