@@ -48,7 +48,7 @@
   "sensor_paths": [
     "^https?://[^/]+/(?:[^/]+/){0,2}(?:px)?[a-z0-9]{8}/(?:init\\.js|xhr/|captcha/)"
   ],
-  "ubol_version": "2026.1127.1829",
+  "ubol_version": "2026.1210.1510",
   "proxies": [
     {
       "urlFilter": "||s-cdn.anthropic.com/s.js",
