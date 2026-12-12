@@ -2404,6 +2404,8 @@ fn sync_chrome_clip(
             height: rect.height as i32,
             radius: 0,
             flat_top: false,
+            border_rgb: None,
+            corner_alpha: 255,
         }));
         floating_rects.extend(layout.devtools_divider.map(|rect| PhysicalClipRect {
             x: rect.x,
@@ -2412,6 +2414,8 @@ fn sync_chrome_clip(
             height: rect.height as i32,
             radius: 0,
             flat_top: false,
+            border_rgb: None,
+            corner_alpha: 255,
         }));
         let overlay_open = chrome_owns_content(state);
         set_chrome_clip_region(
@@ -2733,6 +2737,8 @@ struct PhysicalClipRect {
     height: i32,
     radius: i32,
     flat_top: bool,
+    border_rgb: Option<u32>,
+    corner_alpha: u8,
 }
 
 impl app::ChromeClipRect {
@@ -2754,6 +2760,8 @@ impl app::ChromeClipRect {
             height: (bottom - top).max(1),
             radius: (self.radius * scale_factor).floor().max(0.0) as i32,
             flat_top: self.flat_top,
+            border_rgb: self.border_rgb,
+            corner_alpha: self.corner_alpha,
         }
     }
 }
@@ -2786,9 +2794,9 @@ thread_local! {
         std::cell::RefCell::new(None);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[inline(always)]
-fn rounded_rect_sdf(
+fn rounded_rect_sdf_parts(
     fx: f32,
     fy: f32,
     left: f32,
@@ -2797,12 +2805,13 @@ fn rounded_rect_sdf(
     bottom: f32,
     r: f32,
     flat_top: bool,
-) -> f32 {
+) -> (f32, f32, f32, bool) {
     let hx = (right - left) * 0.5;
     let hy = (bottom - top) * 0.5;
     let cx = left + hx;
     let cy = top + hy;
-    let r_eff = if flat_top && fy < cy {
+    let top_half = fy < cy;
+    let r_eff = if flat_top && top_half {
         0.0
     } else {
         r.min(hx).min(hy).max(0.0)
@@ -2814,7 +2823,231 @@ fn rounded_rect_sdf(
     } else {
         qx.max(qy).max(0.0)
     };
-    outside + qx.max(qy).min(0.0) - r_eff
+    let d = outside + qx.max(qy).min(0.0) - r_eff;
+    (d, qx, qy, top_half)
+}
+
+#[cfg(any(windows, test))]
+const CLIP_SDF_THRESHOLD: f32 = -0.5 + 1e-4;
+
+/// Builds exact horizontal scanline rectangles `(x0, y0, x1, y1)` whose pixel centers
+/// satisfy `rounded_rect_sdf_parts(px + 0.5, py + 0.5, ...).0 <= CLIP_SDF_THRESHOLD`.
+/// Keeping the 1-bit GDI clip strictly at `d <= -0.5` ensures every straight edge stays
+/// pixel-exact while no jagged corner pixel ever leaks past the smooth SDF border seam.
+#[cfg(any(windows, test))]
+fn rounded_rect_scanlines(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    radius: i32,
+    flat_top: bool,
+) -> Vec<(i32, i32, i32, i32)> {
+    let w = right - left;
+    let h = bottom - top;
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    let r = radius.min(w / 2).min(h / 2);
+    if r <= 0 {
+        return vec![(left, top, right, bottom)];
+    }
+
+    let rad = r as f32;
+    let r_thresh = (rad + CLIP_SDF_THRESHOLD).max(0.0);
+    let r_thresh_sq = r_thresh * r_thresh;
+    let top_cap_end = if flat_top { top } else { (top + r).min(bottom) };
+    let bot_cap_start = (bottom - r).max(top_cap_end);
+
+    let mut rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity((r as usize) * 2 + 2);
+    let cap_span = |dy: f32| -> (i32, i32) {
+        if dy > r_thresh {
+            return (left, left);
+        }
+        let max_dx = (r_thresh_sq - dy * dy).max(0.0).sqrt();
+        let x0 = ((left as f32 + rad - max_dx - 0.5).ceil() as i32).clamp(left, right);
+        let x1 = ((right as f32 - rad + max_dx + 0.5).floor() as i32).clamp(x0, right);
+        (x0, x1)
+    };
+
+    for py in top..top_cap_end {
+        let dy = (top as f32 + rad) - (py as f32 + 0.5);
+        let (x0, x1) = cap_span(dy);
+        if x1 > x0 {
+            rects.push((x0, py, x1, py + 1));
+        }
+    }
+
+    if bot_cap_start > top_cap_end {
+        rects.push((left, top_cap_end, right, bot_cap_start));
+    }
+
+    for py in bot_cap_start..bottom {
+        let dy = (py as f32 + 0.5) - (bottom as f32 - rad);
+        let (x0, x1) = cap_span(dy);
+        if x1 > x0 {
+            rects.push((x0, py, x1, py + 1));
+        }
+    }
+
+    rects
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct ShadowRect {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    rad: f32,
+    flat_top: bool,
+    border_rgb: Option<u32>,
+    corner_alpha: u8,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+struct ShadowStyle {
+    dy_key: f32,
+    inv_sigma_key: f32,
+    dy_amb: f32,
+    inv_sigma_amb: f32,
+    key_peak: f32,
+    amb_peak: f32,
+    edge_peak: f32,
+    flat_ramp: f32,
+    inner_end: f32,
+}
+
+#[cfg(any(windows, test))]
+impl ShadowStyle {
+    fn new(scale: f32, is_dark: bool) -> Self {
+        let s = scale.max(1.0);
+        let (key_peak, amb_peak, edge_peak) = if is_dark {
+            (0.14_f32, 0.08_f32, 0.045_f32)
+        } else {
+            (0.058_f32, 0.034_f32, 0.022_f32)
+        };
+        Self {
+            dy_key: 3.0 * s,
+            inv_sigma_key: 1.0 / (7.5 * s),
+            dy_amb: 1.0 * s,
+            inv_sigma_amb: 1.0 / (2.8 * s),
+            key_peak,
+            amb_peak,
+            edge_peak,
+            flat_ramp: 4.0 * s,
+            inner_end: -(s + 0.25).min(1.5),
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[inline(always)]
+fn composite_popup_overlay_pixel(
+    fx: f32,
+    fy: f32,
+    pre: &[ShadowRect],
+    style: ShadowStyle,
+) -> u32 {
+    let mut shadow_alpha = 0.0_f32;
+    let mut best_border_alpha = 0.0_f32;
+    let mut best_border_rgb = 0u32;
+    let mut inside_unbordered = false;
+
+    for r in pre {
+        if fx < r.min_x || fx > r.max_x || fy < r.min_y || fy > r.max_y {
+            continue;
+        }
+        let sdf = |y: f32| {
+            rounded_rect_sdf_parts(fx, y, r.left, r.top, r.right, r.bottom, r.rad, r.flat_top)
+        };
+        let (d, qx, qy, top_half) = sdf(fy);
+        let corner_w = if r.rad > 0.0 && !(r.flat_top && top_half) {
+            let wx = ((qx + 1.5) / 1.5).clamp(0.0, 1.0);
+            let wy = ((qy + 1.5) / 1.5).clamp(0.0, 1.0);
+            wx * wy
+        } else {
+            0.0
+        };
+
+        // Strictly inside any popup body or non-rounded straight interior: let chrome HWND paint untouched.
+        if d <= style.inner_end || (d <= -0.5 && corner_w <= 0.0) {
+            return 0;
+        }
+
+        let corner_scale = f32::from(r.corner_alpha) / 255.0;
+        let has_corner_border = corner_scale > 0.002 && r.border_rgb.is_some() && corner_w > 0.0;
+        if has_corner_border && d < 0.5 {
+            let edge_cov = if d <= -0.5 {
+                ((d - style.inner_end) / (-0.5 - style.inner_end)).clamp(0.0, 1.0)
+            } else {
+                (0.5 - d).clamp(0.0, 1.0)
+            };
+            let b_alpha = edge_cov * corner_w * corner_scale;
+            if b_alpha > best_border_alpha {
+                best_border_alpha = b_alpha;
+                best_border_rgb = r.border_rgb.unwrap_or(0);
+            }
+        }
+
+        if d <= 0.0 && !has_corner_border {
+            inside_unbordered = true;
+            continue;
+        }
+
+        // Only add shadow outside the clip seam (`d > -0.5`) when either outside `d > 0`
+        // or underneath the semi-transparent outer feather of a smooth corner border.
+        if d > 0.0 || (has_corner_border && d > -0.5) {
+            let d_key = sdf(fy - style.dy_key).0.max(0.0);
+            let d_amb = sdf(fy - style.dy_amb).0.max(0.0);
+
+            let tk = d_key * style.inv_sigma_key;
+            let ta = d_amb * style.inv_sigma_amb;
+            let mut a = (-tk * tk).exp() * style.key_peak + (-ta * ta).exp() * style.amb_peak;
+            let d_pos = d.max(0.0);
+            if d_pos < 1.35 {
+                a += (1.0 - d_pos / 1.35) * style.edge_peak;
+            }
+            if r.flat_top && fy < r.top + style.flat_ramp {
+                a *= ((fy - r.top) / style.flat_ramp).clamp(0.0, 1.0);
+            }
+            if d <= 0.0 {
+                let shadow_ramp = ((d + 0.5) / 0.5).clamp(0.0, 1.0);
+                a *= corner_scale * shadow_ramp;
+            }
+            let a = a.min(1.0);
+            shadow_alpha = 1.0 - (1.0 - shadow_alpha) * (1.0 - a);
+        }
+    }
+
+    if inside_unbordered && best_border_alpha <= 0.002 {
+        return 0;
+    }
+
+    let a_b = best_border_alpha;
+    let a_s = shadow_alpha;
+    let a_out = (a_b + a_s * (1.0 - a_b)).clamp(0.0, 1.0);
+    if a_out <= 0.002 {
+        return 0;
+    }
+    let a_u8 = (a_out * 255.0).round().clamp(0.0, 255.0) as u32;
+    if a_b <= 0.002 {
+        return a_u8 << 24;
+    }
+    let br = ((best_border_rgb >> 16) & 0xFF) as f32;
+    let bg = ((best_border_rgb >> 8) & 0xFF) as f32;
+    let bb = (best_border_rgb & 0xFF) as f32;
+    let max_c = a_u8 as f32;
+    let r_u8 = (br * a_b).round().clamp(0.0, max_c) as u32;
+    let g_u8 = (bg * a_b).round().clamp(0.0, max_c) as u32;
+    let b_u8 = (bb * a_b).round().clamp(0.0, max_c) as u32;
+    (a_u8 << 24) | (r_u8 << 16) | (g_u8 << 8) | b_u8
 }
 
 #[cfg(windows)]
@@ -2859,7 +3092,7 @@ fn sync_popup_shadow(
         return;
     }
 
-    let clamped: Vec<PhysicalClipRect> = rects
+    let mut clamped: Vec<PhysicalClipRect> = rects
         .iter()
         .filter_map(|r| {
             let left = r.x.clamp(0, window_w);
@@ -2873,7 +3106,7 @@ fn sync_popup_shadow(
                     width: right - left,
                     height: bottom - top,
                     radius: r.radius.min((right - left) / 2).min((bottom - top) / 2),
-                    flat_top: r.flat_top,
+                    ..*r
                 })
             } else {
                 None
@@ -2885,6 +3118,19 @@ fn sync_popup_shadow(
         hide_popup_shadow();
         return;
     }
+
+    clamped.sort_unstable_by_key(|r| {
+        (
+            r.x,
+            r.y,
+            r.width,
+            r.height,
+            r.radius,
+            r.flat_top,
+            r.border_rgb,
+            r.corner_alpha,
+        )
+    });
 
     let s = scale_factor.max(1.0) as f32;
     let pad_side = (18.0 * s).round() as i32;
@@ -2939,10 +3185,7 @@ fn sync_popup_shadow(
         .map(|r| PhysicalClipRect {
             x: r.x - bx0,
             y: r.y - by0,
-            width: r.width,
-            height: r.height,
-            radius: r.radius,
-            flat_top: r.flat_top,
+            ..*r
         })
         .collect();
 
@@ -3064,32 +3307,10 @@ fn sync_popup_shadow(
             let pixels =
                 std::slice::from_raw_parts_mut(bits as *mut u32, (bmp_w * bmp_h) as usize);
 
-            let dy_key = 3.5 * s;
-            let inv_sigma_key = 1.0 / (8.5 * s);
-            let dy_amb = 1.0 * s;
-            let inv_sigma_amb = 1.0 / (3.0 * s);
+            let style = ShadowStyle::new(s, is_dark);
             let pad_side_f = pad_side as f32;
             let pad_top_f = pad_top as f32;
             let pad_bottom_f = pad_bottom as f32;
-            let (key_peak, amb_peak, edge_peak) = if is_dark {
-                (0.18_f32, 0.10_f32, 0.06_f32)
-            } else {
-                (0.075_f32, 0.045_f32, 0.03_f32)
-            };
-            let flat_ramp = 4.0 * s;
-
-            struct ShadowRect {
-                left: f32,
-                top: f32,
-                right: f32,
-                bottom: f32,
-                rad: f32,
-                flat_top: bool,
-                min_x: f32,
-                max_x: f32,
-                min_y: f32,
-                max_y: f32,
-            }
 
             let pre: Vec<ShadowRect> = clamped
                 .iter()
@@ -3105,6 +3326,8 @@ fn sync_popup_shadow(
                         bottom,
                         rad: r.radius as f32,
                         flat_top: r.flat_top,
+                        border_rgb: r.border_rgb,
+                        corner_alpha: r.corner_alpha,
                         min_x: left - pad_side_f,
                         max_x: right + pad_side_f,
                         min_y: if r.flat_top { top } else { top - pad_top_f },
@@ -3120,14 +3343,23 @@ fn sync_popup_shadow(
                 let fy = (by0 + py) as f32 + 0.5;
                 let row_offset = (py * bmp_w) as usize;
                 let skip_span = single_rect.and_then(|r| {
-                    let top_inner = if r.flat_top { r.top } else { r.top + r.rad };
-                    if fy >= top_inner && fy <= r.bottom - r.rad {
-                        let skip_start = ((r.left - bx0 as f32).ceil() as i32).clamp(0, bmp_w);
-                        let skip_end = ((r.right - bx0 as f32).floor() as i32).clamp(skip_start, bmp_w);
-                        (skip_end > skip_start).then_some((skip_start, skip_end))
+                    let margin = 2.0_f32;
+                    let top_inner = if r.flat_top {
+                        r.top
                     } else {
-                        None
-                    }
+                        r.top + r.rad + margin
+                    };
+                    let inset = if fy >= top_inner && fy <= r.bottom - r.rad - margin {
+                        0.0
+                    } else if fy > r.top + margin && fy < r.bottom - margin {
+                        r.rad + margin
+                    } else {
+                        return None;
+                    };
+                    let skip_start = ((r.left + inset - bx0 as f32).ceil() as i32).clamp(0, bmp_w);
+                    let skip_end =
+                        ((r.right - inset - bx0 as f32).floor() as i32).clamp(skip_start, bmp_w);
+                    (skip_end > skip_start).then_some((skip_start, skip_end))
                 });
                 let mut px = 0i32;
                 while px < bmp_w {
@@ -3138,68 +3370,9 @@ fn sync_popup_shadow(
                         }
                     }
                     let fx = (bx0 + px) as f32 + 0.5;
-
-                    let mut inside = false;
-                    let mut alpha = 0.0_f32;
-
-                    for r in &pre {
-                        if fx < r.min_x || fx > r.max_x || fy < r.min_y || fy > r.max_y {
-                            continue;
-                        }
-                        let d = rounded_rect_sdf(
-                            fx,
-                            fy,
-                            r.left,
-                            r.top,
-                            r.right,
-                            r.bottom,
-                            r.rad,
-                            r.flat_top,
-                        );
-                        if d <= 0.0 {
-                            inside = true;
-                            break;
-                        }
-
-                        let d_key = rounded_rect_sdf(
-                            fx,
-                            fy - dy_key,
-                            r.left,
-                            r.top,
-                            r.right,
-                            r.bottom,
-                            r.rad,
-                            r.flat_top,
-                        )
-                        .max(0.0);
-                        let d_amb = rounded_rect_sdf(
-                            fx,
-                            fy - dy_amb,
-                            r.left,
-                            r.top,
-                            r.right,
-                            r.bottom,
-                            r.rad,
-                            r.flat_top,
-                        )
-                        .max(0.0);
-
-                        let tk = d_key * inv_sigma_key;
-                        let ta = d_amb * inv_sigma_amb;
-                        let mut a = (-tk * tk).exp() * key_peak + (-ta * ta).exp() * amb_peak;
-                        if d < 1.35 {
-                            a += (1.0 - d / 1.35) * edge_peak;
-                        }
-                        if r.flat_top && fy < r.top + flat_ramp {
-                            a *= ((fy - r.top) / flat_ramp).clamp(0.0, 1.0);
-                        }
-                        let a = a.min(1.0);
-                        alpha = 1.0 - (1.0 - alpha) * (1.0 - a);
-                    }
-
-                    if !inside && alpha > 0.002 {
-                        pixels[row_offset + px as usize] =
-                            ((alpha * 255.0).round().clamp(0.0, 255.0) as u32) << 24;
+                    let pixel = composite_popup_overlay_pixel(fx, fy, &pre, style);
+                    if pixel != 0 {
+                        pixels[row_offset + px as usize] = pixel;
                     }
                     px += 1;
                 }
@@ -3336,8 +3509,85 @@ fn set_chrome_clip_region(
     app_body_chrome_owned: bool,
 ) {
     use windows::Win32::{
-        Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_OR},
+        Foundation::RECT,
+        Graphics::Gdi::{
+            CombineRgn, CreateRectRgn, DeleteObject, ExtCreateRegion, HRGN, RDH_RECTANGLES,
+            RGNDATA, RGNDATAHEADER, RGN_OR,
+        },
     };
+
+    unsafe fn create_rounded_rect_rgn(
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        radius: i32,
+        flat_top: bool,
+    ) -> HRGN {
+        let r = radius.min((right - left) / 2).min((bottom - top) / 2);
+        if r <= 0 {
+            return CreateRectRgn(left, top, right, bottom);
+        }
+        let spans = rounded_rect_scanlines(left, top, right, bottom, r, flat_top);
+        if spans.is_empty() {
+            return CreateRectRgn(left, top, right, bottom);
+        }
+        let mut bound_left = i32::MAX;
+        let mut bound_top = i32::MAX;
+        let mut bound_right = i32::MIN;
+        let mut bound_bottom = i32::MIN;
+        for &(x0, y0, x1, y1) in &spans {
+            bound_left = bound_left.min(x0);
+            bound_top = bound_top.min(y0);
+            bound_right = bound_right.max(x1);
+            bound_bottom = bound_bottom.max(y1);
+        }
+        let header_size = std::mem::size_of::<RGNDATAHEADER>();
+        let rect_size = std::mem::size_of::<RECT>();
+        let total_bytes = header_size + spans.len() * rect_size;
+        let word_count = total_bytes.div_ceil(std::mem::size_of::<u32>());
+        let mut buf = vec![0u32; word_count];
+        let hdr = RGNDATAHEADER {
+            dwSize: header_size as u32,
+            iType: RDH_RECTANGLES,
+            nCount: spans.len() as u32,
+            nRgnSize: (spans.len() * rect_size) as u32,
+            rcBound: RECT {
+                left: bound_left,
+                top: bound_top,
+                right: bound_right,
+                bottom: bound_bottom,
+            },
+        };
+        let base = buf.as_mut_ptr() as *mut u8;
+        std::ptr::write(base as *mut RGNDATAHEADER, hdr);
+        let rects_ptr = base.add(header_size) as *mut RECT;
+        for (i, &(x0, y0, x1, y1)) in spans.iter().enumerate() {
+            std::ptr::write(
+                rects_ptr.add(i),
+                RECT {
+                    left: x0,
+                    top: y0,
+                    right: x1,
+                    bottom: y1,
+                },
+            );
+        }
+        let rgn = ExtCreateRegion(None, total_bytes as u32, base as *const RGNDATA);
+        if rgn.is_invalid() {
+            tracing::warn!(
+                target: "ventus::layout",
+                left,
+                top,
+                right,
+                bottom,
+                radius = r,
+                "ExtCreateRegion failed for rounded popup clip; falling back to rect region"
+            );
+            return CreateRectRgn(left, top, right, bottom);
+        }
+        rgn
+    }
 
     #[derive(Clone, Copy)]
     struct ClipSpec<'a> {
@@ -3438,24 +3688,8 @@ fn set_chrome_clip_region(
             let right = (rect.x + rect.width).clamp(left, spec.window_w as i32);
             let bottom = (rect.y + rect.height).clamp(top, spec.window_h as i32);
             if right > left && bottom > top {
-                let r = rect.radius.min((right - left) / 2).min((bottom - top) / 2);
-                let floating = if r > 0 {
-                    let d = r * 2 + 1;
-                    let rgn = CreateRoundRectRgn(left, top, right + 1, bottom + 1, d, d);
-                    if rgn.is_invalid() {
-                        return false;
-                    }
-                    if rect.flat_top {
-                        let top_sq = CreateRectRgn(left, top, right, (top + r).min(bottom));
-                        if !union_region(rgn, top_sq) {
-                            let _ = DeleteObject(rgn);
-                            return false;
-                        }
-                    }
-                    rgn
-                } else {
-                    CreateRectRgn(left, top, right, bottom)
-                };
+                let floating =
+                    create_rounded_rect_rgn(left, top, right, bottom, rect.radius, rect.flat_top);
                 if !union_region(toolbar, floating) {
                     return false;
                 }
@@ -3753,6 +3987,8 @@ mod clip_rect_tests {
                 height: 430.2,
                 radius: 14.0,
                 flat_top: false,
+                border_rgb: Some(0xDCDCE2),
+                corner_alpha: 255,
             };
             let phys = rect.to_physical(scale);
             assert!(phys.width >= 1 && phys.height >= 1);
@@ -3803,10 +4039,177 @@ mod clip_rect_tests {
             height: 0.2,
             radius: 0.0,
             flat_top: true,
+            border_rgb: None,
+            corner_alpha: 255,
         };
         let phys = tiny.to_physical(1.25);
         assert_eq!(phys.width, 1);
         assert_eq!(phys.height, 1);
         assert!(phys.flat_top);
+    }
+
+    #[test]
+    fn rounded_rect_scanlines_match_sdf_clip_threshold_for_every_pixel() {
+        let cases: &[(i32, i32, i32, i32, &[i32])] = &[
+            (12, 24, 92, 104, &[0, 1, 8, 10, 14, 16, 21]),
+            // Odd dimensions and tight pill/circle radii (w == 2 * r)
+            (7, 13, 68, 76, &[0, 1, 14, 30, 50]),
+            (10, 10, 38, 38, &[14]),
+            // 1x1 degenerate extent
+            (5, 5, 6, 6, &[0, 4]),
+        ];
+        for &(left, top, right, bottom, radii) in cases {
+            for flat_top in [false, true] {
+                for &radius in radii {
+                    let spans =
+                        super::rounded_rect_scanlines(left, top, right, bottom, radius, flat_top);
+                    let mut prev_y1 = top;
+                    for &(x0, y0, x1, y1) in &spans {
+                        assert!(x0 >= left && x1 <= right && x1 > x0);
+                        assert!(y0 >= prev_y1 && y1 <= bottom && y1 > y0);
+                        prev_y1 = y1;
+                    }
+                    let in_spans = |px: i32, py: i32| {
+                        spans
+                            .iter()
+                            .any(|&(x0, y0, x1, y1)| px >= x0 && px < x1 && py >= y0 && py < y1)
+                    };
+                    let eff_r = radius.min((right - left) / 2).min((bottom - top) / 2) as f32;
+                    for py in (top - 1)..=(bottom) {
+                        for px in (left - 1)..=(right) {
+                            let d = super::rounded_rect_sdf_parts(
+                                px as f32 + 0.5,
+                                py as f32 + 0.5,
+                                left as f32,
+                                top as f32,
+                                right as f32,
+                                bottom as f32,
+                                eff_r,
+                                flat_top,
+                            )
+                            .0;
+                            let expected = d <= super::CLIP_SDF_THRESHOLD;
+                            assert_eq!(
+                                in_spans(px, py),
+                                expected,
+                                "mismatch at ({px},{py}) rect=({left},{top},{right},{bottom}) radius={radius} flat_top={flat_top} d={d}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn popup_corner_seam_is_continuous_across_clip_boundary_and_respects_animation() {
+        let border = 0x00DC_DCE2;
+        let base_rect = super::ShadowRect {
+            left: 100.0,
+            top: 50.0,
+            right: 300.0,
+            bottom: 250.0,
+            rad: 14.0,
+            flat_top: false,
+            border_rgb: Some(border),
+            corner_alpha: 255,
+            min_x: 82.0,
+            max_x: 318.0,
+            min_y: 36.0,
+            max_y: 272.0,
+        };
+        let inv_s2 = std::f32::consts::FRAC_1_SQRT_2;
+
+        for (scale, is_dark) in [(1.0_f32, false), (1.5_f32, true), (2.0_f32, false)] {
+            let style = super::ShadowStyle::new(scale, is_dark);
+            let sample = |rect: super::ShadowRect, dist_from_outer: f32| {
+                let r = 14.0 + dist_from_outer;
+                let fx = 114.0 - r * inv_s2;
+                let fy = 236.0 + r * inv_s2;
+                super::composite_popup_overlay_pixel(fx, fy, &[rect], style)
+            };
+
+            // Deep inside popup interior -> fully transparent (chrome HWND renders untouched).
+            assert_eq!(sample(base_rect, -3.0), 0);
+
+            // Right on the GDI clip seam (d = -0.5) -> fully opaque matching border color.
+            let seam = sample(base_rect, -0.5);
+            assert_eq!(seam >> 24, 255);
+            assert_eq!(seam & 0x00FF_FFFF, border);
+
+            // Just outside GDI clip seam (d = -0.49) -> virtually identical, zero discontinuity.
+            let just_out = sample(base_rect, -0.49);
+            assert!((just_out >> 24) >= 252);
+
+            // At outer edge (d = 0.0) -> smooth ~50% anti-aliased border blended over shadow.
+            let outer = sample(base_rect, 0.0);
+            let outer_a = outer >> 24;
+            assert!(outer_a > 120 && outer_a < 200, "scale={scale} outer_a={outer_a}");
+            assert!(((outer >> 16) & 0xFF) <= outer_a);
+            assert!(((outer >> 8) & 0xFF) <= outer_a);
+            assert!((outer & 0xFF) <= outer_a);
+
+            // Past outer feather (d = +1.0) -> pure black shadow (RGB == 0, alpha > 0).
+            let shadow_only = sample(base_rect, 1.0);
+            assert!((shadow_only >> 24) > 0);
+            assert_eq!(shadow_only & 0x00FF_FFFF, 0);
+
+            // Straight bottom edge center (far from corners) -> interior pixel stays transparent.
+            assert_eq!(
+                super::composite_popup_overlay_pixel(200.0, 249.5, &[base_rect], style),
+                0
+            );
+
+            // While animating (corner_alpha == 0) or unbordered (border_rgb == None) -> no border painted.
+            for suppressed in [
+                super::ShadowRect { corner_alpha: 0, ..base_rect },
+                super::ShadowRect { border_rgb: None, ..base_rect },
+            ] {
+                assert_eq!(sample(suppressed, -0.5), 0);
+                assert_eq!(sample(suppressed, 0.0), 0);
+                assert!((sample(suppressed, 1.0) >> 24) > 0);
+            }
+
+            // Mid-fade (corner_alpha == 128) -> smooth partial border coverage on seam.
+            let mid_rect = super::ShadowRect {
+                corner_alpha: 128,
+                ..base_rect
+            };
+            let mid_a = sample(mid_rect, -0.5) >> 24;
+            assert!(mid_a >= 120 && mid_a <= 136, "scale={scale} mid_a={mid_a}");
+        }
+
+        // flat_top: top-left corner stays square (no corner border painted on top edge).
+        let flat_rect = super::ShadowRect {
+            flat_top: true,
+            ..base_rect
+        };
+        let style = super::ShadowStyle::new(1.0, false);
+        assert_eq!(
+            super::composite_popup_overlay_pixel(100.5, 50.5, &[flat_rect], style),
+            0
+        );
+
+        // Overlapping popups: second popup covering first popup's corner suppresses first popup's seam.
+        let cover_rect = super::ShadowRect {
+            left: 80.0,
+            top: 200.0,
+            right: 200.0,
+            bottom: 300.0,
+            rad: 10.0,
+            flat_top: false,
+            border_rgb: Some(0x002E_2E2E),
+            corner_alpha: 255,
+            min_x: 62.0,
+            max_x: 218.0,
+            min_y: 186.0,
+            max_y: 322.0,
+        };
+        let fx = 114.0 - 13.5 * inv_s2;
+        let fy = 236.0 + 13.5 * inv_s2;
+        assert_eq!(
+            super::composite_popup_overlay_pixel(fx, fy, &[base_rect, cover_rect], style),
+            0
+        );
     }
 }

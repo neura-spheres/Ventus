@@ -452,4 +452,15 @@ mod tests {
         ));
         assert!(html.contains("#app.compact-tabs:not(.tabs-horizontal) .tab-title{font-size:11px}"));
     }
+
+    #[test]
+    fn site_info_and_permission_popups_use_panel_open_animation() {
+        let html = chrome_html();
+        assert!(html.contains(
+            "#site-info-popover.open{display:flex;animation:dlPanelIn .2s cubic-bezier(.16,1,.3,1)}"
+        ));
+        assert!(html.contains(
+            "#perm-prompt.open{display:flex;animation:dlPanelIn .2s cubic-bezier(.16,1,.3,1)}"
+        ));
+    }
 }

@@ -61,6 +61,8 @@ pub struct ChromeClipRect {
     pub height: f64,
     pub radius: f64,
     pub flat_top: bool,
+    pub border_rgb: Option<u32>,
+    pub corner_alpha: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2338,6 +2340,8 @@ pub fn handle_chrome_command(
             height,
             radius,
             flat_top,
+            border_rgb,
+            corner_alpha,
         } => {
             if visible && width > 0.0 && height > 0.0 {
                 state.suggestion_overlay_rects.insert(
@@ -2349,6 +2353,8 @@ pub fn handle_chrome_command(
                         height,
                         radius,
                         flat_top,
+                        border_rgb,
+                        corner_alpha,
                     },
                 );
             } else {

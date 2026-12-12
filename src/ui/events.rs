@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cloud::{AuthSession, UserProfile};
 
+fn default_corner_alpha() -> u8 {
+    255
+}
+
 /// One prior turn of the spotlight Quick-AI conversation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpotlightTurn {
@@ -380,6 +384,10 @@ pub enum ChromeCommand {
         radius: f64,
         #[serde(default)]
         flat_top: bool,
+        #[serde(default)]
+        border_rgb: Option<u32>,
+        #[serde(default = "default_corner_alpha")]
+        corner_alpha: u8,
     },
     CheckForUpdate,
     LoadNeuraFeed,
