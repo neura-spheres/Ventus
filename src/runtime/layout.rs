@@ -3336,10 +3336,7 @@ fn set_chrome_clip_region(
     app_body_chrome_owned: bool,
 ) {
     use windows::Win32::{
-        Foundation::HWND,
-        Graphics::Gdi::{
-            CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR,
-        },
+        Graphics::Gdi::{CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_OR},
     };
 
     #[derive(Clone, Copy)]
@@ -3358,20 +3355,44 @@ fn set_chrome_clip_region(
         app_body_chrome_owned: bool,
     }
 
-    unsafe fn create_region(spec: ClipSpec<'_>) -> windows::Win32::Graphics::Gdi::HRGN {
+    // Merge each temporary handle and release it even if the union fails.
+    unsafe fn union_region(dst: HRGN, src: HRGN) -> bool {
+        if src.is_invalid() {
+            return false;
+        }
+        let combined = CombineRgn(dst, dst, src, RGN_OR).0 != 0;
+        let _ = DeleteObject(src);
+        combined
+    }
+
+    unsafe fn create_region(spec: ClipSpec<'_>) -> Option<HRGN> {
         if spec.overlay_open {
-            return CreateRectRgn(0, 0, spec.window_w as i32, spec.window_h as i32);
+            let region = CreateRectRgn(0, 0, spec.window_w as i32, spec.window_h as i32);
+            return (!region.is_invalid()).then_some(region);
         }
 
         let toolbar = CreateRectRgn(0, 0, spec.window_w as i32, spec.toolbar_h as i32);
+        if toolbar.is_invalid() {
+            return None;
+        }
+        if fill_region(toolbar, spec) {
+            Some(toolbar)
+        } else {
+            let _ = DeleteObject(toolbar);
+            None
+        }
+    }
+
+    unsafe fn fill_region(toolbar: HRGN, spec: ClipSpec<'_>) -> bool {
         let sidebar = CreateRectRgn(
             0,
             spec.toolbar_h as i32,
             spec.sidebar_w as i32,
             spec.window_h as i32,
         );
-        let _ = CombineRgn(toolbar, toolbar, sidebar, RGN_OR);
-        let _ = DeleteObject(sidebar);
+        if !union_region(toolbar, sidebar) {
+            return false;
+        }
 
         if spec.ai_open {
             let left = spec.window_w.saturating_sub(spec.ai_sidebar_w) as i32;
@@ -3381,8 +3402,9 @@ fn set_chrome_clip_region(
                 spec.window_w as i32,
                 spec.window_h as i32,
             );
-            let _ = CombineRgn(toolbar, toolbar, ai, RGN_OR);
-            let _ = DeleteObject(ai);
+            if !union_region(toolbar, ai) {
+                return false;
+            }
         }
 
         if spec.app_open {
@@ -3394,8 +3416,9 @@ fn set_chrome_clip_region(
                 spec.window_w as i32,
                 header_bottom,
             );
-            let _ = CombineRgn(toolbar, toolbar, header, RGN_OR);
-            let _ = DeleteObject(header);
+            if !union_region(toolbar, header) {
+                return false;
+            }
             if spec.app_body_chrome_owned {
                 let body = CreateRectRgn(
                     left,
@@ -3403,8 +3426,9 @@ fn set_chrome_clip_region(
                     spec.window_w as i32,
                     spec.window_h as i32,
                 );
-                let _ = CombineRgn(toolbar, toolbar, body, RGN_OR);
-                let _ = DeleteObject(body);
+                if !union_region(toolbar, body) {
+                    return false;
+                }
             }
         }
 
@@ -3418,21 +3442,27 @@ fn set_chrome_clip_region(
                 let floating = if r > 0 {
                     let d = r * 2 + 1;
                     let rgn = CreateRoundRectRgn(left, top, right + 1, bottom + 1, d, d);
+                    if rgn.is_invalid() {
+                        return false;
+                    }
                     if rect.flat_top {
                         let top_sq = CreateRectRgn(left, top, right, (top + r).min(bottom));
-                        let _ = CombineRgn(rgn, rgn, top_sq, RGN_OR);
-                        let _ = DeleteObject(top_sq);
+                        if !union_region(rgn, top_sq) {
+                            let _ = DeleteObject(rgn);
+                            return false;
+                        }
                     }
                     rgn
                 } else {
                     CreateRectRgn(left, top, right, bottom)
                 };
-                let _ = CombineRgn(toolbar, toolbar, floating, RGN_OR);
-                let _ = DeleteObject(floating);
+                if !union_region(toolbar, floating) {
+                    return false;
+                }
             }
         }
 
-        toolbar
+        true
     }
 
     let mut sorted_rects: Vec<(i32, i32, i32, i32, i32, bool)> = floating_rects
@@ -3475,8 +3505,12 @@ fn set_chrome_clip_region(
             app_header_h,
             app_body_chrome_owned,
         };
-        let region = create_region(spec);
-        let _ = SetWindowRgn(HWND(hwnd), region, false);
+        let Some(region) = create_region(spec) else {
+            return;
+        };
+        if !install_window_region(hwnd, region) {
+            return;
+        }
     }
     LAST_CHROME_CLIP.with(|c| {
         *c.borrow_mut() = Some(cache_key);
@@ -3494,27 +3528,61 @@ fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32) {
     if unchanged {
         return;
     }
-    use windows::Win32::{
-        Foundation::HWND,
-        Graphics::Gdi::{CreateRectRgn, SetWindowRgn, HRGN},
-    };
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, HRGN};
 
     unsafe {
-        if cut_w == 0 {
-            let _ = SetWindowRgn(HWND(hwnd), HRGN(0), false);
+        let region = if cut_w == 0 {
+            HRGN(0)
+        } else {
+            let w = width.max(1) as i32;
+            let h = height.max(1) as i32;
+            let left = cut_w.min(width).max(1) as i32;
+            let region = CreateRectRgn(left, 0, w, h);
+            if region.is_invalid() {
+                return;
+            }
+            region
+        };
+        if install_window_region(hwnd, region) {
             LAST_CONTENT_CLIP.with(|c| {
                 c.borrow_mut().insert(hwnd, key);
             });
-            return;
         }
-        let w = width.max(1) as i32;
-        let h = height.max(1) as i32;
-        let left = cut_w.min(width).max(1) as i32;
-        let region = CreateRectRgn(left, 0, w, h);
-        let _ = SetWindowRgn(HWND(hwnd), region, false);
-        LAST_CONTENT_CLIP.with(|c| {
-            c.borrow_mut().insert(hwnd, key);
-        });
+    }
+}
+
+#[cfg(windows)]
+unsafe fn install_window_region(
+    hwnd: isize,
+    region: windows::Win32::Graphics::Gdi::HRGN,
+) -> bool {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{DeleteObject, SetWindowRgn},
+    };
+
+    if SetWindowRgn(HWND(hwnd), region, false) != 0 {
+        return true;
+    }
+    // User32 takes ownership only on success. A null handle requests clearing the region.
+    if !region.is_invalid() {
+        let _ = DeleteObject(region);
+    }
+    false
+}
+
+#[cfg(all(test, windows))]
+mod clip_cache_tests {
+    use super::*;
+
+    #[test]
+    fn failed_window_region_updates_remain_retryable() {
+        set_chrome_clip_region(0, 800, 600, 200, 40, 0, false, false, &[], 0, false, 0, false);
+        set_content_clip_region(0, 800, 600, 200);
+        set_content_clip_region(0, 800, 600, 0);
+
+        assert!(LAST_CHROME_CLIP.with(|cache| cache.borrow().is_none()));
+        assert!(LAST_CONTENT_CLIP.with(|cache| !cache.borrow().contains_key(&0)));
     }
 }
 

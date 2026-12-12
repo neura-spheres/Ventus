@@ -931,7 +931,9 @@ pub fn run() {
     // Pending wake-build (tab_id, url): a switched-to tab with no WebView yet. The actual build
     // is deferred to MainEventsCleared so a burst of switches coalesces to just the final tab.
     let mut pending_wake_build: Option<(String, String)> = None;
-    let mut save_id = 0u64;
+    let mut next_session_save_id = 0u64;
+    let mut pending_session_save = None;
+    let mut save_session_after_batch = false;
     let mut sync_id = 0u64;
     let mut sync_dirty = (false, false, false);
     let mut normal_ubol = UbolGate::default();

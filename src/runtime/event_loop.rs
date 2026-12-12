@@ -813,8 +813,8 @@
             }
 
             Event::UserEvent(AppEvent::SaveSession { id }) => {
-                if save_id == id {
-                    save_id = 0;
+                if pending_session_save == Some(id) {
+                    pending_session_save = None;
                     save_session(&state);
                 }
             }
@@ -1788,6 +1788,18 @@
                     .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
                     .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                if persist_session {
+                    if defer_session {
+                        queue_session_save(
+                            &rt,
+                            &proxy_main,
+                            &mut next_session_save_id,
+                            &mut pending_session_save,
+                        );
+                    } else {
+                        save_session_after_batch = true;
+                    }
+                }
                 let (new_hold, entered_new_tab) = state.update_held_content(shown_before);
                 if entered_new_tab {
                     let _ = chrome.focus();
@@ -1975,10 +1987,6 @@
                         }
                         action => (action, None),
                     };
-                    if persist_session {
-                        let _ = defer_session;
-                        queue_session_save(&rt, &proxy_main, &mut save_id);
-                    }
                     if matches!(action, TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth) {
                         let layout = AppLayout::calculate(
                             layout_size(&window, &state),
@@ -3387,10 +3395,6 @@
                         last_active_tab_id = current_active;
                     }
                 } else {
-                    if persist_session {
-                        let _ = defer_session;
-                        queue_session_save(&rt, &proxy_main, &mut save_id);
-                    }
                     if cover_cleared {
                         apply_layout(
                             &chrome,
@@ -3414,6 +3418,11 @@
             }
 
             Event::MainEventsCleared => {
+                // Persist navigation and explicit tab/workspace changes once per event batch.
+                if std::mem::take(&mut save_session_after_batch) {
+                    pending_session_save = None;
+                    save_session(&state);
+                }
                 #[cfg(windows)]
                 {
                     let stale = native_inspector::stale_tabs(&state, &content_hwnds, chrome_hwnd);

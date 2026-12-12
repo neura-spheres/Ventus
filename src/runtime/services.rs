@@ -25,10 +25,15 @@ fn save_session(state: &AppState) {
 fn queue_session_save(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
-    id: &mut u64,
+    next_id: &mut u64,
+    pending: &mut Option<u64>,
 ) {
-    *id = id.wrapping_add(1).max(1);
-    let next = *id;
+    if pending.is_some() {
+        return;
+    }
+    *next_id = next_id.wrapping_add(1);
+    let next = *next_id;
+    *pending = Some(next);
     let proxy = proxy.clone();
     rt.spawn(async move {
         tokio::time::sleep(SESSION_SAVE_DELAY).await;
@@ -100,6 +105,7 @@ fn should_save_session(event: &AppEvent) -> bool {
             | AppEvent::Chrome(ChromeCommand::SwitchTab { .. })
             | AppEvent::Chrome(ChromeCommand::PinTab { .. })
             | AppEvent::Chrome(ChromeCommand::UnpinTab { .. })
+            | AppEvent::Chrome(ChromeCommand::MoveTab { .. })
             | AppEvent::Chrome(ChromeCommand::NewWorkspace { .. })
             | AppEvent::Chrome(ChromeCommand::RenameWorkspace { .. })
             | AppEvent::Chrome(ChromeCommand::DeleteWorkspace { .. })

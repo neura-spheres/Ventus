@@ -1241,7 +1241,7 @@ pub fn seed_search_engines(conn: &Connection) -> Result<()> {
 }
 
 pub fn list_search_engines(conn: &Connection) -> Result<Vec<SearchEngine>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id, name, url_template, shortcut, is_default, is_builtin, icon FROM search_engines ORDER BY position ASC"
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1266,9 +1266,10 @@ pub fn get_default_search_engine(conn: &Connection) -> Result<Option<SearchEngin
 }
 
 pub fn set_default_search_engine(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("UPDATE search_engines SET is_default = 0", [])?;
+    // Update both flags atomically so other windows see a complete default selection.
     conn.execute(
-        "UPDATE search_engines SET is_default = 1 WHERE id = ?1",
+        "UPDATE search_engines SET is_default = (id = ?1)
+         WHERE is_default != (id = ?1) AND EXISTS (SELECT 1 FROM search_engines WHERE id = ?1)",
         [id],
     )?;
     Ok(())

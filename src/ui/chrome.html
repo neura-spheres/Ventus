@@ -9089,6 +9089,7 @@ function newtabSettings() {
 }
 
 let _lastNewtabSettingsSig = null;
+let _lastNewtabWallpaperData = '';
 function applyNewtabSettings() {
   const root = document.getElementById('newtab-placeholder');
   if (!root) return;
@@ -9099,9 +9100,11 @@ function applyNewtabSettings() {
   const theme = nt.theme || 'focus';
   const cStyle = clockStyle(nt.clock_style);
   const customFontColor = customNewtabFontColor(nt.font_color) || '';
-  const sig = `${layout}|${bg}|${nt.show_search !== false}|${nt.show_quick_links !== false}|${nt.wallpaper_source || ''}|${nt.wallpaper_url || ''}|${nt.wallpaper_color || ''}|${newtabWallpaperData.length}|${theme}|${cStyle}|${customFontColor}|${effectiveTheme()}`;
-  if (sig === _lastNewtabSettingsSig) return;
+  const sig = `${layout}|${bg}|${nt.show_search !== false}|${nt.show_quick_links !== false}|${nt.wallpaper_source || ''}|${nt.wallpaper_url || ''}|${nt.wallpaper_color || ''}|${theme}|${cStyle}|${customFontColor}|${effectiveTheme()}`;
+  const wallpaperData = nt.wallpaper_source === 'upload' ? newtabWallpaperData : '';
+  if (sig === _lastNewtabSettingsSig && wallpaperData === _lastNewtabWallpaperData) return;
   _lastNewtabSettingsSig = sig;
+  _lastNewtabWallpaperData = wallpaperData;
   root.classList.toggle('nt-hide-background', !bg);
   root.classList.toggle('nt-hide-search', nt.show_search === false);
   root.classList.toggle('nt-hide-shortcuts', nt.show_quick_links === false);

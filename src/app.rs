@@ -2,6 +2,7 @@ use rusqlite::Connection;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 use wry::WebView;
@@ -46,6 +47,9 @@ const CRASH_RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_sec
 // Hidden pages run their timers late.
 const LOST_FILES_REPORT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15);
 
+// The HTTP fetch times out after 8 seconds. Duplicate metadata should not
+// launch a new cache fill while the previous request could still be running.
+const FAVICON_RETRY_DELAY: Duration = Duration::from_secs(10);
 const FRESH_ABORT_RETRY_MAX: u8 = 3;
 pub const ABORT_RETRY_DELAY_MS: u64 = 1500;
 
@@ -66,7 +70,7 @@ pub struct HeldContent {
     pub seq: u64,
 }
 
-#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct CachedAiKeyStatus {
     pub anthropic: bool,
     pub anthropic_compatible: bool,
@@ -92,6 +96,11 @@ impl CachedAiKeyStatus {
             openrouter: openai,
         }
     }
+}
+
+struct FaviconCacheEntry {
+    url: String,
+    retry_after: Option<Instant>,
 }
 
 pub struct AppState {
@@ -163,6 +172,7 @@ pub struct AppState {
     /// Cached DB data — refreshed only when the underlying data changes.
     /// Avoids 3 SQLite queries on every push_state_to_chrome call.
     pub cached_search_engines: Vec<crate::browser::search_engine::SearchEngine>,
+    search_engines_data_version: Option<i64>,
     pub cached_bookmarks: Vec<repositories::Bookmark>,
     pub cached_bookmark_folders: Vec<repositories::BookmarkFolder>,
     /// Explicit left-to-right order of the bookmark bar (folders + unfiled bookmarks
@@ -203,11 +213,10 @@ pub struct AppState {
     pub translatable_hosts: HashSet<String>,
     pub session_ad_block_exceptions: Vec<String>,
     /// Cached OS keychain presence flags for AI providers (avoids 7 CredReadW + disk fallback reads
-    /// on every `push_state_to_chrome`). Refreshed whenever AI keys are saved.
+    /// on every `push_state_to_chrome`). Refreshed on focus, settings opening, and key changes.
     pub cached_ai_key_status: CachedAiKeyStatus,
-    /// Last favicon URL persisted per domain in this session (avoids redundant SQLite writes on
-    /// repeated `ContentMetadata` events for the same page).
-    pub last_saved_favicons: HashMap<String, String>,
+    /// Last favicon URL stored for each domain and when an uncached image can be retried.
+    last_saved_favicons: HashMap<String, FaviconCacheEntry>,
 }
 
 impl AppState {
@@ -250,6 +259,32 @@ impl AppState {
     /// Picks up changes other windows saved, keeping any this window has not saved yet.
     /// Returns true when the settings changed.
     pub fn reload_settings(&mut self) -> bool {
+        let search_engines_changed = self.refresh_search_engines();
+        let ai_keys_changed = self.refresh_ai_key_status();
+        self.reload_app_settings() || search_engines_changed || ai_keys_changed
+    }
+
+    fn refresh_search_engines(&mut self) -> bool {
+        // Read the version before the rows. A concurrent commit may cause one extra reload,
+        // but it cannot leave an older snapshot marked with the newer version.
+        let version = self
+            .conn
+            .prepare_cached("PRAGMA data_version")
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .ok();
+        if version.is_some() && version == self.search_engines_data_version {
+            return false;
+        }
+        let Ok(engines) = repositories::list_search_engines(&self.conn) else {
+            return false;
+        };
+        self.search_engines_data_version = version;
+        let changed = self.cached_search_engines != engines;
+        self.cached_search_engines = engines;
+        changed
+    }
+
+    fn reload_app_settings(&mut self) -> bool {
         let Ok(Some(raw)) = settings_store::get_raw(&self.conn, "app_settings") else {
             return false;
         };
@@ -284,8 +319,35 @@ impl AppState {
         serde_json::to_value(&self.settings).ok() != Some(before)
     }
 
-    pub fn refresh_ai_key_status(&mut self) {
+    fn refresh_ai_key_status(&mut self) -> bool {
+        let previous = self.cached_ai_key_status;
         self.cached_ai_key_status = CachedAiKeyStatus::load();
+        self.cached_ai_key_status != previous
+    }
+
+    fn should_fetch_favicon(&mut self, domain: &str, icon: &str, now: Instant) -> bool {
+        let already_saved = self
+            .last_saved_favicons
+            .get(domain)
+            .filter(|entry| entry.url == icon);
+        if let Some(entry) = already_saved {
+            if entry.retry_after.is_none_or(|retry| now < retry) {
+                return false;
+            }
+        } else if repositories::set_favicon(&self.conn, domain, icon).is_err() {
+            return false;
+        }
+
+        let fetch = icon.starts_with("http")
+            && !repositories::favicon_cached(&self.conn, domain, icon).unwrap_or(false);
+        self.last_saved_favicons.insert(
+            domain.to_string(),
+            FaviconCacheEntry {
+                url: icon.to_string(),
+                retry_after: fetch.then_some(now + FAVICON_RETRY_DELAY),
+            },
+        );
+        fetch
     }
 
     fn adopt_settings(&mut self, merged: serde_json::Value) {
@@ -435,6 +497,7 @@ impl AppState {
             incognito_fingerprint_seed: uuid::Uuid::new_v4().to_string(),
             adblock_page_kills: 0,
             cached_search_engines,
+            search_engines_data_version: None,
             cached_bookmarks,
             cached_bookmark_folders,
             bookmark_bar_order,
@@ -1280,6 +1343,7 @@ pub fn handle_chrome_command(
             state.ai_sidebar_open = !state.ai_sidebar_open;
             if state.ai_sidebar_open {
                 state.app_sidebar_open = false;
+                state.refresh_ai_key_status();
             }
             state.push_state_to_chrome(chrome);
             Some(TabAction::SyncViews)
@@ -1840,6 +1904,9 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::OpenSettings => {
             state.chrome_overlay_open = true;
+            if state.refresh_ai_key_status() {
+                state.push_state_to_chrome(chrome);
+            }
             Some(TabAction::SyncViews)
         }
         ChromeCommand::FocusAddressBar => {
@@ -4950,21 +5017,8 @@ pub fn handle_app_event_inner(
             {
                 if let Some(ic) = icon_for_store.as_deref() {
                     let domain = crate::utils::url::extract_domain(&clean_url);
-                    let already_saved = state
-                        .last_saved_favicons
-                        .get(&domain)
-                        .map(|prev| prev == ic)
-                        .unwrap_or(false);
-                    if !already_saved {
-                        let _ = repositories::set_favicon(&state.conn, &domain, ic);
-                        state
-                            .last_saved_favicons
-                            .insert(domain.clone(), ic.to_string());
-                        let cached =
-                            repositories::favicon_cached(&state.conn, &domain, ic).unwrap_or(false);
-                        if !cached && ic.starts_with("http") {
-                            cache_icon = Some((domain, ic.to_string(), clean_url.clone()));
-                        }
+                    if state.should_fetch_favicon(&domain, ic, Instant::now()) {
+                        cache_icon = Some((domain, ic.to_string(), clean_url.clone()));
                     }
                 }
                 let last = state.history_last_saved.get(&tab_id).cloned();
@@ -5018,7 +5072,14 @@ pub fn handle_app_event_inner(
             favicon_url,
             data_uri,
         } => {
-            let _ = repositories::set_favicon_data(&state.conn, &domain, &favicon_url, &data_uri);
+            if repositories::set_favicon_data(&state.conn, &domain, &favicon_url, &data_uri).is_ok()
+            {
+                if let Some(entry) = state.last_saved_favicons.get_mut(&domain) {
+                    if entry.url == favicon_url {
+                        entry.retry_after = None;
+                    }
+                }
+            }
             if state.quick_links_match_domain(&domain) {
                 state.push_quick_link_favicons_to_chrome(chrome);
             }
@@ -6062,10 +6123,12 @@ fn handle_save_settings(
         }
         "default_engine" => {
             if let Some(id) = value.as_str() {
-                let _ = repositories::set_default_search_engine(&state.conn, id);
-                state.settings.search.default_engine = id.to_string();
-                state.cached_search_engines =
-                    repositories::list_search_engines(&state.conn).unwrap_or_default();
+                if repositories::set_default_search_engine(&state.conn, id).is_ok() {
+                    state.settings.search.default_engine = id.to_string();
+                    // data_version advances for other connections only.
+                    state.search_engines_data_version = None;
+                    state.refresh_search_engines();
+                }
             }
         }
         "ai_keys" => {
@@ -6583,11 +6646,16 @@ fn get_search_url(state: &AppState) -> String {
     }
 }
 
-fn resolve_navigation_url(input: &str, state: &AppState) -> String {
+fn resolve_navigation_url(input: &str, state: &mut AppState) -> String {
     resolve_navigation_url_with_policy(input, state, state.settings.privacy.https_only)
 }
 
-fn resolve_navigation_url_with_policy(input: &str, state: &AppState, https_only: bool) -> String {
+fn resolve_navigation_url_with_policy(
+    input: &str,
+    state: &mut AppState,
+    https_only: bool,
+) -> String {
+    state.refresh_search_engines();
     if state.settings.search.site_shortcuts_enabled {
         let engines_slice: &[crate::browser::search_engine::SearchEngine];
         let fallback_engines;
@@ -6816,6 +6884,70 @@ mod held_content_tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         state
+    }
+
+    #[test]
+    fn search_navigation_uses_the_default_saved_by_another_connection() {
+        use super::{repositories, resolve_navigation_url};
+        let mut state = test_state();
+        let uri = format!(
+            "file:ventus-search-{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4()
+        );
+        let first = rusqlite::Connection::open(&uri).unwrap();
+        let second = rusqlite::Connection::open(&uri).unwrap();
+        crate::storage::migrations::run(&first).unwrap();
+        repositories::seed_search_engines(&first).unwrap();
+        state.conn = first;
+
+        let query = "shared engine test";
+        let search_host = |url: String| {
+            url::Url::parse(&url)
+                .unwrap()
+                .host_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            search_host(resolve_navigation_url(query, &mut state)),
+            "www.google.com"
+        );
+
+        repositories::set_default_search_engine(&second, "bing").unwrap();
+        assert_eq!(
+            search_host(resolve_navigation_url(query, &mut state)),
+            "www.bing.com"
+        );
+
+        repositories::set_default_search_engine(&second, "brave").unwrap();
+        assert!(state.reload_settings());
+        assert!(!state.reload_settings());
+        assert_eq!(
+            search_host(resolve_navigation_url(query, &mut state)),
+            "search.brave.com"
+        );
+    }
+
+    #[test]
+    fn uncached_favicon_can_retry_after_the_fetch_window() {
+        let mut state = test_state();
+        let now = super::Instant::now();
+        let domain = "fixture.test";
+        let first = "https://fixture.test/favicon.png";
+        assert!(state.should_fetch_favicon(domain, first, now));
+        assert!(!state.should_fetch_favicon(domain, first, now));
+        let later = now + super::FAVICON_RETRY_DELAY;
+        assert!(state.should_fetch_favicon(domain, first, later));
+
+        super::repositories::set_favicon_data(
+            &state.conn,
+            domain,
+            first,
+            "data:image/png;base64,fixture",
+        )
+        .unwrap();
+        assert!(!state.should_fetch_favicon(domain, first, later + super::FAVICON_RETRY_DELAY));
+        assert!(state.should_fetch_favicon(domain, "https://fixture.test/other.png", later));
     }
 
     #[test]

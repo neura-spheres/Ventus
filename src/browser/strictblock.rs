@@ -1,4 +1,8 @@
 use regex::{Regex, RegexSet};
+use regex_syntax::{
+    hir::{Hir, HirKind},
+    Parser,
+};
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -12,12 +16,10 @@ struct StrictBlockRules {
     domains: HashSet<String>,
     /// Regex rules restricted to specific request domains, indexed by domain for O(1) lookup.
     domain_regex_rules: HashMap<String, Vec<usize>>,
-    /// Regex rules whose pattern requires a specific host label (e.g. `^[^:]+:\/\/([^:/]+\.)?foo\.`),
-    /// indexed by lowercase label for O(host labels) lookup.
-    host_label_regex_rules: HashMap<String, Vec<usize>>,
-    /// Remaining global regex rules checked via a single SIMD-prefiltered RegexSet candidate filter.
-    global_regex_set: Option<RegexSet>,
-    global_regex_indices: Vec<usize>,
+    /// Required literals for unscoped rules. Every candidate still runs the original regex.
+    global_literal_set: Option<RegexSet>,
+    global_literal_indices: Vec<usize>,
+    global_fallback_indices: Vec<usize>,
     regex_rules: Vec<StrictRegexRule>,
 }
 
@@ -215,7 +217,7 @@ fn broad_regex(regex: &str) -> bool {
 
 impl StrictBlockRules {
     fn finalize_indexes(&mut self) {
-        let mut global_patterns: Vec<String> = Vec::new();
+        let mut global_literals = Vec::new();
         for (idx, rule) in self.regex_rules.iter().enumerate() {
             if !rule.domains.is_empty() {
                 for domain in &rule.domains {
@@ -226,28 +228,29 @@ impl StrictBlockRules {
                 }
                 continue;
             }
-            if let Some(bucket) = extract_regex_host_bucket(rule.regex.as_str()) {
-                match bucket {
-                    HostBucket::Domain(domain) => {
-                        self.domain_regex_rules.entry(domain).or_default().push(idx);
-                    }
-                    HostBucket::Label(label) => {
-                        self.host_label_regex_rules
-                            .entry(label)
-                            .or_default()
-                            .push(idx);
-                    }
-                }
-                continue;
+            let literal = Parser::new()
+                .parse(rule.regex.as_str())
+                .ok()
+                .as_ref()
+                .and_then(required_literal)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(regex::escape);
+            if let Some(literal) = literal {
+                global_literals.push(literal);
+                self.global_literal_indices.push(idx);
+            } else {
+                self.global_fallback_indices.push(idx);
             }
-            global_patterns.push(prefilter_pattern(rule.regex.as_str()));
-            self.global_regex_indices.push(idx);
         }
-        if !global_patterns.is_empty() {
-            self.global_regex_set = regex::RegexSetBuilder::new(&global_patterns)
+        if !global_literals.is_empty() {
+            self.global_literal_set = regex::RegexSetBuilder::new(&global_literals)
                 .size_limit(32 * 1024 * 1024)
                 .build()
                 .ok();
+            if self.global_literal_set.is_none() {
+                self.global_fallback_indices
+                    .append(&mut self.global_literal_indices);
+            }
         }
     }
 
@@ -285,163 +288,34 @@ impl StrictBlockRules {
                 }
             }
         }
-        // Check host-label-scoped regex rules in O(host labels).
-        if !self.host_label_regex_rules.is_empty() {
-            for label in host.split('.') {
-                if let Some(indices) = self.host_label_regex_rules.get(label) {
-                    for &idx in indices {
-                        let rule = &self.regex_rules[idx];
-                        if !domain_matches(&host, &rule.excluded_domains, true)
-                            && rule.regex.is_match(url_str)
-                        {
-                            return true;
-                        }
-                    }
-                }
+        if let Some(set) = &self.global_literal_set {
+            if set.is_match(url_str)
+                && set.matches(url_str).into_iter().any(|match_idx| {
+                    self.regex_rules[self.global_literal_indices[match_idx]].matches(url_str, &host)
+                })
+            {
+                return true;
             }
         }
-        // Check remaining global regex rules in a single SIMD-prefiltered pass.
-        if let Some(set) = &self.global_regex_set {
-            if set.is_match(url_str) {
-                for match_idx in set.matches(url_str).into_iter() {
-                    let rule = &self.regex_rules[self.global_regex_indices[match_idx]];
-                    if !domain_matches(&host, &rule.excluded_domains, true)
-                        && rule.regex.is_match(url_str)
-                    {
-                        return true;
-                    }
-                }
-            }
-        } else if !self.global_regex_indices.is_empty() {
-            for &idx in &self.global_regex_indices {
-                if self.regex_rules[idx].matches(url_str, &host) {
-                    return true;
-                }
-            }
-        }
-        false
+        self.global_fallback_indices
+            .iter()
+            .any(|&idx| self.regex_rules[idx].matches(url_str, &host))
     }
 }
 
-enum HostBucket {
-    Domain(String),
-    Label(String),
-}
-
-/// Extracts a guaranteed host domain or host label from standard uBOL host-anchored regexes
-/// like `^[^:]+:\/\/([^:/]+\.)?example\.com\/.*` or `^[^:]+:\/\/([^:/]+\.)?example\..*`.
-/// Returns `None` if the pattern has top-level alternation or ambiguous host matching.
-fn extract_regex_host_bucket(pattern: &str) -> Option<HostBucket> {
-    if has_top_level_alternation(pattern) {
-        return None;
+/// A literal from a required part of the parsed expression appears in every match.
+/// Alternation and optional repeats offer no single guaranteed literal here.
+fn required_literal(hir: &Hir) -> Option<&[u8]> {
+    match hir.kind() {
+        HirKind::Literal(literal) if literal.0.len() >= 3 => Some(&literal.0),
+        HirKind::Capture(capture) => required_literal(&capture.sub),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .filter_map(required_literal)
+            .max_by_key(|s| s.len()),
+        HirKind::Repetition(repeat) if repeat.min > 0 => required_literal(&repeat.sub),
+        _ => None,
     }
-    let rest = pattern
-        .strip_prefix(r"^[^:]+:\/\/([^:/]+\.)?")
-        .or_else(|| pattern.strip_prefix(r"^[^:]+://([^:/]+\.)?"))
-        .or_else(|| pattern.strip_prefix(r"^https?:\/\/([^:/]+\.)?"))
-        .or_else(|| pattern.strip_prefix(r"^https?://([^:/]+\.)?"))?;
-
-    let mut host = String::new();
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'.' {
-            host.push('.');
-            i += 2;
-        } else if b.is_ascii_alphanumeric() || b == b'-' {
-            host.push((b as char).to_ascii_lowercase());
-            i += 1;
-        } else {
-            break;
-        }
-    }
-    if host.is_empty() {
-        return None;
-    }
-    let tail = &rest[i..];
-    // If followed immediately by `?`, `*`, `+`, `{`, the last literal character is optional.
-    if tail.starts_with('?')
-        || tail.starts_with('*')
-        || tail.starts_with('+')
-        || tail.starts_with('{')
-    {
-        return None;
-    }
-    // Complete domain followed by explicit path/query/port/end delimiter.
-    let explicit_end = tail.is_empty()
-        || tail.starts_with(r"\/")
-        || tail.starts_with('/')
-        || tail.starts_with(r"\?")
-        || tail.starts_with(':')
-        || tail.starts_with('$');
-    if explicit_end && !host.ends_with('.') && host.contains('.') {
-        let domain = clean_domain(&host);
-        if domain.contains('.') {
-            return Some(HostBucket::Domain(domain));
-        }
-    }
-    // Host label followed by a literal dot (e.g. `topblockchainsolutions\..*` -> label `topblockchainsolutions`).
-    // Exclude "www" since `matches()` strips leading `www.` via `clean_domain` before checking labels.
-    if let Some(stem) = host.strip_suffix('.') {
-        let label = stem.rsplit('.').next().unwrap_or("");
-        if label.len() >= 3 && label != "www" {
-            return Some(HostBucket::Label(label.to_string()));
-        }
-    }
-    None
-}
-
-fn has_top_level_alternation(pattern: &str) -> bool {
-    let bytes = pattern.as_bytes();
-    let mut depth = 0usize;
-    let mut in_class = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'[' if !in_class => {
-                in_class = true;
-                i += 1;
-            }
-            b']' if in_class => {
-                in_class = false;
-                i += 1;
-            }
-            b'(' if !in_class => {
-                depth += 1;
-                i += 1;
-            }
-            b')' if !in_class => {
-                depth = depth.saturating_sub(1);
-                i += 1;
-            }
-            b'|' if !in_class && depth == 0 => return true,
-            _ => i += 1,
-        }
-    }
-    false
-}
-
-/// Strips redundant leading `^.*` / `^.*?` and trailing `.*` from single-branch URL regexes
-/// so `RegexSet` can engage its SIMD literal prefilter. Only used as a candidate prefilter
-/// before verifying against the exact original `Regex`.
-fn prefilter_pattern(pattern: &str) -> String {
-    if has_top_level_alternation(pattern) {
-        return pattern.to_string();
-    }
-    let mut s = pattern;
-    if let Some(rest) = s.strip_prefix("^.*?") {
-        s = rest;
-    } else if let Some(rest) = s.strip_prefix("^.*") {
-        s = rest;
-    }
-    if let Some(rest) = s.strip_suffix(".*") {
-        if !rest.ends_with('\\') && !rest.is_empty() {
-            s = rest;
-        }
-    }
-    s.to_string()
 }
 
 fn domain_set_matches(host: &str, domains: &HashSet<String>) -> bool {
@@ -523,6 +397,69 @@ mod tests {
         assert!(rules.matches("https://sub.tracking.example/"));
         assert!(!rules.matches("https://nottracking.example/"));
         assert!(!rules.matches("https://tracking.example.safe.example/"));
+    }
+
+    #[test]
+    fn unscoped_regexes_keep_their_original_url_semantics() {
+        let mut rules = StrictBlockRules::default();
+        add_condition(
+            DnrCondition {
+                regex_filter: Some(r"^https?://([^:/]+\.)?catalog\.test".to_string()),
+                excluded_request_domains: Some(vec!["catalog.testing".to_string()]),
+                ..Default::default()
+            },
+            &mut rules,
+        );
+        rules.finalize_indexes();
+        assert!(rules.matches("https://catalog.test/"));
+        assert!(rules.matches("https://sub.catalog.test/"));
+        assert!(rules.matches("https://catalog.testimonials/"));
+        assert!(!rules.matches("https://catalog.testing/"));
+        assert!(!rules.matches("https://unrelated.test/"));
+    }
+
+    #[test]
+    fn indexed_matcher_agrees_with_linear_matching_for_bundled_rules() {
+        let rules = rules();
+        let mut domains: Vec<_> = rules.domains.iter().collect();
+        domains.sort_unstable();
+        let mut corpus = vec![
+            "https://mail.google.com/mail/u/0/#inbox".into(),
+            "https://example.test/".into(),
+            "http://localhost:8080/page".into(),
+            "https://example.test/offers?source=home".into(),
+            "https://[::1]/".into(),
+        ];
+        for domain in domains.iter().step_by(383) {
+            corpus.push(format!("https://{domain}/"));
+            corpus.push(format!("http://www.{domain}/sample?q=search"));
+            corpus.push(format!("https://{domain}.example.test/"));
+        }
+        // Include literal host prefixes from the bundle even if the rule also needs a path.
+        let prefix = Regex::new(r"\)\?([a-z0-9-]+(?:\\\.[a-z0-9-]+)+)").unwrap();
+        for rule in &rules.regex_rules {
+            if let Some(host) = prefix.captures(rule.regex.as_str()).and_then(|c| c.get(1)) {
+                let host = host.as_str().replace(r"\.", ".");
+                corpus.push(format!("https://{host}/"));
+                corpus.push(format!("https://www.{host}/home"));
+            }
+        }
+
+        for url in corpus {
+            let Ok(parsed) = url::Url::parse(&url) else {
+                continue;
+            };
+            let host = clean_domain(parsed.host_str().unwrap());
+            let linear = rules
+                .domains
+                .iter()
+                .any(|domain| domain_match(&host, domain, false))
+                || rules
+                    .regex_rules
+                    .iter()
+                    .any(|rule| rule.matches(parsed.as_str(), &host));
+            assert_eq!(rules.matches(&url), linear, "{url}");
+        }
     }
 
     #[test]
