@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="ventus-assistant-mark" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="va-left" gradientUnits="userSpaceOnUse" x1="10" y1="27" x2="50" y2="92">
+      <stop stop-color="#1c78ff"/>
+      <stop offset=".3" stop-color="#02bfd8"/>
+      <stop offset=".59" stop-color="#0ac482"/>
+      <stop offset=".84" stop-color="#209a4b"/>
+      <stop offset="1" stop-color="#739327"/>
+    </linearGradient>
+    <linearGradient id="va-wing" gradientUnits="userSpaceOnUse" x1="37" y1="84" x2="88" y2="16">
+      <stop stop-color="#ffe134"/>
+      <stop offset=".32" stop-color="#ff902a"/>
+      <stop offset=".75" stop-color="#ff4262"/>
+      <stop offset="1" stop-color="#d348fa"/>
+    </linearGradient>
+    <linearGradient id="va-spark" gradientUnits="userSpaceOnUse" x1="35" y1="11" x2="56" y2="41">
+      <stop stop-color="#37caff"/>
+      <stop offset=".47" stop-color="#2576ff"/>
+      <stop offset="1" stop-color="#7258ff"/>
+    </linearGradient>
+    <linearGradient id="va-sheen" gradientUnits="userSpaceOnUse" x1="41" y1="82" x2="89" y2="18">
+      <stop stop-color="#ffd696" stop-opacity=".2"/>
+      <stop offset=".45" stop-color="#ffbcb7" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".08"/>
+    </linearGradient>
+  </defs>
+  <g id="va-fold">
+    <path fill="url(#va-left)" d="M5 27C26 26 35 35 45 54L57 78Q54 94 42 87C31 78 26 47 5 30Q3 28 5 27Z"/>
+    <path fill="url(#va-wing)" d="M35 77C44 87 53 52 66 35C75 23 86 18 96 16Q99 16 97 19C80 36 74 63 60 83C52 95 42 93 35 77Z"/>
+    <path fill="url(#va-sheen)" d="M35 77C44 87 53 52 66 35C75 23 86 18 96 16C84 21 77 29 70 40C57 61 45 93 35 77Z"/>
+  </g>
+  <path id="va-star" fill="url(#va-spark)" d="M46 6Q47 2 49 6C52 18 55 21 66 24Q70 25 66 27C55 30 52 34 49 45Q47 49 46 45C43 34 40 30 29 27Q25 25 29 24C40 21 43 18 46 6Z"/>
+</svg>

@@ -693,6 +693,42 @@ button,input,select,textarea{font-family:var(--font)}
 .tb-btn:active{background:var(--bg-active)}
 .tb-btn:disabled{opacity:0.3;cursor:default;pointer-events:none}
 .tb-btn.active{color:var(--accent);background:var(--accent-dim)}
+
+/* Share the vector paths across the toolbar, sidebar and customization menu. */
+.va-source{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}
+.va-icon{display:block;overflow:visible;pointer-events:none;flex:none}
+.va-icon use{transform-box:view-box;transform-origin:50% 60%}
+.va-icon .va-star{transform-origin:47.5% 25.5%}
+#btn-ai .va-icon{width:22px;height:22px}
+.ai-hero-badge .va-icon{width:34px;height:34px}
+.gate-content .va-icon{width:52px;height:52px}
+#btn-ai.active{background:linear-gradient(135deg,rgba(37,118,255,.14),rgba(2,191,216,.1))}
+#btn-ai:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+html[data-theme="light"] .va-icon{filter:saturate(1.18) brightness(.88)}
+@media (prefers-reduced-motion:no-preference){
+  html:not(.reduce-motion) #btn-ai .va-icon{transition:transform 230ms cubic-bezier(.2,.85,.3,1.4)}
+  html:not(.reduce-motion) #btn-ai:hover .va-icon{transform:scale(1.07)}
+  html:not(.reduce-motion) #btn-ai:active .va-icon{transform:scale(.83);transition-duration:75ms}
+  html:not(.reduce-motion) #btn-ai .va-star{transition:transform 300ms cubic-bezier(.2,.8,.2,1)}
+  html:not(.reduce-motion) #btn-ai.active .va-fold{animation:va-unfold 420ms cubic-bezier(.2,.8,.25,1)}
+  html:not(.reduce-motion) #btn-ai.active .va-star{
+    transition:none;
+    transform:translateY(-3px) rotate(90deg) scale(1.09);
+    animation:va-gleam 480ms cubic-bezier(.2,.8,.25,1);
+  }
+  html:not(.reduce-motion) #app.ai-open #ai-sidebar .va-fold{animation:va-unfold 460ms 45ms cubic-bezier(.2,.8,.25,1) backwards}
+  html:not(.reduce-motion) #app.ai-open #ai-sidebar .va-star{animation:va-gleam 520ms 85ms cubic-bezier(.2,.8,.25,1) both}
+}
+@keyframes va-unfold{
+  0%{transform:translateY(6px) scale(.76,.87) rotate(-9deg)}
+  56%{transform:translateY(-2px) scale(1.07,1.03) rotate(2deg)}
+  100%{transform:none}
+}
+@keyframes va-gleam{
+  0%{transform:translateY(14px) rotate(-45deg) scale(.3);opacity:.45}
+  58%{transform:translateY(-6px) rotate(102deg) scale(1.2);opacity:1}
+  100%{transform:translateY(-3px) rotate(90deg) scale(1.09);opacity:1}
+}
 #toolbar-custom-actions{display:flex;align-items:center;gap:4px}
 .tb-btn.toolbar-hidden{display:none}
 #toolbar-custom-actions .tb-btn.has-attention::after{content:"";position:absolute;right:7px;top:7px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
@@ -4642,6 +4678,7 @@ svg{display:block;flex-shrink:0}
 </style>
 </head>
 <body>
+<div class="va-source" aria-hidden="true">__ASSISTANT_MARK__</div>
 <div id="app" class="sidebar-auto-hide">
 
 <div id="top-chrome">
@@ -4735,8 +4772,8 @@ svg{display:block;flex-shrink:0}
 
   <div id="toolbar-actions">
   <div id="toolbar-custom-actions">
-    <button class="tb-btn" id="btn-ai" data-toolbar-action="ai" onclick="toggleAi()" title="AI sidebar (Ctrl+Shift+A)">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.937A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.582a.5.5 0 0 1 0 .962L15.5 14.063A2 2 0 0 0 14.063 15.5l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4m2-2h-4"/><path d="M4 17v2m1-1H3"/></svg>
+    <button class="tb-btn" id="btn-ai" data-toolbar-action="ai" onclick="toggleAi()" aria-label="Ventus Assistant" aria-controls="ai-sidebar" aria-expanded="false" title="Ventus Assistant (Ctrl+Shift+A)">
+      <svg class="va-icon" viewBox="0 0 100 100" fill="none" aria-hidden="true"><use class="va-fold" href="#va-fold"/><use class="va-star" href="#va-star"/></svg>
     </button>
     <button class="tb-btn" id="btn-apps" data-toolbar-action="apps" onclick="toggleAppPanel()" title="Apps">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -5292,7 +5329,7 @@ svg{display:block;flex-shrink:0}
   </div>
   <section id="ai-gate">
     <div class="gate-content">
-      <svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8Q22 25 37 26Q22 28 20 44Q18 28 3 26Q18 25 20 8Z"/><path d="M37 3v14M30 10h14M39 35v6M36 38h6"/></svg>
+      <svg class="va-icon" viewBox="0 0 100 100" fill="none" aria-hidden="true"><use class="va-fold" href="#va-fold"/><use class="va-star" href="#va-star"/></svg>
       <h3 id="gate-title">Sign in to continue</h3>
       <p id="gate-info" role="status"></p>
       <button id="gate-primary" class="acct-primary"></button>
@@ -5301,7 +5338,7 @@ svg{display:block;flex-shrink:0}
   </section>
   <div class="ai-hero">
     <div class="ai-hero-badge">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.937A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.582a.5.5 0 0 1 0 .962L15.5 14.063A2 2 0 0 0 14.063 15.5l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4m2-2h-4"/><path d="M4 17v2m1-1H3"/></svg>
+      <svg class="va-icon" viewBox="0 0 100 100" fill="none" aria-hidden="true"><use class="va-fold" href="#va-fold"/><use class="va-star" href="#va-star"/></svg>
     </div>
     <h3>Ventus Assistant</h3>
     <div class="ai-hero-sub">Ask about the page you’re viewing, attach files, or start a general conversation.</div>
@@ -6791,7 +6828,7 @@ const SITE_PERMISSION_DEFS = [
 ];
 const TOOLBAR_BUTTON_LIMIT = 5;
 const TOOLBAR_ACTIONS = [
-  {id:'ai', label:'AI', buttonId:'btn-ai', icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.937A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.582a.5.5 0 0 1 0 .962L15.5 14.063A2 2 0 0 0 14.063 15.5l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4m2-2h-4"/><path d="M4 17v2m1-1H3"/></svg>'},
+  {id:'ai', label:'AI', buttonId:'btn-ai', icon:'<svg class="va-icon" viewBox="0 0 100 100" fill="none" aria-hidden="true"><use class="va-fold" href="#va-fold"/><use class="va-star" href="#va-star"/></svg>'},
   {id:'apps', label:'Apps', buttonId:'btn-apps', icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>'},
   {id:'downloads', label:'Downloads', buttonId:'btn-toolbar-downloads', icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'},
   {id:'history', label:'History', buttonId:'btn-toolbar-history', icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>'},
@@ -10026,7 +10063,10 @@ function applyAiSidebar() {
   if (app) app.classList.toggle('ai-open', !!state.ai_open);
   if (!state.ai_open) closeModelModal();
   const btn = document.getElementById('btn-ai');
-  if (btn) btn.classList.toggle('active', !!state.ai_open);
+  if (btn) {
+    btn.classList.toggle('active', !!state.ai_open);
+    btn.setAttribute('aria-expanded', String(!!state.ai_open));
+  }
 }
 
 function appPanelApps() {

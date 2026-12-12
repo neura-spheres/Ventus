@@ -55,6 +55,10 @@ pub fn chrome_html_str() -> &'static str {
             html,
             &[
                 ("__LOGO_URL__", logo),
+                (
+                    "__ASSISTANT_MARK__",
+                    include_str!("../../public/ventus-assistant.svg"),
+                ),
                 ("__LOGO_TEXT_WHITE__", logo_text_white),
                 ("__LOGO_TEXT_BLACK__", logo_text_black),
                 ("__GOOGLE_SANS_WOFF2__", google_sans),
@@ -95,6 +99,16 @@ mod tests {
         NORMALIZED
             .get_or_init(|| super::chrome_html_str().replace("\r\n", "\n"))
             .as_str()
+    }
+
+    #[test]
+    fn assistant_mark_is_embedded_once_and_shared() {
+        let html = chrome_html();
+        assert!(!html.contains("__ASSISTANT_MARK__"));
+        for id in ["va-fold", "va-star"] {
+            assert_eq!(html.matches(&format!(r#"id="{id}""#)).count(), 1);
+            assert!(html.matches(&format!("href=\"#{id}\"")).count() >= 4);
+        }
     }
 
     #[test]
