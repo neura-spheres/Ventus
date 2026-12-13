@@ -77,6 +77,7 @@ def exercise(chrome, root, origin, server, receiver):
     content.wait_for_function("typeof window.__ventusDownloadMedia==='function'")
     audio = content.locator("audio").first
     button = chrome.locator("#media-download")
+    preparing = chrome.locator("#media-preparing")
 
     def hover(player):
         content.mouse.move(10, 10)
@@ -96,6 +97,7 @@ def exercise(chrome, root, origin, server, receiver):
             arg=name,
         )
         assert (root / name).read_bytes() == data
+        preparing.wait_for(state="hidden")
         assert content.url == origin
         chrome.evaluate("closeDownloadPanel()")
         print(name, "saved intact", flush=True)
@@ -132,14 +134,69 @@ def exercise(chrome, root, origin, server, receiver):
     )
     chrome.wait_for_timeout(250)
     assert not button.is_visible()
+    chrome.emulate_media(reduced_motion="no-preference")
     hover(video)
+    original_box = button.bounding_box()
+    face = button.locator(".media-face")
+    assert face.evaluate("el=>getComputedStyle(el).animationName") == "media-arrive"
     button.hover()
     content.evaluate("document.dispatchEvent(new PointerEvent('pointerleave'))")
-    chrome.wait_for_timeout(250)
+    assert (
+        button.locator("path").first.evaluate("el=>getComputedStyle(el).animationName")
+        == "media-arrow"
+    )
+    chrome.wait_for_timeout(420)
     assert button.is_visible()
+    assert button.bounding_box() == original_box
+    assert button.evaluate("b=>b.getAnimations({subtree:true}).length") == 0
+    print("Animation settled without moving the hit target", flush=True)
     chrome.mouse.move(10, 10)
     button.wait_for(state="hidden")
     print("Hover only and handoff to the circle passed", flush=True)
+    # A sticky header can cover the video even though the video is still in
+    # elementsFromPoint. The button must use the visible part of the player.
+    content.evaluate("""() => {
+        const bar = document.createElement('header');
+        bar.id='pinned';
+        bar.style='position:fixed;inset:0 0 auto;height:63px;background:#222;z-index:5';
+        bar.innerHTML='<div style="height:100%">Pinned navigation</div>';
+        document.body.append(bar);
+        document.body.style.height='2000px';
+        scrollTo(0,80);
+    }""")
+    content.mouse.move(150, 108)
+    button.wait_for()
+    area = chrome.locator("#content-area").bounding_box()
+
+    def check_top(top):
+        chrome.wait_for_function(
+            "y=>Math.abs(document.querySelector('#media-download').getBoundingClientRect().top-y)<1",
+            arg=area["y"] + top + 12,
+            timeout=3500,
+        )
+
+    check_top(63)
+    content.mouse.move(150, 35)
+    button.wait_for(state="hidden")
+    content.mouse.move(150, 108)
+    button.wait_for()
+    content.evaluate("scrollBy(0,25)")
+    check_top(63)
+    content.evaluate("document.querySelector('video').width=340")
+    chrome.wait_for_function(
+        "x=>Math.abs(document.querySelector('#media-download').getBoundingClientRect().right-x)<1",
+        arg=area["x"] + 50 + 340 - 12,
+        timeout=3500,
+    )
+    content.evaluate("scrollTo(0,175)")
+    button.wait_for(state="hidden")
+    content.evaluate("""() => {
+        scrollTo(0,0);
+        document.body.style.height='';
+        document.getElementById('pinned').remove();
+        document.querySelector('video').width=420;
+    }""")
+    print("Fixed header, scroll clipping and resize passed", flush=True)
     content.mouse.move(10, 10)
     content.locator("audio").last.hover()
     chrome.wait_for_timeout(350)
@@ -152,12 +209,51 @@ def exercise(chrome, root, origin, server, receiver):
         document.querySelector('video').controlsList.add('nodownload');
     }""")
     button.click()
-    chrome.wait_for_timeout(350)
+    chrome.locator("#media-preparing.failed").wait_for()
     assert not chrome.evaluate("state.downloads.length") and not receiver.exists()
+    chrome.evaluate("closeDownloadPanel()")
     content.evaluate(
         "document.querySelector('video').controlsList.remove('nodownload')"
     )
-    save(video, "sample.webm", server.video)
+    # Hold resolution beyond the 3.2-second peek and check the panel both
+    # before and after WebView2 takes ownership of the direct transfer.
+    chrome.emulate_media(reduced_motion="reduce")
+    hover(video)
+    assert face.evaluate("el=>getComputedStyle(el).animationName") == "none"
+    content.evaluate("""() => {
+        const download=window.__ventusDownloadMedia;
+        const wait=new Promise(resolve=>window.releaseMedia=resolve);
+        Object.defineProperty(window,'__ventusDownloadMedia',{value:async (...args)=>{
+            await wait;
+            Object.defineProperty(window,'__ventusDownloadMedia',{value:download});
+            return download(...args);
+        }});
+    }""")
+    button.click()
+    preparing.wait_for(timeout=1500)
+    assert preparing.inner_text() == "Preparing download…"
+    assert (
+        preparing.evaluate("el=>getComputedStyle(el,'::before').animationName")
+        == "none"
+    )
+    assert (
+        chrome.locator("#download-panel").evaluate(
+            "el=>getComputedStyle(el).animationName"
+        )
+        == "none"
+    )
+    assert not chrome.locator(".dl-panel-empty:visible").count()
+    chrome.wait_for_timeout(3400)
+    assert preparing.is_visible() and not chrome.evaluate("state.downloads.length")
+    content.evaluate("window.releaseMedia()")
+    chrome.wait_for_function(
+        "state.downloads.some(d=>d.filename==='sample.webm' && d.status==='complete')"
+    )
+    preparing.wait_for(state="hidden")
+    assert (root / "sample.webm").read_bytes() == server.video
+    chrome.evaluate("closeDownloadPanel()")
+    chrome.emulate_media(reduced_motion="no-preference")
+    print("Immediate feedback, delayed handoff and error state passed", flush=True)
     save(audio, "tone.wav", server.audio)
     assert (
         chrome.evaluate("state.downloads.find(d=>d.filename==='tone.wav').url")
@@ -289,12 +385,14 @@ def exercise(chrome, root, origin, server, receiver):
     )
     assert button.get_attribute("data-idm") == "false"
     button.click()
+    preparing.wait_for(timeout=1500)
     chrome.wait_for_function(
         "url=>state.downloads.some(d=>d.url===url && d.status==='complete')",
         arg=origin + "post",
         timeout=45000,
     )
     assert (root / "video.webm").read_bytes() == server.video
+    preparing.wait_for(state="hidden")
     chrome.evaluate("closeDownloadPanel()")
     print("Scrolling feed, overlaid controls and public stream passed", flush=True)
     content.evaluate("document.querySelector('article a').href='/quality.m3u8'")
@@ -307,10 +405,12 @@ def exercise(chrome, root, origin, server, receiver):
         "#media-choices"
     ).inner_text()
     options.get_by_text("180p", exact=True).click()
+    preparing.wait_for(timeout=1500)
     chrome.wait_for_function(
         "state.downloads.some(d=>d.filename==='video.mp4' && d.status==='complete')",
         timeout=45000,
     )
+    preparing.wait_for(state="hidden")
     probe = json.loads(
         subprocess.check_output(
             [

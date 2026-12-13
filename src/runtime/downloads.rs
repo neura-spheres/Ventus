@@ -399,6 +399,8 @@ fn start_media_download(
     source: url::Url,
     action: MediaAction,
     stream: bool,
+    token: u32,
+    chrome: &WebView,
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
@@ -407,20 +409,25 @@ fn start_media_download(
         if !idm_path().is_some_and(|exe| {
             std::process::Command::new(exe).arg("/d").arg(source.as_str()).spawn().is_ok()
         }) {
-            let _ = proxy.send_event(AppEvent::MediaError("Internet Download Manager could not start."));
+            let _ = proxy.send_event(AppEvent::MediaStopped(token, Some("Internet Download Manager could not start.")));
+        } else {
+            let _ = chrome.evaluate_script("window.__neura?.mediaNotice('Sent to Internet Download Manager', 'success')");
         }
         return;
     }
     let prefs = download_prefs_from_settings(&state.settings);
     let proxy = proxy.clone();
     let id = uuid::Uuid::new_v4().to_string();
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura?.mediaTransfer({token}, {})", serde_json::json!(id)
+    ));
     let ctl = browser::accel_download::AccelControl::new();
     #[cfg(windows)]
     ACCEL_DOWNLOADS.with(|m| m.borrow_mut().insert(id.clone(), ctl.clone()));
     rt.spawn(async move {
         if stream {
             let height = if let MediaAction::Height(h) = action { Some(h) } else { None };
-            match browser::media_stream::open(&source, height).await {
+            let error = match browser::media_stream::open(&source, height).await {
                 Ok(input) => {
                     let name = input.filename();
                     let overwrite = prefs.ask;
@@ -431,9 +438,11 @@ fn start_media_download(
                             return;
                         }
                     }
+                    None
                 }
-                Err(msg) => { let _ = proxy.send_event(AppEvent::MediaError(msg)); }
-            }
+                Err(msg) => Some(msg),
+            };
+            let _ = proxy.send_event(AppEvent::MediaStopped(token, error));
             let _ = proxy.send_event(AppEvent::DownloadDone {
                 id, success: false, canceled: true, path: None, review: None,
             });
@@ -442,7 +451,7 @@ fn start_media_download(
         // Cross-origin <a download> navigates instead. Stream a public media response
         // without passing the page's credentials, cookies or referrer to another site.
         let media = browser::accel_download::open_media(source, &browser_user_agent()).await;
-        if let Some((response, name)) = media {
+        let error = if let Some((response, name)) = media {
             let overwrite = prefs.ask;
             let target = tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs)).await;
             if let Ok(Some(target)) = target {
@@ -451,9 +460,11 @@ fn start_media_download(
                     return;
                 }
             }
+            None
         } else {
-            let _ = proxy.send_event(AppEvent::MediaError("The host did not return a downloadable media file."));
-        }
+            Some("The host did not return a downloadable media file.")
+        };
+        let _ = proxy.send_event(AppEvent::MediaStopped(token, error));
         let _ = proxy.send_event(AppEvent::DownloadDone {
             id, success: false, canceled: true, path: None, review: None,
         });

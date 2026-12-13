@@ -178,7 +178,8 @@ fn build_content_webview_once(
                     if !MEDIA_ENABLED.load(Ordering::Acquire) || body.len() > 512 { return; }
                     if let Ok(hover) = serde_json::from_value::<Option<ui::events::MediaHover>>(value["hover"].clone()) {
                         if hover.as_ref().is_some_and(|h| h.token == 0 || !(0.0..=1e6).contains(&h.top) ||
-                            !(1.0..=1e6).contains(&h.right) || !(1.0..=1e6).contains(&h.width)) { return; }
+                            !(1.0..=1e6).contains(&h.right) || !(1.0..=1e6).contains(&h.width) ||
+                            !(1.0..=1e6).contains(&h.height)) { return; }
                         let _ = proxy_ipc.send_event(AppEvent::MediaHover {
                             tab_id: tab_id_ipc.clone(),
                             hover,

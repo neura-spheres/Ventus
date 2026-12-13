@@ -571,18 +571,38 @@ button,input,select,textarea{font-family:var(--font)}
 #media-download:not([hidden]){
   position:absolute;display:grid;place-items:center;z-index:50;appearance:none;
   width:28px;height:28px;padding:0;border:0;cursor:pointer;border-radius:14px;
-  background:rgba(17,18,22,.76);color:#fff;
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
-  transition:background-color 140ms ease,color 140ms ease;
+  background:transparent;color:#fff;
 }
-#media-download svg{pointer-events:none;transition:transform 140ms ease}
-#media-download:is(:hover,:focus-visible){
+/* The outer button and the native click region stay still during the animation. */
+#media-download .media-face{
+  display:grid;place-items:center;width:100%;height:100%;border-radius:inherit;
+  pointer-events:none;background:rgba(17,18,22,.8);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
+  animation:media-arrive 175ms cubic-bezier(.16,1,.3,1);
+  transition:background-color 130ms ease,color 130ms ease,transform 100ms ease-out;
+}
+@keyframes media-arrive{
+  from{opacity:0;transform:translateY(2px) scale(.8)}
+  to{opacity:1;transform:none}
+}
+#media-download:is(:hover,:focus-visible) .media-face{
   background-color:#f9fafb;color:#16181d;box-shadow:none;
 }
+#media-download:is(:hover,:focus-visible) path:first-child{
+  animation:media-arrow 300ms cubic-bezier(.25,.8,.35,1);
+}
+@keyframes media-arrow{
+  0%,100%{transform:none}
+  35%{transform:translateY(-1.5px)}
+  70%{transform:translateY(1px)}
+}
 #media-download:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-#media-download:active svg{transform:translateY(1px)}
+#media-download:active .media-face{transform:scale(.9);transition-duration:65ms}
 @media(prefers-reduced-motion:reduce){
-  #media-download:not([hidden]),#media-download svg{transition:none}
+  #media-download .media-face,#media-download:is(:hover,:focus-visible) path:first-child{
+    transition:none;animation:none;
+  }
+  #media-download:active .media-face{transform:none}
 }
 #ai-sidebar{
   display:none;
@@ -3469,7 +3489,25 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 #media-choices button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #media-choices small{display:block;margin-top:3px;color:var(--text-muted);font-size:11px}
 #media-choices p{padding:16px 10px;font-size:12px;line-height:1.5;color:var(--text-muted)}
-#media-choices:not([hidden]) ~ #dl-panel-list{display:none}
+#media-choices:not([hidden]) ~ #dl-panel-list,
+#media-choices:not([hidden]) ~ #media-preparing,
+#media-preparing:not([hidden]) ~ #dl-panel-list:has(.dl-panel-empty){display:none}
+#media-preparing:not([hidden]){
+  display:flex;align-items:center;gap:12px;padding:16px 18px;flex-shrink:0;
+  color:var(--text);font-size:12px;font-weight:500;line-height:1.5;
+}
+#media-preparing:not(.failed)::before{
+  content:"";width:14px;height:14px;border:2px solid var(--border);border-radius:50%;flex:none;
+  border-top-color:var(--accent);animation:spin .8s linear infinite;
+}
+#media-preparing.failed::before{
+  content:"!";display:grid;place-items:center;flex:none;width:18px;height:18px;
+  background:rgba(235,85,85,.14);color:var(--danger);border-radius:50%;font-weight:700;
+}
+@media(prefers-reduced-motion:reduce){
+  #media-preparing:not(.failed)::before,#download-panel.open,#btn-more.dl-bounce,
+  .tb-btn.dl-bounce,#btn-more.dl-bounce #more-btn-badge{animation:none}
+}
 #dl-panel-list{
   overflow-y:auto;flex:1;min-height:0;padding:6px;
   scrollbar-width:thin;scrollbar-color:var(--border) transparent;
@@ -4904,6 +4942,7 @@ svg{display:block;flex-shrink:0}
     </div>
   </div>
   <div id="media-choices" aria-live="polite" hidden></div>
+  <div id="media-preparing" role="status" hidden>Preparing download…</div>
   <div id="dl-panel-list"></div>
   <div class="dl-panel-foot">
     <a onclick="closeDownloadPanel();openSettings('downloads')">
@@ -5242,9 +5281,11 @@ svg{display:block;flex-shrink:0}
 <!-- CONTENT AREA -->
 <div id="content-area">
   <button id="media-download" type="button" aria-label="Download media" hidden>
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M8 2v8.5M4 6.75l4 4 4-4M3 14h10"/>
-    </svg>
+    <span class="media-face">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 2v8.5M4 6.75l4 4 4-4"/><path d="M3 14h10"/>
+      </svg>
+    </span>
   </button>
   <div id="newtab-placeholder">
     <div id="newtab-bg"></div>
@@ -7583,6 +7624,8 @@ window.__neura = {
     if (tabChanged || urlChanged || mediaOff) {
       hideMediaDownload();
       resetMediaChoices();
+      finishMediaPreparation();
+      clearMediaFailure();
     }
     const hideList = mediaOff || !/^https?:/i.test(state.active_url);
     if (mediaListButton.hidden !== hideList) mediaListButton.hidden = hideList;
@@ -7821,7 +7864,7 @@ window.__neura = {
   setDownloadActive() {
     refreshMoreAttention();
   },
-  flashDownloadStart() { flashDownloadStart(); },
+  flashDownloadStart(id) { flashDownloadStart(id); },
   flashDownloadReview() { flashDownloadReview(); },
   updateDownload(id, received, total, status, speed) {
     const d = (state.downloads || []).find(x => x.id === id);
@@ -8016,6 +8059,23 @@ window.__neura = {
   showContextMenu(data) { showBrowserContextMenu(data); },
   mediaHover(tabId, hover, idm) { showMediaDownload(tabId, hover, idm); },
   mediaChoices(tabId, token, items) { renderMediaChoices(tabId, token, items); },
+  mediaTransfer(token, id) {
+    if (mediaPending?.token === token) mediaPending.id = id;
+  },
+  mediaStopped(token, message) {
+    if (token === mediaPending?.token || (token === null && !mediaPending?.id)) {
+      finishMediaPreparation();
+      if (message && !mediaRequest && document.getElementById('download-panel').classList.contains('open')) {
+        const status = document.getElementById('media-preparing');
+        status.textContent = message;
+        status.classList.add('failed');
+        status.hidden = false;
+        _syncDownloadOverlay();
+        return;
+      }
+    }
+    if (message) this.mediaNotice(message, 'error');
+  },
   mediaNotice(message, type) {
     const container = document.getElementById('toast-container');
     toast(message, type);
@@ -17385,15 +17445,21 @@ function openDownloadPanel(peek) {
   if (peek) {
     panel.classList.add('dl-peek');
     panel.dataset.peek = '1';
-    // Auto-dismiss the peek after a few seconds if the user never engages with it.
-    _dlPeekTimer = setTimeout(() => {
-      if (panel.dataset.peek === '1') closeDownloadPanel();
-    }, 3200);
+    scheduleDownloadPeekClose(panel);
   } else {
     panel.classList.remove('dl-peek');
     panel.dataset.peek = '0';
   }
   requestAnimationFrame(_syncDownloadOverlay);
+}
+
+// Start the usual peek timer only after a transfer has a real row or has failed.
+function scheduleDownloadPeekClose(panel) {
+  clearTimeout(_dlPeekTimer);
+  if (mediaPending || panel.dataset.peek !== '1') return;
+  _dlPeekTimer = setTimeout(() => {
+    if (panel.dataset.peek === '1') closeDownloadPanel();
+  }, 3200);
 }
 
 // User engaged with the peeking panel → make it sticky (cancel auto-dismiss).
@@ -17407,6 +17473,7 @@ function cancelDownloadPeek() {
 
 function closeDownloadPanel() {
   clearTimeout(_dlPeekTimer);
+  clearMediaFailure();
   resetMediaChoices();
   const panel = document.getElementById('download-panel');
   panel.classList.remove('open', 'dl-peek');
@@ -17416,7 +17483,10 @@ function closeDownloadPanel() {
 
 // Visual feedback when any download starts: pulse the downloads button and briefly
 // peek the panel (non-blocking). Called from Rust via __neura.flashDownloadStart().
-function flashDownloadStart() {
+function flashDownloadStart(id) {
+  clearMediaFailure();
+  const prepared = id && mediaPending && (!mediaPending.id || mediaPending.id === id);
+  if (prepared) finishMediaPreparation();
   const btn = toolbarAnchor('downloads') || document.getElementById('btn-more');
   if (btn) {
     btn.classList.remove('dl-bounce');
@@ -17429,6 +17499,12 @@ function flashDownloadStart() {
   if (panel.classList.contains('open')) {
     // Already open — just refresh contents and keep the panel rect clip in sync.
     renderDownloadPanel();
+    if (prepared && !mediaRequest && !motionReduced()) {
+      document.getElementById('dl-panel-list').animate(
+        [{opacity:.45,transform:'translateY(3px)'},{opacity:1,transform:'none'}],
+        {duration:160,easing:'cubic-bezier(.2,.8,.3,1)'}
+      );
+    }
     requestAnimationFrame(_syncDownloadOverlay);
   } else {
     openDownloadPanel(true);
@@ -17451,6 +17527,39 @@ let mediaCandidate = null, mediaLeaveTimer, mediaNoticeTimer;
 const mediaList = document.getElementById('media-choices');
 const mediaListButton = document.getElementById('dl-media-btn');
 let mediaRequest = null;
+let mediaPending = null;
+function clearMediaFailure() {
+  const status = document.getElementById('media-preparing');
+  if (!status.classList.contains('failed')) return;
+  status.hidden = true;
+  status.classList.remove('failed');
+  status.textContent = 'Preparing download…';
+}
+function finishMediaPreparation() {
+  if (!mediaPending) return;
+  clearTimeout(mediaPending.timer);
+  mediaPending = null;
+  document.getElementById('media-preparing').hidden = true;
+  scheduleDownloadPeekClose(document.getElementById('download-panel'));
+  _syncDownloadOverlay();
+}
+function beginMediaDownload(candidate, action = 'save') {
+  if (state.settings?.downloads?.media_download_button === false ||
+      candidate.tab_id !== state.active_tab_id || mediaPending?.token === candidate.token) return;
+  hideMediaDownload();
+  resetMediaChoices();
+  finishMediaPreparation();
+  clearMediaFailure();
+  const pending = mediaPending = {token:candidate.token};
+  // A navigation, blocked download or missing native callback must not leave
+  // a permanent spinner. The stream resolver itself times out after 60s.
+  pending.timer = setTimeout(() => {
+    if (mediaPending === pending) window.__neura.mediaStopped(pending.token, 'The download has not started. Check the page and try again.');
+  }, 70000);
+  document.getElementById('media-preparing').hidden = false;
+  openDownloadPanel(true);
+  send('DownloadMedia', {...candidate, action});
+}
 function resetMediaChoices() {
   if (!mediaRequest) return;
   mediaRequest = null;
@@ -17464,6 +17573,7 @@ function resetMediaChoices() {
 function requestMediaChoices(candidate, action) {
   if (state.settings?.downloads?.media_download_button === false) return;
   hideMediaDownload();
+  clearMediaFailure();
   openDownloadPanel(false);
   mediaRequest = {...candidate, action};
   mediaList.hidden = false;
@@ -17498,8 +17608,7 @@ function renderMediaChoices(tabId, token, items) {
         requestMediaChoices({tab_id:tabId,token:ref}, action);
         return;
       }
-      closeDownloadPanel();
-      send('DownloadMedia', {tab_id:tabId, token:ref, action});
+      beginMediaDownload({tab_id:tabId, token:ref}, action);
     };
     mediaList.append(b);
   }
@@ -17548,8 +17657,9 @@ function showMediaDownload(tabId, hover, idm) {
   const zoom = activeZoomLevel(), area = mediaButton.parentElement;
   const right = Math.min(area.clientWidth, hover.right * zoom);
   const top = hover.top * zoom;
+  const bottom = Math.min(area.clientHeight, (hover.top + hover.height) * zoom);
   const y = hover.audio && top >= 30 ? top - 28 : top + 12;
-  if (right < 44 || hover.width * zoom < 44 || y < 0 || y + 28 > area.clientHeight) return hideMediaDownload();
+  if (right < 44 || hover.width * zoom < 44 || y < 0 || y + 28 > bottom) return hideMediaDownload();
   idm = idm && !hover.stream;
   mediaButton.dataset.idm = String(idm);
   mediaButton.dataset.stream = String(hover.stream && !privateTrustWorkspace());
@@ -17568,15 +17678,14 @@ function showMediaDownload(tabId, hover, idm) {
 }
 mediaButton.addEventListener('click', e => {
   if (!e.isTrusted || !mediaCandidate) return;
-  send('DownloadMedia', {...mediaCandidate, action:'save'});
-  hideMediaDownload();
+  beginMediaDownload(mediaCandidate);
 });
 mediaButton.addEventListener('contextmenu', e => {
   e.preventDefault();
   e.stopPropagation();
   if (!e.isTrusted || !mediaCandidate) return;
   const candidate = mediaCandidate;
-  const items = [{label:'Download with Ventus', action:()=>send('DownloadMedia', {...candidate, action:'save'})}];
+  const items = [{label:'Download with Ventus', action:()=>beginMediaDownload(candidate)}];
   if (mediaButton.dataset.stream === 'true') {
     items.push({label:'Choose quality…', action:()=>requestMediaChoices(candidate, 'qualities')});
   }

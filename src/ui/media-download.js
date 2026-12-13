@@ -13,8 +13,10 @@
   let nextProbe = 0, deferred = 0;
   const videos = document.getElementsByTagName('video');
   const audioPlayers = document.getElementsByTagName('audio');
+  const resize = new ResizeObserver(schedule);
   const send = hover => window.ipc?.postMessage(JSON.stringify({cmd:'media_hover', hover}));
   function clear() {
+    resize.disconnect();
     if (reported) send(null);
     current = null;
     reported = false;
@@ -46,6 +48,53 @@
     return location.href;
   }
 
+  // elementsFromPoint also includes players hidden behind a sticky bar.
+  // Follow the foreground element only until it shares a container with the
+  // player. Ordinary player controls and the player's own sticky shell are OK.
+  function coveringLayer(node, media) {
+    let cover;
+    for (let el = node; el && !el.contains(media); el = el.parentElement) {
+      const position = getComputedStyle(el).position;
+      if (position === 'fixed' || position === 'sticky' || el.matches(':modal')) {
+        cover = el.getBoundingClientRect();
+      }
+    }
+    return cover;
+  }
+
+  function visiblePlayer(media, box, foreground, x, y) {
+    if (coveringLayer(foreground, media)) return;
+    let left = Math.max(0, box.left), right = Math.min(innerWidth, box.right);
+    let top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom);
+    // The chrome WebView isn't clipped by the page's scrolling containers.
+    for (let el = media.parentElement; el && el !== document.body; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.overflowY === 'visible' && style.overflowX === 'visible') continue;
+      const r = el.getBoundingClientRect();
+      if (style.overflowY !== 'visible') {
+        top = Math.max(top, r.top);
+        bottom = Math.min(bottom, r.bottom);
+      }
+      if (style.overflowX !== 'visible') {
+        left = Math.max(left, r.left);
+        right = Math.min(right, r.right);
+      }
+    }
+    const audio = media.localName === 'audio';
+    // Stackable headers can cover the corner while the pointer is still on
+    // the video. Move the anchor to the first exposed edge, never onto a bar.
+    for (let i = 0; i < 4; i++) {
+      const width = right - left, height = bottom - top;
+      if (width < 48 || height < (audio ? 24 : 44) ||
+          x < left || x >= right || y < top || y >= bottom) return;
+      const cover = coveringLayer(document.elementFromPoint(right - 24, top + 1), media);
+      if (!cover) return {right, width, top, height, audio};
+      if (cover.bottom <= y) top = Math.max(top, cover.bottom);
+      else if (cover.left > x) right = Math.min(right, cover.left);
+      else return;
+    }
+  }
+
   function playerAt(x, y) {
     const stack = document.elementsFromPoint(x,y);
     const hits = new Set();
@@ -74,13 +123,9 @@
       if (media.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) === false) continue;
       const src = source(media);
       if (!src) continue;
-      const audio = media.localName === 'audio';
       const box = media.getBoundingClientRect();
-      const right = Math.min(innerWidth, box.right);
-      const width = right - Math.max(0, box.left);
-      const top = Math.max(0, box.top);
-      if (width < 48 || Math.min(innerHeight, box.bottom) - top < (audio ? 24 : 44)) continue;
-      return {media, src, box, bounds:{right, width, top, audio, stream:src.stream}};
+      const visible = visiblePlayer(media, box, stack[0], x, y);
+      if (visible) return {media, src, box, bounds:{...visible, stream:src.stream}};
     }
   }
 
@@ -96,6 +141,10 @@
     const position = JSON.stringify(bounds);
     if (same && reported && current.position === position) return;
     const token = same ? current.token : newToken();
+    if (!reported || current?.media !== media) {
+      resize.disconnect();
+      resize.observe(media);
+    }
     current = {media, key:src.key, token, position, page, box};
     reported = true;
     send({...bounds, token});
@@ -141,6 +190,7 @@
     if (current?.media === e.target) clear();
   }, true);
   function stopTracking() {
+    resize.disconnect();
     pointer = null;
     if (deferred) clearTimeout(deferred);
     deferred = nextProbe = 0;

@@ -5658,9 +5658,10 @@ pub fn handle_app_event_inner(
             let _ =
                 chrome.evaluate_script("window.__neura && window.__neura.setDownloadActive(true)");
             state.push_state_to_chrome(chrome);
-            let _ = chrome.evaluate_script(
-                "window.__neura && window.__neura.flashDownloadStart && window.__neura.flashDownloadStart()",
-            );
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura?.flashDownloadStart({})",
+                serde_json::json!(dl.id)
+            ));
             if had_nav_stop {
                 Some(TabAction::SyncViews)
             } else {
@@ -5949,9 +5950,9 @@ pub fn handle_app_event_inner(
             ));
             None
         }
-        AppEvent::MediaError(message) => {
+        AppEvent::MediaStopped(token, message) => {
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura?.mediaNotice({}, 'error')",
+                "window.__neura?.mediaStopped({token}, {})",
                 serde_json::json!(message)
             ));
             None

@@ -1371,7 +1371,7 @@
                     let source = browser::media_stream::source_url(&page, &url)
                         .filter(|u| !(state.settings.privacy.https_only && state.trust.lock().unwrap().upgrade(u.as_str()).is_some()));
                     if stream && (idm || state.tab_manager.tab_is_incognito(&tab_id)) {
-                        let _ = proxy_main.send_event(AppEvent::MediaError("Stream downloads require a regular workspace."));
+                        let _ = proxy_main.send_event(AppEvent::MediaStopped(token, Some("Stream downloads require a regular workspace.")));
                     } else if action == MediaAction::Qualities {
                         if let Some(job) = media_probe.take() { job.abort(); }
                         let source = source.filter(|_| stream);
@@ -1386,12 +1386,9 @@
                             let _ = proxy.send_event(AppEvent::MediaChoices { tab_id, page, token, choices });
                         }));
                     } else if let Some(source) = source.filter(|_| stream || !matches!(action, MediaAction::Height(_))) {
-                        if stream {
-                            let _ = chrome.evaluate_script("window.__neura?.mediaNotice('Finding the video stream…', 'info')");
-                        }
-                        start_media_download(&state, source, action, stream, &rt, &proxy_main);
+                        start_media_download(&state, source, action, stream, token, &chrome, &rt, &proxy_main);
                     } else {
-                        let _ = proxy_main.send_event(AppEvent::MediaError("The media link is blocked or no longer available."));
+                        let _ = proxy_main.send_event(AppEvent::MediaStopped(token, Some("The media link is blocked or no longer available.")));
                     }
                 }
             }
@@ -1412,6 +1409,9 @@
                 accel,
                 referer,
             }) => {
+                if target.is_none() {
+                    let _ = chrome.evaluate_script("window.__neura?.mediaStopped(null, null)");
+                }
                 start_download(id, target, overwrite, accel, referer, &rt, &proxy_main);
                 release_parked_views();
             }
@@ -3346,8 +3346,10 @@
                                     });
                                 });
                                 if result.is_err() {
-                                    let _ = proxy_main.send_event(AppEvent::MediaError("This media is no longer available."));
+                                    let _ = proxy_main.send_event(AppEvent::MediaStopped(token, Some("This media is no longer available.")));
                                 }
+                            } else {
+                                let _ = proxy_main.send_event(AppEvent::MediaStopped(token, Some("This media is no longer available.")));
                             }
                         }
                         TabAction::SaveImageAs { url } => {
