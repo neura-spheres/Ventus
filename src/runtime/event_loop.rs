@@ -2289,6 +2289,7 @@
                             | TabAction::DownloadUpdate(_)
                             | TabAction::ApplyUpdate(_)
                             | TabAction::SaveImageAs { .. }
+                            | TabAction::MediaButtonHover { .. }
                             | TabAction::DownloadMedia { .. }
                             | TabAction::CopyImageToClipboard { .. }
                             | TabAction::AppPanelReload
@@ -3322,6 +3323,11 @@
                             trash_incognito_dir(&incognito_data_dir);
                             clear_media_controls(&mut media_controls);
                             exit_now();
+                        }
+                        TabAction::MediaButtonHover { tab_id, token, active } => {
+                            if let Some(wv) = content_views.get(&tab_id) {
+                                eval_page(wv, &format!("window.__ventusDownloadMedia?.buttonHover?.({token},{active})"));
+                            }
                         }
                         TabAction::DownloadMedia { tab_id, token, action } => {
                             if let Some(wv) = content_views.get(&tab_id) {

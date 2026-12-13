@@ -13,11 +13,23 @@
   let nextProbe = 0, deferred = 0;
   const videos = document.getElementsByTagName('video');
   const audioPlayers = document.getElementsByTagName('audio');
-  const resize = new ResizeObserver(schedule);
+  const resize = new ResizeObserver(resetPosition);
+  let movement = null;
+  function resetPosition() {
+    movement?.disconnect();
+    movement = null;
+    schedule();
+  }
+  function unwatch() {
+    resize.disconnect();
+    movement?.disconnect();
+    movement = null;
+  }
   const send = hover => window.ipc?.postMessage(JSON.stringify({cmd:'media_hover', hover}));
   function clear() {
-    resize.disconnect();
-    if (reported) send(null);
+    unwatch();
+    if (reported || pointer?.button) send(null);
+    if (pointer?.button) pointer = null;
     current = null;
     reported = false;
   }
@@ -62,7 +74,7 @@
     return cover;
   }
 
-  function visiblePlayer(media, box, foreground, x, y) {
+  function visiblePlayer(media, box, foreground, x, y, clips) {
     if (coveringLayer(foreground, media)) return;
     let left = Math.max(0, box.left), right = Math.min(innerWidth, box.right);
     let top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom);
@@ -70,14 +82,20 @@
     for (let el = media.parentElement; el && el !== document.body; el = el.parentElement) {
       const style = getComputedStyle(el);
       if (style.overflowY === 'visible' && style.overflowX === 'visible') continue;
+      clips.push(el);
       const r = el.getBoundingClientRect();
+      // Overflow clips at the padding edge, inside borders and scrollbars.
       if (style.overflowY !== 'visible') {
-        top = Math.max(top, r.top);
-        bottom = Math.min(bottom, r.bottom);
+        const scale = r.height / (el.offsetHeight || r.height || 1);
+        const start = r.top + el.clientTop * scale;
+        top = Math.max(top, start);
+        bottom = Math.min(bottom, start + el.clientHeight * scale);
       }
       if (style.overflowX !== 'visible') {
-        left = Math.max(left, r.left);
-        right = Math.min(right, r.right);
+        const scale = r.width / (el.offsetWidth || r.width || 1);
+        const start = r.left + el.clientLeft * scale;
+        left = Math.max(left, start);
+        right = Math.min(right, start + el.clientWidth * scale);
       }
     }
     const audio = media.localName === 'audio';
@@ -124,28 +142,64 @@
       const src = source(media);
       if (!src) continue;
       const box = media.getBoundingClientRect();
-      const visible = visiblePlayer(media, box, stack[0], x, y);
-      if (visible) return {media, src, box, bounds:{...visible, stream:src.stream}};
+      const clips = [];
+      const visible = visiblePlayer(media, box, stack[0], x, y, clips);
+      if (visible) return {media, src, box, clips, bounds:{...visible, stream:src.stream}};
     }
+  }
+
+  // ResizeObserver misses translations. Keep a tight intersection root around
+  // the resting player so the browser wakes us on movement without idle polling.
+  function watchPosition(media, box, root = box, ratio = 1) {
+    movement?.disconnect();
+    const margins = [-root.top, root.right - innerWidth, root.bottom - innerHeight, -root.left];
+    const observer = movement = new IntersectionObserver(([entry]) => {
+      if (movement !== observer) return;
+      const r = entry.boundingClientRect;
+      if (moved(r, box) || !entry.isIntersecting) {
+        schedule();
+      } else if (root === box && entry.intersectionRatio > 0 && entry.intersectionRatio < 1) {
+        // A cropped player never reaches 100%. Watch its exposed portion.
+        watchPosition(media, box, entry.intersectionRect, entry.intersectionRatio);
+      }
+    }, {rootMargin:margins.map(n => Math.ceil(n) + 'px').join(' '), threshold:[0, ratio]});
+    observer.observe(media);
+  }
+
+  function moved(a, b) {
+    return a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height;
   }
 
   function refresh() {
     frame = 0;
     if (!pointer || document.hidden || document.fullscreenElement) return clear();
     nextProbe = performance.now() + 80;
-    const hit = playerAt(pointer.x, pointer.y);
+    const scale = pointer.dpr / devicePixelRatio;
+    const hit = playerAt(pointer.x * scale, pointer.y * scale);
     if (!hit) return clear();
-    const {media, src, box, bounds} = hit;
+    const {media, src, box, clips, bounds} = hit;
     const page = src.stream ? pageFor(media) : null;
     const same = current?.media === media && current.key === src.key && current.page === page;
-    const position = JSON.stringify(bounds);
-    if (same && reported && current.position === position) return;
+    // Never change the download target under a pointer resting on the circle.
+    if (pointer.button && !same) return clear();
+    const position = JSON.stringify([bounds, devicePixelRatio]);
+    const unchanged = same && reported && current.position === position;
     const token = same ? current.token : newToken();
-    if (!reported || current?.media !== media) {
-      resize.disconnect();
+    const previous = current?.box;
+    if (!reported || current?.media !== media || clips.length !== current.clips.length ||
+        clips.some((el, i) => el !== current.clips[i])) {
+      unwatch();
       resize.observe(media);
+      for (const el of clips) resize.observe(el);
     }
-    current = {media, key:src.key, token, position, page, box};
+    current = {media, key:src.key, token, position, page, box, clips, point:pointer};
+    if (reported && previous && moved(previous, box)) {
+      // Sample once per frame during motion, then re-arm at the settled box.
+      resetPosition();
+    } else if (!movement) {
+      watchPosition(media, box);
+    }
+    if (unchanged) return;
     reported = true;
     send({...bounds, token});
   }
@@ -160,7 +214,8 @@
       if (pointer) stopTracking();
       return;
     }
-    pointer = {x:e.clientX, y:e.clientY};
+    if (pointer?.button) reported = false;
+    pointer = {x:e.clientX, y:e.clientY, dpr:devicePixelRatio};
     if (e.type === 'pointermove' && reported && current?.media.isConnected) {
       const b = current.box;
       if (pointer.x >= b.left && pointer.x < b.right && pointer.y >= b.top && pointer.y < b.bottom) return;
@@ -178,7 +233,8 @@
   }
   listen(document, 'pointerover', point, true);
   listen(document, 'pointermove', point);
-  for (const name of ['scroll','resize','loadedmetadata','playing','durationchange','fullscreenchange']) {
+  listen(window, 'resize', resetPosition);
+  for (const name of ['scroll','loadedmetadata','playing','durationchange','fullscreenchange']) {
     listen(window, name, schedule);
   }
   listen(document, 'encrypted', e => {
@@ -190,7 +246,7 @@
     if (current?.media === e.target) clear();
   }, true);
   function stopTracking() {
-    resize.disconnect();
+    unwatch();
     pointer = null;
     if (deferred) clearTimeout(deferred);
     deferred = nextProbe = 0;
@@ -316,6 +372,18 @@
     if (fileBlob && media.controlsList?.contains('nodownload')) return null;
     return direct(url, fileBlob ? media.localName : '', action);
   }
+  // The page gets pointerleave when the native overlay takes the pointer.
+  // Chrome confirms the handoff. A delayed reply must not replace a real move.
+  download.buttonHover = (token, active) => {
+    if (signal.aborted || current?.token !== token) return;
+    if (active && !pointer) {
+      pointer = {...current.point, button:true};
+      schedule();
+    } else if (!active && pointer?.button) {
+      stopTracking();
+      reported = false;
+    }
+  };
   download.dispose = () => {
     controller.abort();
     dismiss();

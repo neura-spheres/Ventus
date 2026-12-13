@@ -64,6 +64,11 @@ pub struct MediaHover {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ChromeCommand {
+    MediaButtonHover {
+        tab_id: String,
+        token: u32,
+        active: bool,
+    },
     DownloadMedia {
         tab_id: String,
         token: u32,
@@ -591,6 +596,7 @@ impl ChromeCommand {
             | ChromeCommand::SidebarAutoClose
             | ChromeCommand::SidebarClipWidth { .. }
             | ChromeCommand::SuggestionOverlay { .. }
+            | ChromeCommand::MediaButtonHover { .. }
             | ChromeCommand::ChromeReady
             | ChromeCommand::ContentPointerDown
             | ChromeCommand::NewtabPainted { .. } => None,

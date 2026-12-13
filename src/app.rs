@@ -1022,6 +1022,11 @@ impl<'a> From<&'a crate::browser::tab::Tab> for TabView<'a> {
 }
 
 pub enum TabAction {
+    MediaButtonHover {
+        tab_id: String,
+        token: u32,
+        active: bool,
+    },
     DownloadMedia {
         tab_id: String,
         token: u32,
@@ -2553,6 +2558,23 @@ pub fn handle_chrome_command(
             Some(TabAction::Create {
                 tab_id,
                 url: resolved,
+            })
+        }
+        ChromeCommand::MediaButtonHover {
+            tab_id,
+            token,
+            active,
+        } => {
+            if !state.settings.downloads.media_download_button
+                || state.tab_manager.active_tab_id.as_ref() != Some(&tab_id)
+                || token == 0
+            {
+                return None;
+            }
+            Some(TabAction::MediaButtonHover {
+                tab_id,
+                token,
+                active,
             })
         }
         ChromeCommand::DownloadMedia {

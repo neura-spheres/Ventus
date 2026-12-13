@@ -197,6 +197,85 @@ def exercise(chrome, root, origin, server, receiver):
         document.querySelector('video').width=420;
     }""")
     print("Fixed header, scroll clipping and resize passed", flush=True)
+
+    # The content WebView moves independently of the full-window chrome.
+    # Keep the pointer still throughout the layout and zoom changes.
+    def check_corner(right, top, zoom=1, left=0):
+        chrome.wait_for_function(
+            """([right,top]) => {
+                const b = document.querySelector('#media-download').getBoundingClientRect();
+                return Math.abs(b.right-right)<1 && Math.abs(b.top-top)<1;
+            }""",
+            arg=[area["x"] + left + right * zoom - 12, area["y"] + top * zoom + 12],
+            timeout=3500,
+        )
+
+    hover(video)
+    check_corner(470, 50)
+    button.hover()
+    content.evaluate("document.dispatchEvent(new PointerEvent('pointerleave'))")
+    chrome.wait_for_function("mediaHandoff")
+    video.evaluate("v=>v.style.transform='translate(6px,6px)'")
+    check_corner(476, 56)
+    video.evaluate("v=>v.style.transform='translateX(520px)'")
+    button.wait_for(state="hidden")
+    video.evaluate("v=>v.style.transform=''")
+    hover(video)
+    video.evaluate("v=>v.style.transform='translate(62px,30px)'")
+    check_corner(532, 80)
+    video.evaluate("""v=>{
+        v.style.transition='transform 180ms linear';
+        v.style.transform='translate(30px,10px)';
+    }""")
+    check_corner(500, 60)
+    chrome.wait_for_timeout(200)
+    content.evaluate("lookups.hits=0")
+    chrome.wait_for_timeout(250)
+    assert content.evaluate("lookups.hits") == 0
+    old_mode = chrome.evaluate("state.settings.appearance.sidebar_mode")
+    chrome.evaluate("send('SaveSettings',{key:'sidebar_mode',value:'compact'})")
+    content.wait_for_function("w => innerWidth < w", arg=area["width"])
+    chrome.wait_for_timeout(350)
+    offset = area["width"] - content.evaluate("innerWidth")
+    assert offset > 0
+    check_corner(500, 60, left=offset)
+    chrome.evaluate("zoomIn()")
+    check_corner(500, 60, zoom=1.1, left=offset)
+    chrome.evaluate("zoomReset()")
+    check_corner(500, 60, left=offset)
+    chrome.evaluate("value=>send('SaveSettings',{key:'sidebar_mode',value})", old_mode)
+    check_corner(500, 60)
+    print(
+        "Stationary pointer, animated movement, idle, sidebar and zoom passed",
+        flush=True,
+    )
+
+    # A nested scrollport clips inside its border, independently of video size.
+    video.evaluate("""v=>{
+        const clip = document.createElement('div');
+        clip.id='clip';
+        clip.style='width:360px;height:180px;border:8px solid;overflow:hidden';
+        v.style='margin:0';
+        v.before(clip);
+        clip.append(v);
+    }""")
+    clip = content.locator("#clip")
+    check_corner(418, 58)
+    clip.evaluate("el=>el.style.width='310px'")
+    check_corner(368, 58)
+    clip.evaluate("el=>el.scrollTo(50,20)")
+    check_corner(368, 58)
+    chrome.wait_for_timeout(150)
+    clip.evaluate("el=>el.style.transform='translate(20px,15px)'")
+    check_corner(388, 73)
+    clip.evaluate("el=>el.style.transform='translateX(460px)'")
+    button.wait_for(state="hidden")
+    clip.evaluate("""el=>{
+        const v=el.querySelector('video');
+        v.removeAttribute('style');
+        el.replaceWith(v);
+    }""")
+    print("Nested clipping, scroll, movement and exit passed", flush=True)
     content.mouse.move(10, 10)
     content.locator("audio").last.hover()
     chrome.wait_for_timeout(350)

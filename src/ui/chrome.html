@@ -7616,6 +7616,7 @@ window.__neura = {
   setState(s) {
     const prevTab = state.active_tab_id;
     const prevUrl = state.active_url;
+    const prevZoom = activeZoomLevel();
     state = {...state, ...s};
     updateMoreMenuZoom();
     const tabChanged = Object.prototype.hasOwnProperty.call(s, 'active_tab_id') && s.active_tab_id !== prevTab;
@@ -7626,6 +7627,8 @@ window.__neura = {
       resetMediaChoices();
       finishMediaPreparation();
       clearMediaFailure();
+    } else if (prevZoom !== activeZoomLevel()) {
+      positionMediaDownload();
     }
     const hideList = mediaOff || !/^https?:/i.test(state.active_url);
     if (mediaListButton.hidden !== hideList) mediaListButton.hidden = hideList;
@@ -7660,6 +7663,9 @@ window.__neura = {
     root.style.setProperty('--top-chrome-h', topH + 'px');
     root.style.setProperty('--ai-w', aiW + 'px');
     if (appW != null) root.style.setProperty('--app-w', appW + 'px');
+    // The chrome grid spans the sidebar. Only the content WebView moves.
+    mediaContentLeft = sidebarW;
+    positionMediaDownload();
   },
   setWindowMaximized(v) { setWindowMaximized(!!v); },
   focusSpotlight() { focusSpotlightSoon(); },
@@ -17524,6 +17530,7 @@ function flashDownloadReview() {
 // short-lived reference, never markup, commands, paths or executable names.
 const mediaButton = document.getElementById('media-download');
 let mediaCandidate = null, mediaLeaveTimer, mediaNoticeTimer;
+let mediaBounds = null, mediaContentLeft = 0, mediaHandoff = false;
 const mediaList = document.getElementById('media-choices');
 const mediaListButton = document.getElementById('dl-media-btn');
 let mediaRequest = null;
@@ -17635,31 +17642,51 @@ function renderMediaChoices(tabId, token, items) {
 function hideMediaDownload() {
   clearTimeout(mediaLeaveTimer);
   if (!mediaCandidate) return;
+  if (mediaHandoff) send('MediaButtonHover', {...mediaCandidate, active:false});
+  mediaHandoff = false;
   mediaCandidate = null;
+  mediaBounds = null;
   document.removeEventListener('pointerover', leaveMediaButton, true);
-  window.removeEventListener('resize', hideMediaDownload);
+  window.removeEventListener('resize', positionMediaDownload);
   window.removeEventListener('blur', hideMediaDownload);
   mediaButton.hidden = true;
   clearChromeOverlay('media-download');
+}
+function positionMediaDownload() {
+  if (!mediaBounds) return;
+  const zoom = activeZoomLevel(), area = mediaButton.parentElement.getBoundingClientRect();
+  const right = Math.min(area.width, mediaContentLeft + mediaBounds.right * zoom);
+  const top = mediaBounds.top * zoom;
+  const bottom = Math.min(area.height, (mediaBounds.top + mediaBounds.height) * zoom);
+  const y = mediaBounds.audio && top >= 30 ? top - 28 : top + 12;
+  if (right - mediaContentLeft < 44 || mediaBounds.width * zoom < 44 || y < 0 || y + 28 > bottom) {
+    return hideMediaDownload();
+  }
+  const x = right - 28 - 12;
+  mediaButton.style.left = x + 'px';
+  mediaButton.style.top = y + 'px';
+  mediaButton.hidden = false;
+  // Use the same coordinates for the native hit region without forcing a
+  // second layout after moving the button. Only the inner face is animated.
+  setChromeOverlay('media-download', {x:area.left + x, y:area.top + y, width:28, height:28, radius:14});
 }
 function showMediaDownload(tabId, hover, idm) {
   if (tabId !== state.active_tab_id) return;
   clearTimeout(mediaLeaveTimer);
   if (!hover) {
-    // Give the sibling WebView one pointer transition to enter the circle.
+    if (!mediaCandidate || mediaHandoff) return hideMediaDownload();
+    // Only resume tracking if the pointer really entered the sibling WebView.
     mediaLeaveTimer = setTimeout(() => {
-      if (!mediaButton.matches(':hover')) hideMediaDownload();
+      if (!mediaButton.matches(':hover')) return hideMediaDownload();
+      mediaHandoff = true;
+      send('MediaButtonHover', {...mediaCandidate, active:true});
     }, 80);
     return;
   }
   if (state.settings?.downloads?.media_download_button === false ||
       document.getElementById('settings-overlay').classList.contains('open')) return;
-  const zoom = activeZoomLevel(), area = mediaButton.parentElement;
-  const right = Math.min(area.clientWidth, hover.right * zoom);
-  const top = hover.top * zoom;
-  const bottom = Math.min(area.clientHeight, (hover.top + hover.height) * zoom);
-  const y = hover.audio && top >= 30 ? top - 28 : top + 12;
-  if (right < 44 || hover.width * zoom < 44 || y < 0 || y + 28 > bottom) return hideMediaDownload();
+  mediaBounds = hover;
+  if (mediaCandidate?.token === hover.token) return positionMediaDownload();
   idm = idm && !hover.stream;
   mediaButton.dataset.idm = String(idm);
   mediaButton.dataset.stream = String(hover.stream && !privateTrustWorkspace());
@@ -17667,14 +17694,11 @@ function showMediaDownload(tabId, hover, idm) {
     mediaButton.dataset.stream === 'true' ? 'Download video · Right-click for quality' : 'Download media';
   if (!mediaCandidate) {
     document.addEventListener('pointerover', leaveMediaButton, true);
-    window.addEventListener('resize', hideMediaDownload);
+    window.addEventListener('resize', positionMediaDownload);
     window.addEventListener('blur', hideMediaDownload);
   }
   mediaCandidate = {tab_id:tabId, token:hover.token};
-  mediaButton.hidden = false;
-  mediaButton.style.left = Math.max(0, right - mediaButton.offsetWidth - 12) + 'px';
-  mediaButton.style.top = y + 'px';
-  setChromeOverlayForEl('media-download', mediaButton);
+  positionMediaDownload();
 }
 mediaButton.addEventListener('click', e => {
   if (!e.isTrusted || !mediaCandidate) return;
@@ -17695,7 +17719,6 @@ mediaButton.addEventListener('contextmenu', e => {
   hideMediaDownload();
   showContextMenu(e.clientX, e.clientY, items);
 });
-mediaButton.addEventListener('pointerenter', () => clearTimeout(mediaLeaveTimer));
 mediaButton.addEventListener('pointerleave', hideMediaDownload);
 function leaveMediaButton(e) {
   if (mediaCandidate && !mediaButton.contains(e.target)) hideMediaDownload();
@@ -18296,6 +18319,7 @@ function activeZoomLevel() {
 
 function setLocalZoom(level) {
   state.active_zoom = level;
+  positionMediaDownload();
 }
 
 function zoomIn() {
