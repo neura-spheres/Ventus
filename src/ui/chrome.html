@@ -2305,13 +2305,27 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   padding:16px 18px 5px;font-size:10px;font-weight:700;
   color:var(--text-dim);text-transform:uppercase;letter-spacing:0.1em;
 }
+.settings-main{
+  flex:1;min-width:0;min-height:0;
+  display:flex;flex-direction:column;
+  position:relative;overflow:hidden;
+}
 .settings-content{
-  flex:1;overflow-y:auto;padding:28px 32px;
+  flex:1;min-height:0;overflow-y:auto;padding:0 32px 28px;scroll-padding-top:96px;
 }
 .settings-section{display:none}
 .settings-section.active{display:block;animation:ventus-fade-up 0.18s ease}
+.settings-section-head{
+  position:sticky;top:0;z-index:10;
+  background:var(--modal-bg);
+  margin:0 -32px 10px;
+  padding:28px 64px 14px 32px;
+  border-bottom:1px solid transparent;
+  transition:border-color 0.15s ease;
+}
+.settings-content.scrolled .settings-section-head{border-bottom-color:var(--modal-border)}
 .settings-section h2{font-size:18px;font-weight:700;margin-bottom:4px;color:var(--text);letter-spacing:-0.3px}
-.settings-section .subtitle{color:var(--text-muted);font-size:12px;margin-bottom:24px;line-height:1.5}
+.settings-section .subtitle{color:var(--text-muted);font-size:12px;margin-bottom:0;line-height:1.5}
 .acct-empty{text-align:center;padding:46px 20px;color:var(--text-muted)}
 .acct-empty-icon{color:var(--text-dim);margin-bottom:12px}
 .acct-empty h3{font-size:14px;font-weight:600;color:var(--text);margin:0 0 6px}
@@ -2641,7 +2655,7 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 .toolbar-empty{padding:9px 10px;border:1px dashed var(--modal-border);border-radius:8px;color:var(--text-muted);font-size:12px}
 
 .settings-close{
-  position:absolute;top:18px;right:18px;
+  position:absolute;top:18px;right:18px;z-index:20;
   width:30px;height:30px;border-radius:8px;
   display:flex;align-items:center;justify-content:center;
   border:none;background:var(--soft-btn-bg);color:var(--text-muted);cursor:pointer;
@@ -5517,20 +5531,25 @@ svg{display:block;flex-shrink:0}
       <div class="settings-nav-item" data-section="about" onclick="switchSettings('about')">About</div>
       <div class="settings-nav-item" id="nav-developer" data-section="developer" onclick="switchSettings('developer')" style="display:none">Developer</div>
     </nav>
-    <div class="settings-content" style="position:relative">
+    <div class="settings-main">
       <button class="settings-close" onclick="closeSettings()">
         <svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
       </button>
+      <div class="settings-content">
 
       <div class="settings-section" id="section-account">
-        <h2>Account</h2>
-        <p class="subtitle">Manage your profile and cloud sync.</p>
+        <div class="settings-section-head">
+          <h2>Account</h2>
+          <p class="subtitle">Manage your profile and cloud sync.</p>
+        </div>
         <div id="account-body"></div>
       </div>
 
       <div class="settings-section active" id="section-general">
-        <h2>General</h2>
-        <p class="subtitle">Basic browser settings</p>
+        <div class="settings-section-head">
+          <h2>General</h2>
+          <p class="subtitle">Basic browser settings</p>
+        </div>
         <div class="settings-group">
           <label>Startup behavior</label>
           <select class="settings-select" id="set-startup" onchange="saveSetting('startup_behavior',this.value)">
@@ -5563,8 +5582,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-appearance">
-        <h2>Appearance</h2>
-        <p class="subtitle">Make it look the way you like</p>
+        <div class="settings-section-head">
+          <h2>Appearance</h2>
+          <p class="subtitle">Make it look the way you like</p>
+        </div>
         <div class="settings-group">
           <label>Theme</label>
           <div class="theme-cards">
@@ -5685,8 +5706,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-search">
-        <h2>Search</h2>
-        <p class="subtitle">Pick your default search engine and shortcuts</p>
+        <div class="settings-section-head">
+          <h2>Search</h2>
+          <p class="subtitle">Pick your default search engine and shortcuts</p>
+        </div>
         <div class="settings-group">
           <label>Default search engine</label>
           <select class="settings-select" id="set-search-engine">
@@ -5703,8 +5726,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-newtab">
-        <h2>New tab</h2>
-        <p class="subtitle">Choose what shows up when you open a new tab</p>
+        <div class="settings-section-head">
+          <h2>New tab</h2>
+          <p class="subtitle">Choose what shows up when you open a new tab</p>
+        </div>
 
         <!-- Theme preset -->
         <div class="settings-group">
@@ -5838,8 +5863,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-bookmarks">
-        <h2>Bookmarks</h2>
-        <p class="subtitle" style="margin-bottom:12px">Your saved pages</p>
+        <div class="settings-section-head">
+          <h2>Bookmarks</h2>
+          <p class="subtitle">Your saved pages</p>
+        </div>
         <div id="bookmarks-list">
           <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px 0">No bookmarks yet. Tap the bookmark icon to save a page.</div>
           <button class="bm-add-folder-row" onclick="newBookmarkFolder()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New folder</button>
@@ -5847,8 +5874,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-history">
-        <h2>History</h2>
-        <p class="subtitle">Pages you have visited</p>
+        <div class="settings-section-head">
+          <h2>History</h2>
+          <p class="subtitle">Pages you have visited</p>
+        </div>
         <div class="history-tools">
           <div class="history-search">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
@@ -5890,14 +5919,18 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-downloads">
-        <h2>Downloads</h2>
-        <p class="subtitle">Files you have downloaded</p>
+        <div class="settings-section-head">
+          <h2>Downloads</h2>
+          <p class="subtitle">Files you have downloaded</p>
+        </div>
         <div id="downloads-list" style="margin-top:6px"></div>
       </div>
 
       <div class="settings-section" id="section-ai">
-        <h2>AI Providers</h2>
-        <p class="subtitle">Use your ChatGPT subscription, an API key, or a local model.</p>
+        <div class="settings-section-head">
+          <h2>AI Providers</h2>
+          <p class="subtitle">Use your ChatGPT subscription, an API key, or a local model.</p>
+        </div>
         <section id="plan-card">
           <div class="plan-head"><h3>ChatGPT plan</h3><span id="plan-badge" hidden></span></div>
           <p id="chatgpt-account-status" role="status"></p>
@@ -5956,8 +5989,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-performance">
-        <h2>Performance</h2>
-        <p class="subtitle">Manage how Ventus frees memory from inactive tabs</p>
+        <div class="settings-section-head">
+          <h2>Performance</h2>
+          <p class="subtitle">Manage how Ventus frees memory from inactive tabs</p>
+        </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Memory Saver</div>
@@ -6011,9 +6046,11 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-trust">
-        <h2>Security &amp; Trust</h2>
+        <div class="settings-section-head">
+          <h2>Security &amp; Trust</h2>
+          <p class="subtitle">These exceptions apply on this device. Each site includes its protocol and port. Subdomains need separate rules.</p>
+        </div>
         <p id="trust-private-note" hidden>Switch to a regular workspace to change these settings.</p>
-        <p class="subtitle">These exceptions apply on this device. Each site includes its protocol and port. Subdomains need separate rules.</p>
         <div class="trust-group">
           <h3>Java launchers</h3>
           <p>Choose which programs open completed downloads. Leave either field empty to use the Windows file association.</p>
@@ -6034,8 +6071,10 @@ svg{display:block;flex-shrink:0}
         </div>
       </div>
       <div class="settings-section" id="section-privacy">
-        <h2>Privacy</h2>
-        <p class="subtitle">Control what data gets collected and stored</p>
+        <div class="settings-section-head">
+          <h2>Privacy</h2>
+          <p class="subtitle">Control what data gets collected and stored</p>
+        </div>
         <div id="privacy-restart-banner" class="restart-note">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 4v5h-5"/></svg>
           <span class="restart-note-msg">Restart Ventus to apply some changes.</span>
@@ -6146,8 +6185,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-report">
-        <h2>Report a problem</h2>
-        <p class="subtitle">Send recent logs so bugs can be tracked down</p>
+        <div class="settings-section-head">
+          <h2>Report a problem</h2>
+          <p class="subtitle">Send recent logs so bugs can be tracked down</p>
+        </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Automatic reports</div>
@@ -6168,8 +6209,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-keyboard">
-        <h2>Keyboard Shortcuts</h2>
-        <p class="subtitle">Speed up your workflow</p>
+        <div class="settings-section-head">
+          <h2>Keyboard Shortcuts</h2>
+          <p class="subtitle">Speed up your workflow</p>
+        </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">
           <div style="padding:8px;border-radius:var(--radius-sm);background:var(--bg)">
             <div style="font-size:11px;color:var(--text-muted)">New tab</div>
@@ -6231,8 +6274,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-about">
-        <h2>About Ventus</h2>
-        <p class="subtitle">A focused desktop browser with AI built in.</p>
+        <div class="settings-section-head">
+          <h2>About Ventus</h2>
+          <p class="subtitle">A focused desktop browser with AI built in.</p>
+        </div>
 
         <!-- App identity -->
         <div class="about-identity-card">
@@ -6315,8 +6360,10 @@ svg{display:block;flex-shrink:0}
       </div>
 
       <div class="settings-section" id="section-developer">
-        <h2>Developer</h2>
-        <p class="subtitle">Tools to help build and debug Ventus. Off by default for everyone else.</p>
+        <div class="settings-section-head">
+          <h2>Developer</h2>
+          <p class="subtitle">Tools to help build and debug Ventus. Off by default for everyone else.</p>
+        </div>
 
         <div class="dev-warn">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -6364,6 +6411,7 @@ svg{display:block;flex-shrink:0}
         <div class="dev-actions-row">
           <button class="dev-action-btn dev-action-danger" onclick="confirmDevCrash()">Force a test crash</button>
         </div>
+      </div>
       </div>
     </div>
   </div>
@@ -15086,6 +15134,8 @@ function renderTrustSettings(){
   document.querySelectorAll('#trust-launchers button,#trust-rules button,#trust-rules input,#trust-rules select')
     .forEach(control=>{control.disabled=privateTab;});
 }
+const settingsContent = document.querySelector('#settings-panel .settings-content');
+settingsContent?.addEventListener('scroll', () => settingsContent.classList.toggle('scrolled', settingsContent.scrollTop > 4), { passive: true });
 function switchSettings(sec) {
   closeSelectMenu();
   closeDateMenu();
@@ -15095,6 +15145,7 @@ function switchSettings(sec) {
   if (s) s.classList.add('active');
   const n = document.querySelector(`.settings-nav-item[data-section="${sec}"]`);
   if (n) n.classList.add('active');
+  if (settingsContent) { settingsContent.scrollTop = 0; settingsContent.classList.remove('scrolled'); }
   if (sec === 'history') {
     const searchEl = document.getElementById('history-search');
     historyQuery = searchEl ? searchEl.value.trim() : '';

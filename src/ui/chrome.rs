@@ -477,4 +477,21 @@ mod tests {
             "#perm-prompt.open{display:flex;animation:dlPanelIn .2s cubic-bezier(.16,1,.3,1)}"
         ));
     }
+
+    #[test]
+    fn settings_headers_and_close_button_stay_sticky_across_all_sections() {
+        let html = chrome_html();
+        assert!(html.contains(".settings-section-head{\n  position:sticky;top:0;"));
+        assert!(html.contains("scroll-padding-top:96px;"));
+        assert!(html.contains(
+            "<div class=\"settings-main\">\n      <button class=\"settings-close\" onclick=\"closeSettings()\">"
+        ));
+        let section_count = html.matches("class=\"settings-section\"").count()
+            + html.matches("class=\"settings-section active\"").count();
+        let head_count = html
+            .matches("<div class=\"settings-section-head\">")
+            .count();
+        assert!(section_count >= 16);
+        assert_eq!(section_count, head_count);
+    }
 }

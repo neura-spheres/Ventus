@@ -105,6 +105,14 @@ struct FaviconCacheEntry {
     retry_after: Option<Instant>,
 }
 
+struct PreNavTabSnapshot {
+    url: String,
+    title: String,
+    favicon: Option<String>,
+    back_stack_len: usize,
+    forward_stack: Vec<String>,
+}
+
 pub struct AppState {
     pub tab_manager: TabManager,
     pub downloads: DownloadManager,
@@ -153,6 +161,9 @@ pub struct AppState {
     pub https_upgrades: HashMap<String, String>,
     pub native_loads: HashMap<String, String>,
     pub native_nav_ids: HashMap<String, u64>,
+    /// Tab identity captured right before an uncommitted navigation overwrites `url`, `title`,
+    /// and `favicon`, so a navigation that turns into a download can restore the staying page.
+    pre_nav_snapshots: HashMap<String, PreNavTabSnapshot>,
     pub load_recoveries: HashMap<String, u8>,
     /// Highest load progress (0.0-1.0) seen for each tab's current load. Reset when a new
     /// load starts. Used to avoid reloading a page that has already rendered content but is
@@ -497,6 +508,7 @@ impl AppState {
             https_upgrades: HashMap::new(),
             native_loads: HashMap::new(),
             native_nav_ids: HashMap::new(),
+            pre_nav_snapshots: HashMap::new(),
             load_recoveries: HashMap::new(),
             load_progress: HashMap::new(),
             nav_started_at: HashMap::new(),
@@ -1366,6 +1378,7 @@ pub fn handle_chrome_command(
             state.load_progress.remove(&id);
             state.native_loads.remove(&id);
             state.native_nav_ids.remove(&id);
+            state.pre_nav_snapshots.remove(&id);
             state.history_last_saved.remove(&id);
             state.zoom_levels.remove(&id);
             state.push_state_to_chrome(chrome);
@@ -1452,6 +1465,7 @@ pub fn handle_chrome_command(
                 state.load_progress.remove(tab_id);
                 state.native_loads.remove(tab_id);
                 state.native_nav_ids.remove(tab_id);
+                state.pre_nav_snapshots.remove(tab_id);
                 state.history_last_saved.remove(tab_id);
                 state.zoom_levels.remove(tab_id);
             }
@@ -2825,6 +2839,7 @@ fn finish_internal_nav(tab_id: &str, url: &str, state: &mut AppState, chrome: &W
     clear_https_upgrades(state, tab_id);
     state.native_loads.remove(tab_id);
     state.native_nav_ids.remove(tab_id);
+    state.pre_nav_snapshots.remove(tab_id);
     state.load_recoveries.remove(&load_key(tab_id, url));
     state.load_progress.remove(tab_id);
     state.tab_manager.set_tab_loading(tab_id, false);
@@ -2891,13 +2906,36 @@ fn begin_user_nav(state: &mut AppState, chrome: &WebView, tab_id: &str) {
     }
 }
 
-fn clear_loading_favicon(state: &mut AppState, tab_id: &str) {
-    if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
-        tab.favicon = None;
+fn is_page_url(url: &str) -> bool {
+    url.starts_with("http://")
+        || url.starts_with("https://")
+        || url.starts_with("file://")
+        || url.starts_with("blob:")
+        || url.starts_with("data:")
+}
+
+fn capture_pre_nav_snapshot(state: &mut AppState, tab_id: &str) {
+    if state.pre_nav_snapshots.contains_key(tab_id) {
+        return;
+    }
+    let Some(tab) = state.tab_manager.get_tab(tab_id) else {
+        return;
+    };
+    if is_page_url(&tab.url) || tab.url.starts_with("neura://") {
+        state.pre_nav_snapshots.insert(
+            tab_id.to_string(),
+            PreNavTabSnapshot {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                favicon: tab.favicon.clone(),
+                back_stack_len: tab.back_stack.len(),
+                forward_stack: tab.forward_stack.clone(),
+            },
+        );
     }
 }
 
-fn clear_loading_favicon_if_host_changed(state: &mut AppState, tab_id: &str, next_url: &str) {
+fn same_http_host(a: &str, b: &str) -> bool {
     let host_of = |raw: &str| -> Option<String> {
         let parsed = url::Url::parse(raw).ok()?;
         if !matches!(parsed.scheme(), "http" | "https") {
@@ -2906,12 +2944,20 @@ fn clear_loading_favicon_if_host_changed(state: &mut AppState, tab_id: &str, nex
         let host = host_key(parsed.host_str());
         (!host.is_empty()).then_some(host)
     };
+    host_of(a).zip(host_of(b)).is_some_and(|(ha, hb)| ha == hb)
+}
+
+fn clear_loading_favicon(state: &mut AppState, tab_id: &str) {
+    if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
+        tab.favicon = None;
+    }
+}
+
+fn clear_loading_favicon_if_host_changed(state: &mut AppState, tab_id: &str, next_url: &str) {
     let same_host = state
         .tab_manager
         .get_tab(tab_id)
-        .and_then(|tab| host_of(&tab.url))
-        .zip(host_of(next_url))
-        .is_some_and(|(a, b)| a == b);
+        .is_some_and(|tab| same_http_host(&tab.url, next_url));
     if !same_host {
         clear_loading_favicon(state, tab_id);
     }
@@ -2932,6 +2978,7 @@ fn navigate_current_tab_with_policy(
         let raw_url = resolve_navigation_url_with_policy(&url, state, false);
         let resolved_url = secure_nav_url_with_policy(&raw_url, https_only, state);
         track_https_upgrade(state, &tab_id, &raw_url, &resolved_url);
+        capture_pre_nav_snapshot(state, &tab_id);
         clear_loading_favicon_if_host_changed(state, &tab_id, &resolved_url);
         state.tab_manager.visit_tab(&tab_id, &resolved_url, "");
         if finish_internal_nav(&tab_id, &resolved_url, state, chrome) {
@@ -2980,6 +3027,7 @@ fn commit_stack_nav(
     if finish_internal_nav(tab_id, url, state, chrome) {
         return Some(TabAction::ContentNavigate(url.to_string()));
     }
+    state.pre_nav_snapshots.remove(tab_id);
     clear_loading_favicon(state, tab_id);
     state.tab_manager.set_tab_loading(tab_id, true);
     state.load_progress.insert(tab_id.to_string(), 0.0);
@@ -3001,6 +3049,7 @@ fn reload_current_tab(state: &mut AppState, chrome: &WebView) -> Option<TabActio
         return None;
     }
     begin_user_nav(state, chrome, &tab_id);
+    state.pre_nav_snapshots.remove(&tab_id);
     state.tab_manager.replace_tab_nav(&tab_id, &url, "");
     state.pending_nav_urls.insert(tab_id.clone(), url.clone());
     state.tab_manager.set_tab_loading(&tab_id, true);
@@ -3092,6 +3141,7 @@ fn show_blocked_page(
     );
     let page = blocked_page_url(&url);
     state.pending_nav_urls.remove(&tab_id);
+    state.pre_nav_snapshots.remove(&tab_id);
     clear_https_upgrades(state, &tab_id);
     clear_native_nav(state, &tab_id);
     clear_tab_recoveries(state, &tab_id);
@@ -3127,6 +3177,7 @@ fn show_error_page(
     );
     let page = error_page_url(&url, code);
     state.pending_nav_urls.remove(&tab_id);
+    state.pre_nav_snapshots.remove(&tab_id);
     clear_https_upgrades(state, &tab_id);
     clear_native_nav(state, &tab_id);
     clear_tab_recoveries(state, &tab_id);
@@ -3275,6 +3326,7 @@ pub(crate) fn finalize_completed_load(state: &mut AppState, chrome: &WebView, ta
     state.fresh_abort_retries.remove(tab_id);
     state.native_loads.remove(tab_id);
     state.native_nav_ids.remove(tab_id);
+    state.pre_nav_snapshots.remove(tab_id);
     state.load_progress.remove(tab_id);
     state.nav_started_at.remove(tab_id);
     clear_https_upgrades(state, tab_id);
@@ -3364,6 +3416,7 @@ fn recover_loading_tab(
 
     if failed && uses_ip_certificate_interstitial(&recover_url, error_code) {
         // WebView2 shows its TLS warning after NavigationCompleted returns.
+        state.pre_nav_snapshots.remove(&tab_id);
         clear_loading_favicon_if_host_changed(state, &tab_id, &recover_url);
         state
             .tab_manager
@@ -3379,6 +3432,7 @@ fn recover_loading_tab(
     // every real web navigation is native, so excluding them (the previous behaviour)
     // meant every slow-but-fine page got reloaded/rebuilt and ultimately blanked.
     if !failed && pct > 0.0 {
+        state.pre_nav_snapshots.remove(&tab_id);
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
@@ -3387,6 +3441,7 @@ fn recover_loading_tab(
     // to the patient background in-flight recovery below instead of abandoning it on a brief
     // tab switch. Otherwise stop tracking without disturbing the active tab.
     if !active && (failed || !state.native_nav_ids.contains_key(&tab_id)) {
+        state.pre_nav_snapshots.remove(&tab_id);
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
@@ -3425,6 +3480,7 @@ fn recover_loading_tab(
             ) {
                 return Some(action);
             }
+            state.pre_nav_snapshots.remove(&tab_id);
             return stop_failed_load(state, chrome, &tab_id, &key);
         }
 
@@ -3446,6 +3502,7 @@ fn recover_loading_tab(
                 url: recover_url,
             });
         }
+        state.pre_nav_snapshots.remove(&tab_id);
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
@@ -3475,6 +3532,7 @@ fn recover_loading_tab(
             url: recover_url,
         });
     }
+    state.pre_nav_snapshots.remove(&tab_id);
     stop_failed_load(state, chrome, &tab_id, &key)
 }
 
@@ -3745,6 +3803,115 @@ fn recover_uncommitted_in_flight(
     })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DownloadNavOutcome {
+    Ignore,
+    Restored { key: String },
+    BackToInternal { key: String },
+    CloseTab { key: String },
+}
+
+fn resolve_download_nav(
+    state: &mut AppState,
+    tab_id: &str,
+    url: &str,
+    source: &str,
+) -> DownloadNavOutcome {
+    let Some(tab) = state.tab_manager.get_tab(tab_id) else {
+        return DownloadNavOutcome::Ignore;
+    };
+    let clean_source = crate::utils::url::clean_tracking_url(source);
+    let clean_url = crate::utils::url::clean_tracking_url(url);
+    let has_page = is_page_url(&clean_source);
+    let blank_source = clean_source.is_empty() || clean_source == "about:blank";
+    let loading = tab.status == crate::browser::tab::TabStatus::Loading;
+    let back_matches_source = tab
+        .back_stack
+        .last()
+        .is_some_and(|u| same_nav(u, &clean_source));
+    let snapshot_matches_source = state
+        .pre_nav_snapshots
+        .get(tab_id)
+        .is_some_and(|snap| same_nav(&snap.url, &clean_source));
+    // A page can also start a download while it keeps showing or loading its own document.
+    // The aborted load may already have stopped the spinner with the tab still on the file's
+    // address (or an initial URL that redirected before turning into a download).
+    let left_on_file = has_page
+        && !same_nav(&tab.url, &clean_source)
+        && (same_nav(&tab.url, &clean_url) || snapshot_matches_source || back_matches_source);
+    let empty_download_tab = blank_source && !tab.url.starts_with("neura://") && !tab.is_new_tab();
+    let navigated = left_on_file
+        || empty_download_tab
+        || loading
+            && (!has_page || !same_nav(&tab.url, &clean_source) || same_nav(&tab.url, &clean_url));
+    if !navigated {
+        return DownloadNavOutcome::Ignore;
+    }
+    let key = load_key(tab_id, &tab.url);
+    let last_is_internal = tab
+        .back_stack
+        .last()
+        .is_some_and(|u| u.starts_with("neura://"));
+    let snapshot = state.pre_nav_snapshots.remove(tab_id);
+    if has_page {
+        let matching_snapshot = snapshot.filter(|_| snapshot_matches_source);
+        if let Some(tab) = state.tab_manager.get_tab_mut(tab_id) {
+            if let Some(snap) = matching_snapshot {
+                if let Some(pos) = tab
+                    .back_stack
+                    .get(snap.back_stack_len)
+                    .filter(|u| same_nav(u, &clean_source))
+                    .map(|_| snap.back_stack_len)
+                    .or_else(|| {
+                        tab.back_stack
+                            .iter()
+                            .rposition(|u| same_nav(u, &clean_source))
+                    })
+                {
+                    tab.back_stack.truncate(pos);
+                }
+                tab.forward_stack = snap.forward_stack;
+                tab.title = snap.title;
+                tab.favicon = snap
+                    .favicon
+                    .or_else(|| favicon_for_url(&clean_source, None));
+            } else {
+                if back_matches_source {
+                    tab.back_stack.pop();
+                }
+                if tab.title.trim().is_empty() || is_page_url(&tab.title) {
+                    tab.title = clean_source.clone();
+                }
+                if !same_http_host(&tab.url, &clean_source) || tab.favicon.is_none() {
+                    tab.favicon = favicon_for_url(&clean_source, None);
+                }
+            }
+            tab.url = clean_source;
+            tab.sync_nav_flags();
+        }
+        return DownloadNavOutcome::Restored { key };
+    }
+    if let Some(snap) = snapshot.filter(|s| s.url.starts_with("neura://")) {
+        if let Some(tab) = state.tab_manager.get_tab_mut(tab_id) {
+            if let Some(pos) = tab
+                .back_stack
+                .get(snap.back_stack_len)
+                .filter(|u| same_nav(u, &snap.url))
+                .map(|_| snap.back_stack_len)
+                .or_else(|| tab.back_stack.iter().rposition(|u| same_nav(u, &snap.url)))
+            {
+                tab.back_stack.truncate(pos + 1);
+                tab.sync_nav_flags();
+                return DownloadNavOutcome::BackToInternal { key };
+            }
+        }
+    }
+    if last_is_internal {
+        return DownloadNavOutcome::BackToInternal { key };
+    }
+    DownloadNavOutcome::CloseTab { key }
+}
+
 /// Undoes a navigation that became a download: the page it started from stays, and a tab that
 /// was opened only for the download closes.
 fn finish_download_nav(
@@ -3754,45 +3921,23 @@ fn finish_download_nav(
     state: &mut AppState,
     chrome: &WebView,
 ) -> Option<TabAction> {
-    let tab = state.tab_manager.get_tab(&tab_id)?;
-    let clean_source = crate::utils::url::clean_tracking_url(&source);
-    let has_page = clean_source.starts_with("http") || clean_source.starts_with("file:");
-    let loading = tab.status == crate::browser::tab::TabStatus::Loading;
-    // A page can also start a download while it keeps showing or loading its own document.
-    // The aborted load may already have stopped the spinner with the tab still on the file's address.
-    let left_on_file = has_page && same_nav(&tab.url, &url) && !same_nav(&url, &clean_source);
-    let navigated = left_on_file
-        || loading && (!has_page || !same_nav(&tab.url, &clean_source) || same_nav(&tab.url, &url));
-    if !navigated {
-        return None;
-    }
-    let key = load_key(&tab_id, &tab.url.clone());
-    let first = tab.back_stack.last().cloned();
-    if has_page {
-        if let Some(tab) = state.tab_manager.get_tab_mut(&tab_id) {
-            if tab
-                .back_stack
-                .last()
-                .is_some_and(|u| same_nav(u, &clean_source))
-            {
-                tab.back_stack.pop();
-            }
-            tab.url = clean_source.clone();
-            tab.favicon = favicon_for_url(&clean_source, None);
-            tab.sync_nav_flags();
+    match resolve_download_nav(state, &tab_id, &url, &source) {
+        DownloadNavOutcome::Ignore => None,
+        DownloadNavOutcome::Restored { key } => stop_failed_load(state, chrome, &tab_id, &key),
+        DownloadNavOutcome::BackToInternal { key } => {
+            let _ = stop_failed_load(state, chrome, &tab_id, &key);
+            let target = state.tab_manager.go_back(&tab_id)?;
+            commit_stack_nav(&tab_id, &target, state, chrome)
         }
-        return stop_failed_load(state, chrome, &tab_id, &key);
+        DownloadNavOutcome::CloseTab { key } => {
+            let _ = stop_failed_load(state, chrome, &tab_id, &key);
+            let action =
+                handle_chrome_command(ChromeCommand::CloseTab { id: tab_id }, state, chrome);
+            // Reopening a closed download tab would only download the file again.
+            state.tab_manager.closed_tab_urls.pop_front();
+            action
+        }
     }
-    if first.is_some_and(|u| u.starts_with("neura://")) {
-        let _ = stop_failed_load(state, chrome, &tab_id, &key);
-        let target = state.tab_manager.go_back(&tab_id)?;
-        return commit_stack_nav(&tab_id, &target, state, chrome);
-    }
-    let _ = stop_failed_load(state, chrome, &tab_id, &key);
-    let action = handle_chrome_command(ChromeCommand::CloseTab { id: tab_id }, state, chrome);
-    // Reopening a closed download tab would only download the file again.
-    state.tab_manager.closed_tab_urls.pop_front();
-    action
 }
 
 fn stop_failed_load(
@@ -3805,6 +3950,8 @@ fn stop_failed_load(
     state.pending_nav_urls.remove(tab_id);
     state.native_loads.remove(tab_id);
     state.native_nav_ids.remove(tab_id);
+    // Keep `pre_nav_snapshots`: an ERR_ABORTED often arrives right before DownloadStarting,
+    // and finish_download_nav needs the snapshot to restore the staying page.
     state.load_progress.remove(tab_id);
     state.nav_started_at.remove(tab_id);
     clear_https_upgrades(state, tab_id);
@@ -3852,6 +3999,7 @@ fn drop_failed_load(
     state.pending_nav_urls.remove(&tab_id);
     state.native_loads.remove(&tab_id);
     state.native_nav_ids.remove(&tab_id);
+    state.pre_nav_snapshots.remove(&tab_id);
     state.load_progress.remove(&tab_id);
     state.nav_started_at.remove(&tab_id);
     clear_https_upgrades(state, &tab_id);
@@ -4582,6 +4730,7 @@ pub fn handle_app_event_inner(
                         .replace_tab_nav(&tab_id, &clean_url, &title);
                 }
             }
+            state.pre_nav_snapshots.remove(&tab_id);
             if was_loading {
                 state.tab_manager.set_tab_loading(&tab_id, true);
             }
@@ -4679,6 +4828,7 @@ pub fn handle_app_event_inner(
                 tab.played_media = false;
             }
             if new_url {
+                capture_pre_nav_snapshot(state, &tab_id);
                 clear_loading_favicon_if_host_changed(state, &tab_id, &clean_url);
                 state
                     .pending_nav_urls
@@ -4784,6 +4934,7 @@ pub fn handle_app_event_inner(
             state.fresh_abort_retries.remove(&tab_id);
             state.native_loads.remove(&tab_id);
             state.native_nav_ids.remove(&tab_id);
+            state.pre_nav_snapshots.remove(&tab_id);
             state.load_progress.remove(&tab_id);
             if let Some(started) = state.nav_started_at.remove(&tab_id) {
                 let dur_ms = started.elapsed().as_millis() as u64;
@@ -4881,6 +5032,7 @@ pub fn handle_app_event_inner(
                 state.pending_nav_urls.remove(&tab_id);
                 state.native_loads.remove(&tab_id);
                 state.native_nav_ids.remove(&tab_id);
+                state.pre_nav_snapshots.remove(&tab_id);
                 state.load_recoveries.remove(&load_key(&tab_id, &clean_url));
                 clear_crash_reloads(state, &tab_id);
                 state.load_progress.remove(&tab_id);
@@ -5045,6 +5197,7 @@ pub fn handle_app_event_inner(
             state.tab_manager.get_tab(&tab_id)?;
             let target = secure_nav_url(&url, state);
             track_https_upgrade(state, &tab_id, &url, &target);
+            capture_pre_nav_snapshot(state, &tab_id);
             state.tab_manager.visit_tab(&tab_id, &target, "");
             state.push_state_to_chrome(chrome);
             Some(TabAction::RebuildContent {
@@ -5086,6 +5239,7 @@ pub fn handle_app_event_inner(
             state.pending_nav_urls.remove(&tab_id);
             state.native_loads.remove(&tab_id);
             state.native_nav_ids.remove(&tab_id);
+            state.pre_nav_snapshots.remove(&tab_id);
             state.load_recoveries.remove(&load_key(&tab_id, &https_url));
             state.load_progress.remove(&tab_id);
             state.tab_manager.set_tab_loading(&tab_id, false);
@@ -5149,6 +5303,7 @@ pub fn handle_app_event_inner(
                     .tab_manager
                     .visit_tab(&tab_id, &clean_url, &safe_title);
             }
+            state.pre_nav_snapshots.remove(&tab_id);
             let icon = favicon_for_url(&clean_url, favicon);
             let icon_for_store = icon.clone();
             if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
@@ -7575,5 +7730,241 @@ mod held_content_tests {
         // URL-fallback title must not overwrite a real title.
         update_last_history_title(&mut state, &tab_id, url, url);
         assert_eq!(state.cached_history[0].title, "New Song - YT Music");
+    }
+
+    fn seed_download_tab(
+        state: &mut AppState,
+        url: &str,
+        title: &str,
+        icon: Option<&str>,
+    ) -> String {
+        let tab_id = state.tab_manager.new_tab(Some(url)).id.clone();
+        state.tab_manager.replace_tab_nav(&tab_id, url, title);
+        state.tab_manager.get_tab_mut(&tab_id).unwrap().favicon = icon.map(str::to_string);
+        tab_id
+    }
+
+    fn start_uncommitted_nav(state: &mut AppState, tab_id: &str, next_url: &str, loading: bool) {
+        super::capture_pre_nav_snapshot(state, tab_id);
+        super::clear_loading_favicon_if_host_changed(state, tab_id, next_url);
+        state.tab_manager.visit_tab(tab_id, next_url, "");
+        state.tab_manager.set_tab_loading(tab_id, loading);
+    }
+
+    #[test]
+    fn download_nav_restores_title_and_favicon_across_hosts() {
+        let mut state = test_state();
+        let (page, title, icon) = (
+            "https://example.com/downloads",
+            "Example App — Downloads",
+            "https://cdn.example.com/assets/logo.svg",
+        );
+        let dl = "https://github.com/org/repo/releases/download/v1.0/app.exe";
+        let tab_id = seed_download_tab(&mut state, page, title, Some(icon));
+
+        start_uncommitted_nav(&mut state, &tab_id, dl, true);
+        let outcome = super::resolve_download_nav(&mut state, &tab_id, dl, page);
+        assert!(matches!(
+            outcome,
+            super::DownloadNavOutcome::Restored { .. }
+        ));
+
+        let tab = state.tab_manager.get_tab(&tab_id).unwrap();
+        assert_eq!(tab.url, page);
+        assert_eq!(tab.title, title);
+        assert_eq!(tab.favicon.as_deref(), Some(icon));
+        assert!(tab.back_stack.is_empty());
+    }
+
+    #[test]
+    fn download_nav_restores_after_aborted_redirect() {
+        let mut state = test_state();
+        let (page, title, icon) = (
+            "https://example.com/downloads",
+            "Example App — Downloads",
+            "https://cdn.example.com/assets/logo.svg",
+        );
+        let initial_dl = "https://github.com/org/repo/releases/download/v1.0/app.exe";
+        let redirected_dl = "https://release-assets.githubusercontent.com/files/app.exe?sig=1";
+        let tab_id = seed_download_tab(&mut state, page, title, Some(icon));
+
+        // NavigationCompleted (ERR_ABORTED) stopped loading before DownloadStarting arrived.
+        start_uncommitted_nav(&mut state, &tab_id, initial_dl, false);
+        let outcome = super::resolve_download_nav(&mut state, &tab_id, redirected_dl, page);
+        assert!(matches!(
+            outcome,
+            super::DownloadNavOutcome::Restored { .. }
+        ));
+
+        let tab = state.tab_manager.get_tab(&tab_id).unwrap();
+        assert_eq!(tab.url, page);
+        assert_eq!(tab.title, title);
+        assert_eq!(tab.favicon.as_deref(), Some(icon));
+        assert!(tab.back_stack.is_empty());
+    }
+
+    #[test]
+    fn download_nav_keeps_original_snapshot_and_history_across_uncommitted_hops() {
+        let mut state = test_state();
+        let (page, title, icon) = (
+            "https://example.com/downloads",
+            "Example App — Downloads",
+            "https://cdn.example.com/assets/logo.svg",
+        );
+        let hop1 = "https://github.com/org/repo/releases/latest/download/app.exe";
+        let hop2 = "https://github.com/org/repo/releases/download/v2.0/app.exe";
+        let tab_id = seed_download_tab(&mut state, page, title, Some(icon));
+        {
+            let tab = state.tab_manager.get_tab_mut(&tab_id).unwrap();
+            tab.back_stack = vec!["https://example.com/".to_string()];
+            tab.forward_stack = vec!["https://example.com/docs".to_string()];
+        }
+
+        start_uncommitted_nav(&mut state, &tab_id, hop1, true);
+        start_uncommitted_nav(&mut state, &tab_id, hop2, true);
+        let outcome = super::resolve_download_nav(&mut state, &tab_id, hop2, page);
+        assert!(matches!(
+            outcome,
+            super::DownloadNavOutcome::Restored { .. }
+        ));
+
+        let tab = state.tab_manager.get_tab(&tab_id).unwrap();
+        assert_eq!(tab.url, page);
+        assert_eq!(tab.title, title);
+        assert_eq!(tab.favicon.as_deref(), Some(icon));
+        assert_eq!(tab.back_stack, vec!["https://example.com/"]);
+        assert_eq!(tab.forward_stack, vec!["https://example.com/docs"]);
+    }
+
+    #[test]
+    fn download_nav_same_url_preserves_existing_title_and_favicon() {
+        let mut state = test_state();
+        let (page, title, icon) = (
+            "https://github.com/org/repo/releases",
+            "Releases · org/repo",
+            "https://github.githubassets.com/favicons/favicon.svg",
+        );
+        let tab_id = seed_download_tab(&mut state, page, title, Some(icon));
+        state.tab_manager.set_tab_loading(&tab_id, true);
+
+        let outcome = super::resolve_download_nav(&mut state, &tab_id, page, page);
+        assert!(matches!(
+            outcome,
+            super::DownloadNavOutcome::Restored { .. }
+        ));
+
+        let tab = state.tab_manager.get_tab(&tab_id).unwrap();
+        assert_eq!(tab.url, page);
+        assert_eq!(tab.title, title);
+        assert_eq!(tab.favicon.as_deref(), Some(icon));
+    }
+
+    #[test]
+    fn download_nav_strips_tracking_params_from_download_url() {
+        let mut state = test_state();
+        let page = "https://example.com/downloads";
+        let clean_dl = "https://github.com/org/repo/releases/download/v1.0/app.exe";
+        let tracked_dl =
+            "https://github.com/org/repo/releases/download/v1.0/app.exe?utm_source=site";
+        let tab_id = seed_download_tab(&mut state, page, "Downloads", None);
+
+        // No snapshot: exercises the direct same_nav(&tab.url, &clean_url) fallback path.
+        state.tab_manager.visit_tab(&tab_id, clean_dl, "");
+        state.tab_manager.set_tab_loading(&tab_id, false);
+        state
+            .tab_manager
+            .get_tab_mut(&tab_id)
+            .unwrap()
+            .back_stack
+            .clear();
+
+        let outcome = super::resolve_download_nav(&mut state, &tab_id, tracked_dl, page);
+        assert!(matches!(
+            outcome,
+            super::DownloadNavOutcome::Restored { .. }
+        ));
+        assert_eq!(state.tab_manager.get_tab(&tab_id).unwrap().url, page);
+    }
+
+    #[test]
+    fn download_nav_ignores_in_page_download_on_settled_http_blob_and_data_tabs() {
+        let mut state = test_state();
+        let dl = "https://github.com/org/repo/releases/download/v1.0/app.exe";
+        for source in [
+            "https://example.com/downloads",
+            "blob:https://example.com/550e8400-e29b-41d4-a716-446655440000",
+            "data:application/pdf;base64,JVBERi0=",
+        ] {
+            let tab_id = seed_download_tab(&mut state, source, "Preview", None);
+            let outcome = super::resolve_download_nav(&mut state, &tab_id, dl, source);
+            assert_eq!(outcome, super::DownloadNavOutcome::Ignore);
+            assert_eq!(state.tab_manager.get_tab(&tab_id).unwrap().url, source);
+        }
+    }
+
+    #[test]
+    fn download_nav_closes_empty_handoff_tab_even_after_abort() {
+        let mut state = test_state();
+        let dl = "https://github.com/org/repo/releases/download/v1.0/app.exe";
+        let redirected = "https://release-assets.githubusercontent.com/files/app.exe";
+        let tab_id = state.tab_manager.new_tab(Some(dl)).id.clone();
+        state.tab_manager.set_tab_loading(&tab_id, false);
+
+        let outcome = super::resolve_download_nav(&mut state, &tab_id, redirected, "about:blank");
+        assert!(matches!(
+            outcome,
+            super::DownloadNavOutcome::CloseTab { .. }
+        ));
+    }
+
+    #[test]
+    fn download_nav_back_to_newtab_even_after_abort_and_multi_hop() {
+        let mut state = test_state();
+        let hop1 = "https://github.com/org/repo/releases/latest/download/app.exe";
+        let hop2 = "https://github.com/org/repo/releases/download/v2.0/app.exe";
+        let redirected = "https://release-assets.githubusercontent.com/files/app.exe";
+        let tab_id = state.tab_manager.new_tab(Some("neura://newtab")).id.clone();
+
+        start_uncommitted_nav(&mut state, &tab_id, hop1, true);
+        start_uncommitted_nav(&mut state, &tab_id, hop2, false);
+
+        let outcome = super::resolve_download_nav(&mut state, &tab_id, redirected, "");
+        assert!(matches!(
+            outcome,
+            super::DownloadNavOutcome::BackToInternal { .. }
+        ));
+        assert_eq!(
+            state.tab_manager.get_tab(&tab_id).unwrap().back_stack,
+            vec!["neura://newtab"]
+        );
+    }
+
+    #[test]
+    fn download_nav_restores_across_consecutive_downloads() {
+        let mut state = test_state();
+        let (page, title, icon) = (
+            "https://example.com/downloads",
+            "Example App — Downloads",
+            "https://cdn.example.com/assets/logo.svg",
+        );
+        let tab_id = seed_download_tab(&mut state, page, title, Some(icon));
+
+        for file in [
+            "https://github.com/org/repo/releases/download/v1.0/one.zip",
+            "https://github.com/org/repo/releases/download/v1.0/two.zip",
+        ] {
+            start_uncommitted_nav(&mut state, &tab_id, file, true);
+            let outcome = super::resolve_download_nav(&mut state, &tab_id, file, page);
+            assert!(matches!(
+                outcome,
+                super::DownloadNavOutcome::Restored { .. }
+            ));
+
+            let tab = state.tab_manager.get_tab(&tab_id).unwrap();
+            assert_eq!(tab.url, page);
+            assert_eq!(tab.title, title);
+            assert_eq!(tab.favicon.as_deref(), Some(icon));
+            assert!(tab.back_stack.is_empty());
+        }
     }
 }

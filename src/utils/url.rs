@@ -92,8 +92,10 @@ pub fn clean_tracking_url(raw: &str) -> String {
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
 
-    parsed.query_pairs_mut().clear();
-    {
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        parsed.query_pairs_mut().clear();
         let mut pairs = parsed.query_pairs_mut();
         for (k, v) in kept {
             pairs.append_pair(&k, &v);
@@ -192,5 +194,11 @@ mod tests {
     fn clean_tracking_keeps_clean_url_same() {
         let url = "https://example.com/search?q=a%26b";
         assert_eq!(clean_tracking_url(url), url);
+    }
+
+    #[test]
+    fn clean_tracking_removes_empty_query_delimiter() {
+        let url = "https://example.com/file.exe?utm_source=site";
+        assert_eq!(clean_tracking_url(url), "https://example.com/file.exe");
     }
 }
