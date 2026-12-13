@@ -174,6 +174,16 @@ fn build_content_webview_once(
                 return;
             }
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
+                if value["cmd"] == "media_hover" {
+                    if !MEDIA_ENABLED.load(Ordering::Acquire) { return; }
+                    if let Ok(hover) = serde_json::from_value(value["hover"].clone()) {
+                        let _ = proxy_ipc.send_event(AppEvent::MediaHover {
+                            tab_id: tab_id_ipc.clone(),
+                            hover,
+                        });
+                    }
+                    return;
+                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("open_in_new_tab") {
                     let url = value
                         .get("url")
@@ -629,6 +639,9 @@ fn build_content_webview_once(
     {
         attach_process_failed_handler(&wv, proxy.clone(), tab_id.to_string(), incognito);
         attach_navigation_handler(&wv, proxy.clone(), tab_id.to_string());
+        if !tab_id.starts_with("__app__:") {
+            attach_media_document_handler(&wv);
+        }
         if !incognito {
             attach_csp_translate_check(&wv, proxy.clone());
         }
@@ -701,11 +714,33 @@ fn run_in_core(
     user_gesture: bool,
     done: impl FnOnce(String) + 'static,
 ) -> windows::core::Result<()> {
+    evaluate_in_core(core, js, user_gesture, false, done)
+}
+
+#[cfg(windows)]
+fn resolve_player(
+    wv: &WebView, js: &str, user_gesture: bool, done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
+    evaluate_in_core(&unsafe { wv.controller().CoreWebView2() }?, js, user_gesture, true, done)
+}
+
+#[cfg(not(windows))]
+use run_in_page as resolve_player;
+
+#[cfg(windows)]
+fn evaluate_in_core(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    js: &str,
+    user_gesture: bool,
+    await_promise: bool,
+    done: impl FnOnce(String) + 'static,
+) -> windows::core::Result<()> {
     let (method, _method_wide) = pcwstr("Runtime.evaluate");
     // returnByValue also keeps DevTools from holding on to returned objects.
     let params = serde_json::json!({
         "expression": js,
         "userGesture": user_gesture,
+        "awaitPromise": await_promise,
         "returnByValue": true,
     });
     let (params, _params_wide) = pcwstr(&params.to_string());

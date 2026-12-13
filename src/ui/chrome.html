@@ -568,6 +568,22 @@ button,input,select,textarea{font-family:var(--font)}
   background:transparent;
 }
 
+#media-download:not([hidden]){
+  position:absolute;display:grid;place-items:center;z-index:50;appearance:none;
+  width:28px;height:28px;padding:0;border:0;cursor:pointer;border-radius:14px;
+  background:rgba(17,18,22,.76);color:#fff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
+  transition:background-color 140ms ease,color 140ms ease;
+}
+#media-download svg{pointer-events:none;transition:transform 140ms ease}
+#media-download:is(:hover,:focus-visible){
+  background-color:#f9fafb;color:#16181d;box-shadow:none;
+}
+#media-download:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#media-download:active svg{transform:translateY(1px)}
+@media(prefers-reduced-motion:reduce){
+  #media-download:not([hidden]),#media-download svg{transition:none}
+}
 #ai-sidebar{
   display:none;
   flex-direction:column;
@@ -3447,6 +3463,13 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   transition:background var(--transition),color var(--transition);
 }
 .dl-clear-btn:hover{color:var(--text);background:var(--bg-hover)}
+#media-choices{overflow-y:auto;min-height:0;padding:6px;scrollbar-width:thin}
+#media-choices button{display:flex;align-items:center;width:100%;padding:9px 10px;gap:10px;text-align:left;color:var(--text);border:0;border-radius:8px;background:transparent;font-size:12px;cursor:pointer}
+#media-choices button:hover,#media-choices button:focus-visible{background:var(--bg-hover)}
+#media-choices button span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#media-choices small{display:block;margin-top:3px;color:var(--text-muted);font-size:11px}
+#media-choices p{padding:16px 10px;font-size:12px;line-height:1.5;color:var(--text-muted)}
+#media-choices:not([hidden]) ~ #dl-panel-list{display:none}
 #dl-panel-list{
   overflow-y:auto;flex:1;min-height:0;padding:6px;
   scrollbar-width:thin;scrollbar-color:var(--border) transparent;
@@ -4876,9 +4899,11 @@ svg{display:block;flex-shrink:0}
   <div class="dl-panel-head">
     <span class="dl-panel-head-title">Downloads</span>
     <div class="dl-panel-head-right">
+      <button id="dl-media-btn" class="dl-clear-btn" hidden>Page media</button>
       <button id="dl-clear-btn" class="dl-clear-btn" onclick="send('ClearDownloads')" title="Clear all">Clear all</button>
     </div>
   </div>
+  <div id="media-choices" aria-live="polite" hidden></div>
   <div id="dl-panel-list"></div>
   <div class="dl-panel-foot">
     <a onclick="closeDownloadPanel();openSettings('downloads')">
@@ -5216,6 +5241,11 @@ svg{display:block;flex-shrink:0}
 
 <!-- CONTENT AREA -->
 <div id="content-area">
+  <button id="media-download" type="button" aria-label="Download media" hidden>
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M8 2v8.5M4 6.75l4 4 4-4M3 14h10"/>
+    </svg>
+  </button>
   <div id="newtab-placeholder">
     <div id="newtab-bg"></div>
     <div class="newtab-shell">
@@ -5578,6 +5608,13 @@ svg{display:block;flex-shrink:0}
             <div class="toggle-desc" id="current-ask-download">Get prompted each time you download something</div>
           </div>
           <div class="toggle-switch" id="toggle-ask-download" onclick="toggleSetting('ask_download')"></div>
+        </div>
+        <div class="settings-toggle">
+          <div class="settings-toggle-info">
+            <div class="toggle-title">Show media download button</div>
+            <div class="toggle-desc">Hover to download video or audio. Right-click for stream quality. Turning this off also disables Page media and media detection.</div>
+          </div>
+          <div class="toggle-switch" id="toggle-media-download-button" onclick="toggleSetting('media_download_button')"></div>
         </div>
       </div>
 
@@ -7542,6 +7579,13 @@ window.__neura = {
     updateMoreMenuZoom();
     const tabChanged = Object.prototype.hasOwnProperty.call(s, 'active_tab_id') && s.active_tab_id !== prevTab;
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
+    const mediaOff = state.settings?.downloads?.media_download_button === false;
+    if (tabChanged || urlChanged || mediaOff) {
+      hideMediaDownload();
+      resetMediaChoices();
+    }
+    const hideList = mediaOff || !/^https?:/i.test(state.active_url);
+    if (mediaListButton.hidden !== hideList) mediaListButton.hidden = hideList;
     if (findOpen && (tabChanged || urlChanged)) closeFindBar(true, prevTab || findLastTabId);
     if (tabChanged || urlChanged) translateLang = null;
     if (tabChanged || urlChanged) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
@@ -7970,6 +8014,15 @@ window.__neura = {
     refreshMoreAttention();
   },
   showContextMenu(data) { showBrowserContextMenu(data); },
+  mediaHover(tabId, hover, idm) { showMediaDownload(tabId, hover, idm); },
+  mediaChoices(tabId, token, items) { renderMediaChoices(tabId, token, items); },
+  mediaNotice(message, type) {
+    const container = document.getElementById('toast-container');
+    toast(message, type);
+    setChromeOverlayForEl('media-notice', container);
+    clearTimeout(mediaNoticeTimer);
+    mediaNoticeTimer = setTimeout(() => clearChromeOverlay('media-notice'), 3500);
+  },
   applyClipboardPaste(text) { applyClipboardPaste(text); },
   setAiSessions(list) { setAiSessions(list); },
   showAiConversation(messages) { showAiConversation(messages); },
@@ -10765,6 +10818,7 @@ function populateSettingsPanel() {
   setInputValue('set-homepage', cleanSettingValue('homepage', visibleSetting('homepage', s.homepage)));
   setInputValue('set-download-path', cleanSettingValue('download_path', visibleSetting('download_path', dl.default_folder)));
   setToggleEl('toggle-ask-download', dl.ask_where_to_save !== false);
+  setToggleEl('toggle-media-download-button', dl.media_download_button !== false);
   updateGeneralSettingsReadout();
   const modeMap = {expanded:'expanded', compact:'compact', auto_hide:'auto_hide'};
   setSelectValue('set-sidebar-mode', modeMap[app.sidebar_mode] || 'expanded');
@@ -15010,6 +15064,7 @@ function populateRegionSettings() {
 // SETTINGS
 // ============================================================
 function openSettings(section='general') {
+  hideMediaDownload();
   send('CaptureBlurBackdrop');
   send('OpenSettings');
   document.getElementById('settings-overlay').classList.add('open');
@@ -17352,6 +17407,7 @@ function cancelDownloadPeek() {
 
 function closeDownloadPanel() {
   clearTimeout(_dlPeekTimer);
+  resetMediaChoices();
   const panel = document.getElementById('download-panel');
   panel.classList.remove('open', 'dl-peek');
   panel.dataset.peek = '0';
@@ -17388,9 +17444,155 @@ function flashDownloadReview() {
   cancelDownloadPeek();
 }
 
-// A press landed in the live web page (relayed by the content WebView). Close the
-// download panel — it's clipped to its own rect, so the page never received the chrome's
-// own document-level click handler that would otherwise dismiss it.
+// Only chrome can dispatch DownloadMedia. The player supplies position and a
+// short-lived reference, never markup, commands, paths or executable names.
+const mediaButton = document.getElementById('media-download');
+let mediaCandidate = null, mediaLeaveTimer, mediaNoticeTimer;
+const mediaList = document.getElementById('media-choices');
+const mediaListButton = document.getElementById('dl-media-btn');
+let mediaRequest = null;
+function resetMediaChoices() {
+  if (!mediaRequest) return;
+  mediaRequest = null;
+  mediaList.hidden = true;
+  mediaList.replaceChildren();
+  mediaListButton.textContent = 'Page media';
+  document.getElementById('dl-clear-btn').hidden = false;
+  document.querySelector('#download-panel .dl-panel-head-title').textContent = 'Downloads';
+  _syncDownloadOverlay();
+}
+function requestMediaChoices(candidate, action) {
+  if (state.settings?.downloads?.media_download_button === false) return;
+  hideMediaDownload();
+  openDownloadPanel(false);
+  mediaRequest = {...candidate, action};
+  mediaList.hidden = false;
+  mediaListButton.textContent = 'Back';
+  document.getElementById('dl-clear-btn').hidden = true;
+  document.querySelector('#download-panel .dl-panel-head-title').textContent =
+    action === 'list' ? 'Page media' : 'Choose quality';
+  mediaList.innerHTML = action === 'list' ? '<p>Finding media…</p>' : '<p>Checking available resolutions…</p>';
+  _syncDownloadOverlay();
+  send('DownloadMedia', mediaRequest);
+}
+mediaListButton.addEventListener('click', () => {
+  if (mediaRequest) resetMediaChoices();
+  else requestMediaChoices({tab_id:state.active_tab_id, token:0}, 'list');
+});
+function renderMediaChoices(tabId, token, items) {
+  if (!mediaRequest || mediaRequest.tab_id !== tabId || mediaRequest.token !== token) return;
+  const listing = mediaRequest.action === 'list';
+  mediaList.replaceChildren();
+  function row(title, detail, ref, action) {
+    const b = document.createElement('button');
+    const name = document.createElement('span');
+    name.textContent = title;
+    if (detail) {
+      const info = document.createElement('small');
+      info.textContent = detail;
+      name.append(info);
+    }
+    b.append(name, mediaButton.querySelector('svg').cloneNode(true));
+    b.onclick = () => {
+      if (action === 'qualities') {
+        requestMediaChoices({tab_id:tabId,token:ref}, action);
+        return;
+      }
+      closeDownloadPanel();
+      send('DownloadMedia', {tab_id:tabId, token:ref, action});
+    };
+    mediaList.append(b);
+  }
+  if (Array.isArray(items)) {
+    for (const entry of items.slice(0,100)) {
+      if (listing && Number.isInteger(entry?.token) && typeof entry.name === 'string') {
+        const stream = entry.kind === 'Stream';
+        if (stream && privateTrustWorkspace()) continue;
+        row(entry.name, entry.kind + ' · ' + entry.host, entry.token, stream ? 'qualities' : 'save');
+      } else if (!listing && Number.isInteger(entry)) {
+        row(entry + 'p', '', token, {height:entry});
+      }
+    }
+  }
+  if (!mediaList.childElementCount) {
+    const text = document.createElement('p');
+    text.textContent = typeof items === 'string' ? items : listing ?
+      'No media files found. Try playing a video first.' : 'No alternate resolutions found.';
+    mediaList.append(text);
+  }
+  if (!listing) row('Automatic', 'Prefer MP4', token, 'save');
+  _syncDownloadOverlay();
+}
+function hideMediaDownload() {
+  clearTimeout(mediaLeaveTimer);
+  if (!mediaCandidate) return;
+  mediaCandidate = null;
+  document.removeEventListener('pointerover', leaveMediaButton, true);
+  window.removeEventListener('resize', hideMediaDownload);
+  window.removeEventListener('blur', hideMediaDownload);
+  mediaButton.hidden = true;
+  clearChromeOverlay('media-download');
+}
+function showMediaDownload(tabId, hover, idm) {
+  if (tabId !== state.active_tab_id) return;
+  clearTimeout(mediaLeaveTimer);
+  if (!hover) {
+    // Give the sibling WebView one pointer transition to enter the circle.
+    mediaLeaveTimer = setTimeout(() => {
+      if (!mediaButton.matches(':hover')) hideMediaDownload();
+    }, 80);
+    return;
+  }
+  if (state.settings?.downloads?.media_download_button === false ||
+      document.getElementById('settings-overlay').classList.contains('open')) return;
+  const zoom = activeZoomLevel(), area = mediaButton.parentElement;
+  const right = Math.min(area.clientWidth, hover.right * zoom);
+  const top = hover.top * zoom;
+  const y = hover.audio && top >= 30 ? top - 28 : top + 12;
+  if (right < 44 || hover.width * zoom < 44 || y < 0 || y + 28 > area.clientHeight) return hideMediaDownload();
+  idm = idm && !hover.stream;
+  mediaButton.dataset.idm = String(idm);
+  mediaButton.dataset.stream = String(hover.stream && !privateTrustWorkspace());
+  mediaButton.title = idm ? 'Download with Ventus · Right-click for Internet Download Manager' :
+    mediaButton.dataset.stream === 'true' ? 'Download video · Right-click for quality' : 'Download media';
+  if (!mediaCandidate) {
+    document.addEventListener('pointerover', leaveMediaButton, true);
+    window.addEventListener('resize', hideMediaDownload);
+    window.addEventListener('blur', hideMediaDownload);
+  }
+  mediaCandidate = {tab_id:tabId, token:hover.token};
+  mediaButton.hidden = false;
+  mediaButton.style.left = Math.max(0, right - mediaButton.offsetWidth - 12) + 'px';
+  mediaButton.style.top = y + 'px';
+  setChromeOverlayForEl('media-download', mediaButton);
+}
+mediaButton.addEventListener('click', e => {
+  if (!e.isTrusted || !mediaCandidate) return;
+  send('DownloadMedia', {...mediaCandidate, action:'save'});
+  hideMediaDownload();
+});
+mediaButton.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.isTrusted || !mediaCandidate) return;
+  const candidate = mediaCandidate;
+  const items = [{label:'Download with Ventus', action:()=>send('DownloadMedia', {...candidate, action:'save'})}];
+  if (mediaButton.dataset.stream === 'true') {
+    items.push({label:'Choose quality…', action:()=>requestMediaChoices(candidate, 'qualities')});
+  }
+  if (mediaButton.dataset.idm === 'true') {
+    items.push({label:'Send URL to Internet Download Manager', action:()=>send('DownloadMedia', {...candidate, action:'idm'})});
+  }
+  hideMediaDownload();
+  showContextMenu(e.clientX, e.clientY, items);
+});
+mediaButton.addEventListener('pointerenter', () => clearTimeout(mediaLeaveTimer));
+mediaButton.addEventListener('pointerleave', hideMediaDownload);
+function leaveMediaButton(e) {
+  if (mediaCandidate && !mediaButton.contains(e.target)) hideMediaDownload();
+}
+
+// The page receives presses outside the clipped chrome popovers.
 function onContentPointerDown() {
   if (_activeFolderId) closeFolderModal();
   closeChromePopovers(null);

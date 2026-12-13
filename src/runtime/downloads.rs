@@ -351,6 +351,124 @@ fn start_download(
     ));
 }
 
+const MEDIA_SCRIPT: &str = include_str!("../ui/media-download.js");
+static MEDIA_ENABLED: AtomicBool = AtomicBool::new(false);
+
+// A document-ready callback lets existing WebViews follow settings on future
+// navigations without injecting even a bootstrap script into disabled pages.
+#[cfg(windows)]
+fn attach_media_document_handler(view: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use wv2core::Interface;
+    let Ok(core) = (unsafe { view.controller().CoreWebView2() }) else { return };
+    let Ok(webview) = core.cast::<ICoreWebView2_2>() else { return };
+    let handler = webview2_com::DOMContentLoadedEventHandler::create(Box::new(|sender, _| {
+        if MEDIA_ENABLED.load(Ordering::Acquire) {
+            if let Some(core) = sender {
+                let _ = run_in_core(&core, MEDIA_SCRIPT, false, |_| {});
+            }
+        }
+        Ok(())
+    }));
+    unsafe { let _ = webview.add_DOMContentLoaded(&handler, &mut Default::default()); }
+}
+
+fn sync_media_setting(enabled: bool, views: &HashMap<String, WebView>, probe: &mut Option<tokio::task::JoinHandle<()>>) {
+    if MEDIA_ENABLED.load(Ordering::Acquire) == enabled { return; }
+    MEDIA_ENABLED.store(enabled, Ordering::Release);
+    if let Some(job) = probe.take() { job.abort(); }
+    for view in views.values() {
+        eval_page(view, if enabled { MEDIA_SCRIPT } else { "window.__ventusDownloadMedia?.dispose?.()" });
+    }
+}
+
+// Never look up executables in a page-provided directory, the CWD or PATH.
+fn idm_path() -> Option<&'static std::path::Path> {
+    static IDM: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    IDM.get_or_init(|| {
+        ["ProgramFiles(x86)", "ProgramFiles"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|dir| std::path::PathBuf::from(dir).join("Internet Download Manager").join("IDMan.exe"))
+            .find(|path| path.is_absolute() && path.is_file())
+    }).as_deref()
+}
+
+fn start_media_download(
+    state: &AppState,
+    url: String,
+    action: MediaAction,
+    stream: bool,
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    let Some(mut source) = browser::trust::web_url(&url).filter(|_| url.len() <= 16384) else {
+        let _ = proxy.send_event(AppEvent::MediaError("This media is no longer available."));
+        return;
+    };
+    source.set_fragment(None);
+    if state.settings.privacy.https_only && state.trust.lock().unwrap().upgrade(source.as_str()).is_some() {
+        let _ = proxy.send_event(AppEvent::MediaError("An HTTPS media link is required."));
+        return;
+    }
+    if action == MediaAction::Idm {
+        // Explicit opt-in per click. IDM owns its dialog, transfer and history.
+        if !idm_path().is_some_and(|exe| {
+            std::process::Command::new(exe).arg("/d").arg(source.as_str()).spawn().is_ok()
+        }) {
+            let _ = proxy.send_event(AppEvent::MediaError("Internet Download Manager could not start."));
+        }
+        return;
+    }
+    let prefs = download_prefs_from_settings(&state.settings);
+    let proxy = proxy.clone();
+    let id = uuid::Uuid::new_v4().to_string();
+    let ctl = browser::accel_download::AccelControl::new();
+    #[cfg(windows)]
+    ACCEL_DOWNLOADS.with(|m| m.borrow_mut().insert(id.clone(), ctl.clone()));
+    rt.spawn(async move {
+        if stream {
+            let height = if let MediaAction::Height(h) = action { Some(h) } else { None };
+            match browser::media_stream::open(&source, height).await {
+                Ok(input) => {
+                    let name = input.filename();
+                    let overwrite = prefs.ask;
+                    let target = tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs)).await;
+                    if let Ok(Some(target)) = target {
+                        if !ctl.cancel.load(Ordering::Relaxed) {
+                            input.save(source, target, overwrite, id, ctl, proxy).await;
+                            return;
+                        }
+                    }
+                }
+                Err(msg) => { let _ = proxy.send_event(AppEvent::MediaError(msg)); }
+            }
+            let _ = proxy.send_event(AppEvent::DownloadDone {
+                id, success: false, canceled: true, path: None, review: None,
+            });
+            return;
+        }
+        // Cross-origin <a download> navigates instead. Stream a public media response
+        // without passing the page's credentials, cookies or referrer to another site.
+        let media = browser::accel_download::open_media(source, &browser_user_agent()).await;
+        if let Some((response, name)) = media {
+            let overwrite = prefs.ask;
+            let target = tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs)).await;
+            if let Ok(Some(target)) = target {
+                if !ctl.cancel.load(Ordering::Relaxed) {
+                    browser::accel_download::run_media(response, target, overwrite, id, ctl, proxy).await;
+                    return;
+                }
+            }
+        } else {
+            let _ = proxy.send_event(AppEvent::MediaError("The host did not return a downloadable media file."));
+        }
+        let _ = proxy.send_event(AppEvent::DownloadDone {
+            id, success: false, canceled: true, path: None, review: None,
+        });
+    });
+}
+
 fn resolve_download_target(
     default_name: &str,
     prefs: &DownloadPrefs,

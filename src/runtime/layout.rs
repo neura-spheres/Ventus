@@ -2391,12 +2391,16 @@ fn sync_chrome_clip(
 ) {
     #[cfg(windows)]
     if let Some(hwnd) = chrome_hwnd {
-        let popup_rects = state
-            .suggestion_overlay_rects
-            .values()
-            .map(|rect| rect.to_physical(layout.scale_factor))
-            .collect::<Vec<_>>();
-        let mut floating_rects = popup_rects.clone();
+        // The media control needs a clickable region but no floating menu shadow.
+        let mut floating_rects = Vec::with_capacity(state.suggestion_overlay_rects.len() + 2);
+        let mut popup_rects = Vec::new();
+        for (owner, rect) in &state.suggestion_overlay_rects {
+            let physical = rect.to_physical(layout.scale_factor);
+            floating_rects.push(physical);
+            if owner != "media-download" {
+                popup_rects.push(physical);
+            }
+        }
         floating_rects.extend(layout.devtools_header.map(|rect| PhysicalClipRect {
             x: rect.x,
             y: rect.y,

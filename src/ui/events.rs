@@ -39,9 +39,35 @@ pub enum PageTextEdit {
     SelectAll,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAction {
+    Save,
+    Idm,
+    List,
+    Qualities,
+    Height(u32),
+}
+
+/// Page coordinates only. A content message cannot authorize a download.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaHover {
+    pub token: u32,
+    pub right: f64,
+    pub top: f64,
+    pub width: f64,
+    pub audio: bool,
+    pub stream: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ChromeCommand {
+    DownloadMedia {
+        tab_id: String,
+        token: u32,
+        action: MediaAction,
+    },
     Navigate {
         url: String,
     },
@@ -568,6 +594,7 @@ impl ChromeCommand {
             | ChromeCommand::ContentPointerDown
             | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
+            ChromeCommand::DownloadMedia { .. } => Some("download_media"),
             ChromeCommand::NavigateFromOverlay { .. } => Some("navigate_overlay"),
             ChromeCommand::EditTrust { .. } => Some("edit_trust"),
             ChromeCommand::OpenCompatibility { .. } => Some("open_compatibility"),
@@ -733,6 +760,23 @@ impl ChromeCommand {
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
+    MediaHover {
+        tab_id: String,
+        hover: Option<MediaHover>,
+    },
+    MediaSource {
+        tab_id: String,
+        url: String,
+        token: u32,
+        action: MediaAction,
+        stream: bool,
+    },
+    MediaChoices {
+        tab_id: String,
+        token: u32,
+        choices: serde_json::Value,
+    },
+    MediaError(&'static str),
     Chrome(ChromeCommand),
     ChromeLoadStarted,
     ChromeReady,
@@ -1275,6 +1319,10 @@ impl AppEvent {
             AppEvent::DownloadPaused { .. } => "download_paused",
             AppEvent::DownloadResume { .. } => "download_resume",
             AppEvent::DownloadRequested { .. } => "download_requested",
+            AppEvent::MediaHover { .. } => "media_hover",
+            AppEvent::MediaSource { .. } => "media_source",
+            AppEvent::MediaChoices { .. } => "media_choices",
+            AppEvent::MediaError(_) => "media_error",
             AppEvent::DownloadReady { .. } => "download_ready",
             AppEvent::DownloadNavigation { .. } => "download_navigation",
             AppEvent::AbortedNavRetry { .. } => "aborted_nav_retry",

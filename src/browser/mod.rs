@@ -2,6 +2,7 @@ pub mod accel_download;
 pub mod cookie_manager;
 pub mod downloads;
 pub mod extensions;
+pub mod media_stream;
 pub mod navigation;
 pub mod omnibox;
 pub mod search_engine;

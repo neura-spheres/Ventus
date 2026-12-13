@@ -861,6 +861,7 @@ mod shortcut_tests {
             r#"{"cmd":"switch_tab_offset","delta":1}"#,
             r#"{"cmd":"open_history_panel"}"#,
             r#"{"cmd":"open_downloads_panel"}"#,
+            r#"{"cmd":"download_media","tab_id":"victim","token":7,"action":"idm"}"#,
         ] {
             assert!(!allowed(forged), "{forged}");
         }

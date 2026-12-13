@@ -1,0 +1,511 @@
+"""Debug WebView2 smoke test. Requires Playwright, yt-dlp, ffmpeg and rustc. Uses only loopback media."""
+
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+EXE = Path(__file__).resolve().parents[1] / "target/debug/ventus.exe"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/":
+            mime = "text/html"
+            data = f"""<title>Ventus media fixture</title>
+                <style>body{{margin:50px}}video,audio{{display:block;margin:36px 0}}</style>
+                <video controls width="420" height="210" src="/sample.webm?x=1&y=2"></video>
+                <audio controls src="{self.server.cdn}/tone.wav"></audio>
+                <audio controls controlslist="nodownload" src="/restricted.wav"></audio>""".encode()
+        elif path == "/post":
+            mime = "text/html"
+            data = b'<title>Public fixture</title><video controls src="/public.webm"></video>'
+        elif path.endswith(".webm"):
+            mime, data = "video/webm", self.server.video
+        elif path in self.server.stream:
+            mime = (
+                "video/mp2t"
+                if path.endswith(".ts")
+                else "application/vnd.apple.mpegurl"
+            )
+            data = self.server.stream[path]
+        elif path == "/tile.png":
+            mime, data = "image/png", self.server.image
+        else:
+            mime, data = "audio/wav", self.server.audio
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def exercise(chrome, root, origin, server, receiver):
+    chrome.set_default_timeout(15000)
+    chrome.wait_for_function("window.__neura && state.settings?.downloads")
+    chrome.evaluate("url=>send('Navigate',{url})", origin)
+    for _ in range(300):
+        content = next(
+            (p for p in chrome.context.pages if p.url.startswith(origin)), None
+        )
+        if content:
+            break
+        chrome.wait_for_timeout(100)
+    assert content, "Media fixture did not open"
+    content.wait_for_function(
+        "Array.from(document.querySelectorAll('video,audio')).filter(m=>m.readyState>=1).length===3"
+    )
+    video = content.locator("video")
+    audio = content.locator("audio").first
+    button = chrome.locator("#media-download")
+
+    def hover(player):
+        content.mouse.move(10, 10)
+        chrome.mouse.move(10, 10)
+        button.wait_for(state="hidden")
+        player.hover()
+        button.wait_for()
+        box = button.bounding_box()
+        assert box["width"] == box["height"] == 28
+        assert button.evaluate("b=>getComputedStyle(b).borderRadius") == "14px"
+
+    def save(player, name, data):
+        hover(player)
+        button.click()
+        chrome.wait_for_function(
+            "n=>state.downloads.some(d=>d.filename===n && d.status==='complete')",
+            arg=name,
+        )
+        assert (root / name).read_bytes() == data
+        assert content.url == origin
+        chrome.evaluate("closeDownloadPanel()")
+        print(name, "saved intact", flush=True)
+
+    content.mouse.move(10, 10)
+    content.evaluate(
+        "document.querySelector('video').dispatchEvent(new Event('playing'))"
+    )
+    chrome.wait_for_timeout(250)
+    assert not button.is_visible()
+    hover(video)
+    content.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    chrome.wait_for_timeout(200)
+    assert button.is_visible()
+    content.mouse.move(10, 10)
+    button.wait_for(state="hidden")
+    content.evaluate(
+        "document.querySelector('video').dispatchEvent(new Event('playing'))"
+    )
+    chrome.wait_for_timeout(250)
+    assert not button.is_visible()
+    hover(video)
+    button.hover()
+    content.evaluate("document.dispatchEvent(new PointerEvent('pointerleave'))")
+    chrome.wait_for_timeout(250)
+    assert button.is_visible()
+    chrome.mouse.move(10, 10)
+    button.wait_for(state="hidden")
+    print("Hover only and handoff to the circle passed", flush=True)
+    content.mouse.move(10, 10)
+    content.locator("audio").last.hover()
+    chrome.wait_for_timeout(350)
+    button.wait_for(state="hidden", timeout=2000)
+    hover(video)
+    content.evaluate("""() => {
+        window.ipc.postMessage(JSON.stringify({cmd:'download_media',token:0,tab_id:'',action:'idm'}));
+        document.querySelector('video').controlsList.add('nodownload');
+    }""")
+    button.click()
+    chrome.wait_for_timeout(350)
+    assert not chrome.evaluate("state.downloads.length") and not receiver.exists()
+    content.evaluate(
+        "document.querySelector('video').controlsList.remove('nodownload')"
+    )
+    save(video, "sample.webm", server.video)
+    save(audio, "tone.wav", server.audio)
+    hover(video)
+    button.click(button="right")
+    chrome.get_by_text("Send URL to Internet Download Manager", exact=True).click()
+    for _ in range(100):
+        if receiver.exists():
+            break
+        chrome.wait_for_timeout(50)
+    assert receiver.read_text().splitlines() == ["/d", origin + "sample.webm?x=1&y=2"]
+    assert chrome.evaluate("state.downloads.length") == 2
+    print("IDM handoff passed with a recording executable", flush=True)
+    content.evaluate("""async () => {
+        const img = document.createElement('img');
+        img.src='/tile.png';
+        document.body.append(img);
+        await img.decode();
+        await (await fetch('/unlinked.wav?secret=test')).arrayBuffer();
+    }""")
+    for name, data in [("tile.png", server.image), ("unlinked.wav", server.audio)]:
+        chrome.evaluate("openDownloadPanel(false)")
+        chrome.locator("#dl-media-btn").click()
+        choices = chrome.locator("#media-choices")
+        choice = choices.locator("button", has_text=name)
+        choice.wait_for()
+        assert choice.count() == 1
+        assert (
+            "secret" not in choices.inner_text()
+            and "restricted.wav" not in choices.inner_text()
+        )
+        choice.click()
+        chrome.wait_for_function(
+            "n=>state.downloads.some(d=>d.filename===n && d.status==='complete')",
+            arg=name,
+        )
+        assert (root / name).read_bytes() == data
+        chrome.evaluate("closeDownloadPanel()")
+    print("DOM image and network-only audio saved intact", flush=True)
+    cdp = content.context.new_cdp_session(content)
+
+    def obj(expression):
+        return cdp.send("Runtime.evaluate", {"expression": expression})["result"][
+            "objectId"
+        ]
+
+    props = cdp.send(
+        "Runtime.getProperties", {"objectId": obj("window.__ventusDownloadMedia")}
+    )
+    script = next(
+        p["value"]["value"]["scriptId"]
+        for p in props["internalProperties"]
+        if p["name"] == "[[FunctionLocation]]"
+    )
+
+    def listeners():
+        return sum(
+            e["scriptId"] == script
+            for target in ["window", "document"]
+            for e in cdp.send(
+                "DOMDebugger.getEventListeners", {"objectId": obj(target)}
+            )["listeners"]
+        )
+
+    initial = listeners()
+    assert initial > 0
+    for enabled in (False, True):
+        chrome.evaluate("openSettings('general')")
+        chrome.locator("#toggle-media-download-button").click()
+        chrome.wait_for_function(
+            "v=>state.settings.downloads.media_download_button===v", arg=enabled
+        )
+        chrome.evaluate("closeSettings()")
+        content.wait_for_function("v=>!!window.__ventusDownloadMedia===v", arg=enabled)
+        assert chrome.locator("#dl-media-btn").evaluate("b=>b.hidden") != enabled
+        if not enabled:
+            assert listeners() == 0
+            print(
+                f"Disabled on live tab: {initial} detector listeners reduced to zero",
+                flush=True,
+            )
+            content.reload()
+            content.wait_for_function("document.querySelector('video').readyState>=1")
+            assert content.evaluate("typeof window.__ventusDownloadMedia==='undefined'")
+        with sqlite3.connect(root / "neura.db") as db:
+            saved = db.execute(
+                "SELECT value FROM settings WHERE key='app_settings'"
+            ).fetchone()[0]
+            assert json.loads(saved)["downloads"]["media_download_button"] == enabled
+        content.mouse.move(10, 10)
+        video.hover()
+        chrome.wait_for_timeout(450)
+        assert button.is_visible() == enabled
+    print("Live toggle and persistence passed", flush=True)
+    # A scrolling feed with a separate layer covering the player. The page's
+    # MediaSource cannot itself be saved, but the article has a public permalink.
+    content.evaluate("""() => {
+        document.body.innerHTML = '<article><a href="/post"><time>today</time></a>' +
+          '<div style="position:relative;width:420px;height:220px;margin:50px 0">' +
+          '<video style="width:100%;height:100%;pointer-events:none" controlslist="nodownload"></video>' +
+          '<div id="controls" style="position:absolute;inset:0"></div></div></article>' +
+          '<article style="height:1600px">Another post</article>';
+        const v=document.querySelector('video');
+        v.src=URL.createObjectURL(new MediaSource());
+    }""")
+    controls = content.locator("#controls")
+    hover(controls)
+    before = button.bounding_box()
+    content.evaluate("window.scrollBy(0,45)")
+    chrome.wait_for_function(
+        "top=>Math.abs(document.getElementById('media-download').getBoundingClientRect().top - top + 45)<2",
+        arg=before["y"],
+    )
+    assert button.get_attribute("data-idm") == "false"
+    button.click()
+    chrome.wait_for_function(
+        "url=>state.downloads.some(d=>d.url===url && d.status==='complete')",
+        arg=origin + "post",
+        timeout=45000,
+    )
+    assert (root / "video.webm").read_bytes() == server.video
+    chrome.evaluate("closeDownloadPanel()")
+    print("Scrolling feed, overlaid controls and public stream passed", flush=True)
+    content.evaluate("document.querySelector('article a').href='/quality.m3u8'")
+    hover(controls)
+    button.click(button="right")
+    chrome.get_by_text("Choose quality…", exact=True).click()
+    options = chrome.locator("#media-choices button")
+    options.first.wait_for(timeout=35000)
+    assert options.all_inner_texts()[:2] == ["360p", "180p"], chrome.locator(
+        "#media-choices"
+    ).inner_text()
+    options.get_by_text("180p", exact=True).click()
+    chrome.wait_for_function(
+        "state.downloads.some(d=>d.filename==='video.mp4' && d.status==='complete')",
+        timeout=45000,
+    )
+    probe = json.loads(
+        subprocess.check_output(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_format",
+                "-show_streams",
+                "-of",
+                "json",
+                str(root / "video.mp4"),
+            ]
+        )
+    )
+    assert (
+        "mp4" in probe["format"]["format_name"]
+        and float(probe["format"]["duration"]) >= 1.9
+    )
+    assert {(s["codec_name"], s.get("height")) for s in probe["streams"]} == {
+        ("h264", 180),
+        ("aac", None),
+    }
+    chrome.evaluate("closeDownloadPanel()")
+    print("Selected 180p from 360p/180p, verified H.264 and AAC in MP4", flush=True)
+    content.evaluate("fetch('/alternate.m3u8').then(r=>r.text())")
+    chrome.evaluate("openDownloadPanel(false)")
+    chrome.locator("#dl-media-btn").click()
+    chrome.locator("#media-choices button", has_text="alternate.m3u8").click()
+    chrome.locator("#media-choices button", has_text="Automatic").click(timeout=35000)
+    chrome.wait_for_function(
+        "state.downloads.some(d=>d.url.endsWith('/alternate.m3u8') && d.status==='complete')",
+        timeout=45000,
+    )
+    path = chrome.evaluate(
+        "state.downloads.find(d=>d.url.endsWith('/alternate.m3u8')).local_path"
+    )
+    result = subprocess.check_output(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "json",
+            path,
+        ]
+    )
+    assert {s["codec_name"] for s in json.loads(result)["streams"]} == {"h264", "mp3"}
+    chrome.evaluate("closeDownloadPanel()")
+    print("Automatic stream from Page media retained MP3 audio", flush=True)
+    # A real file Blob should stay in WebView2, even with another player around.
+    content.evaluate("""async () => {
+        const blob=await (await fetch('/sample.webm')).blob();
+        const v=document.querySelector('video');
+        v.removeAttribute('controlslist');
+        v.src=URL.createObjectURL(blob);
+    }""")
+    content.wait_for_function("document.querySelector('video').readyState>=1")
+    hover(controls)
+    button.click()
+    chrome.wait_for_function(
+        "state.downloads.some(d=>d.url.startsWith('blob:') && d.status==='complete')"
+    )
+    path = chrome.evaluate(
+        "state.downloads.find(d=>d.url.startsWith('blob:')).local_path"
+    )
+    assert Path(path).read_bytes() == server.video
+    print("File-backed blob saved intact", flush=True)
+
+
+def run(root, server, pw):
+    with sqlite3.connect(root / "neura.db") as db:
+        db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        settings = {
+            "downloads": {"default_folder": str(root), "ask_where_to_save": False}
+        }
+        db.executemany(
+            "INSERT INTO settings VALUES (?,?)",
+            [("app_settings", json.dumps(settings)), ("onboarding_done", "true")],
+        )
+    db.close()
+    folder = root / "Internet Download Manager"
+    folder.mkdir()
+    (folder / "receiver.rs").write_text(
+        'fn main(){std::fs::write(std::env::current_exe().unwrap().with_file_name("args.txt"),'
+        'std::env::args().skip(1).collect::<Vec<_>>().join("\\n")).unwrap();}'
+    )
+    subprocess.run(["rustc", "receiver.rs", "-o", "IDMan.exe"], cwd=folder, check=True)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = dict(
+        os.environ,
+        VENTUS_DATA_DIR=str(root),
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port}",
+    )
+    env["ProgramFiles(x86)"] = str(root)
+    env["ProgramFiles"] = str(root)
+    proc = subprocess.Popen([EXE, "--new-window"], env=env)
+    try:
+        for _ in range(200):
+            time.sleep(0.25)
+            assert proc.poll() is None
+            try:
+                browser = pw.chromium.connect_over_cdp(
+                    f"http://127.0.0.1:{port}", timeout=1800
+                )
+                break
+            except Exception:
+                pass
+        else:
+            raise RuntimeError("Debug window unavailable")
+        chrome = browser.contexts[0].pages[0]
+        chrome.on("pageerror", lambda err: print(err, flush=True))
+        browser.new_browser_cdp_session().send(
+            "Browser.setDownloadBehavior", {"behavior": "default"}
+        )
+        exercise(
+            chrome,
+            root,
+            f"http://127.0.0.1:{server.server_port}/",
+            server,
+            folder / "args.txt",
+        )
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def make_stream(root):
+    master = "#EXTM3U\n"
+    for h in (180, 360, 144):
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=c=blue:s={h * 16 // 9}x{h}:r=25",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440",
+                "-t",
+                "2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-preset",
+                "ultrafast",
+                "-c:a",
+                "libmp3lame" if h == 144 else "aac",
+                "-f",
+                "hls",
+                "-hls_time",
+                "1",
+                "-hls_list_size",
+                "0",
+                f"{h}.m3u8",
+            ],
+            cwd=root,
+            check=True,
+        )
+        if h == 144:
+            (root / "alternate.m3u8").write_text(
+                '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=144000,RESOLUTION=256x144,CODECS="avc1.42e01e,mp4a.40.34"\n144.m3u8\n'
+            )
+        else:
+            master += f'#EXT-X-STREAM-INF:BANDWIDTH={h * 1000},RESOLUTION={h * 16 // 9}x{h},CODECS="avc1.42e01e,mp4a.40.2"\n{h}.m3u8\n'
+    (root / "quality.m3u8").write_text(master)
+
+
+if __name__ == "__main__":
+    with (
+        tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,
+        ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
+        ThreadingHTTPServer(("127.0.0.1", 0), Handler) as cdn,
+        sync_playwright() as pw,
+    ):
+        root = Path(tmp)
+        make_stream(root)
+        server.stream = {
+            "/" + f.name: f.read_bytes()
+            for f in root.iterdir()
+            if f.suffix in (".ts", ".m3u8")
+        }
+        cdn.stream = {}
+        server.image = subprocess.check_output(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=green:s=32x32",
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "-",
+            ]
+        )
+        for source, name in [
+            ("color=c=blue:s=320x160", "sample.webm"),
+            ("sine=frequency=440", "tone.wav"),
+        ]:
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    source,
+                    "-t",
+                    "2",
+                    str(root / name),
+                ],
+                check=True,
+            )
+        server.video = (root / "sample.webm").read_bytes()
+        server.audio = cdn.audio = (root / "tone.wav").read_bytes()
+        (root / "sample.webm").unlink()
+        (root / "tone.wav").unlink()
+        server.cdn = f"http://127.0.0.1:{cdn.server_port}"
+        for host in (server, cdn):
+            threading.Thread(target=host.serve_forever, daemon=True).start()
+        try:
+            run(root, server, pw)
+        finally:
+            server.shutdown()
+            cdn.shutdown()

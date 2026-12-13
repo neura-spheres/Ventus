@@ -29,7 +29,7 @@ use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 use app::{handle_app_event_inner, tab_zoom, AppState, DownloadCtl, TabAction};
 use storage::{cookie_store, database, migrations, repositories, settings_store};
 use ui::chrome::chrome_html;
-use ui::events::{AppEvent, ChromeCommand};
+use ui::events::{AppEvent, ChromeCommand, MediaAction};
 
 const MOD_CTRL: usize = 1;
 const MOD_SHIFT: usize = 2;
@@ -521,6 +521,11 @@ pub fn run() {
     };
 
     let mut state = AppState::new(conn, settings, &data_dir, device_id, session_id);
+    MEDIA_ENABLED.store(
+        state.settings.downloads.media_download_button,
+        Ordering::Release,
+    );
+    let mut media_probe: Option<tokio::task::JoinHandle<()>> = None;
     #[cfg(windows)]
     set_permission_policy(&state.settings);
     state.chrome_overlay_open = !onboarding_done;

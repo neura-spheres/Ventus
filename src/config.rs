@@ -591,6 +591,7 @@ pub fn clean_doh_url(input: &str) -> Option<String> {
 pub struct DownloadSettings {
     pub default_folder: String,
     pub ask_where_to_save: bool,
+    pub media_download_button: bool,
     pub auto_open: bool,
 }
 
@@ -599,6 +600,7 @@ impl Default for DownloadSettings {
         Self {
             default_folder: String::new(),
             ask_where_to_save: true,
+            media_download_button: true,
             auto_open: false,
         }
     }
@@ -921,6 +923,7 @@ mod tests {
         assert_eq!(settings.homepage, "https://google.com");
         assert_eq!(settings.downloads.default_folder, "");
         assert!(settings.downloads.ask_where_to_save);
+        assert!(settings.downloads.media_download_button);
         assert!(settings.search.suggestions_enabled);
         assert!(settings.privacy.https_only);
         assert!(settings.privacy.block_third_party_cookies);

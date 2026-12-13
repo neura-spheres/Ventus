@@ -1022,6 +1022,11 @@ impl<'a> From<&'a crate::browser::tab::Tab> for TabView<'a> {
 }
 
 pub enum TabAction {
+    DownloadMedia {
+        tab_id: String,
+        token: u32,
+        action: crate::ui::events::MediaAction,
+    },
     ClearCertificateDecisions,
     Create {
         tab_id: String,
@@ -2548,6 +2553,28 @@ pub fn handle_chrome_command(
             Some(TabAction::Create {
                 tab_id,
                 url: resolved,
+            })
+        }
+        ChromeCommand::DownloadMedia {
+            tab_id,
+            token,
+            action,
+        } => {
+            use crate::ui::events::MediaAction;
+            if !state.settings.downloads.media_download_button
+                || state.tab_manager.active_tab_id.as_ref() != Some(&tab_id)
+                || (matches!(
+                    action,
+                    MediaAction::Idm | MediaAction::Qualities | MediaAction::Height(_)
+                ) && state.tab_manager.tab_is_incognito(&tab_id))
+                || matches!(action, MediaAction::Height(h) if !(1..=16384).contains(&h))
+            {
+                return None;
+            }
+            Some(TabAction::DownloadMedia {
+                tab_id,
+                token,
+                action,
             })
         }
         ChromeCommand::ContextMenuSaveImage { url } => Some(TabAction::SaveImageAs { url }),
@@ -5921,6 +5948,13 @@ pub fn handle_app_event_inner(
             ));
             None
         }
+        AppEvent::MediaError(message) => {
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura?.mediaNotice({}, 'error')",
+                serde_json::json!(message)
+            ));
+            None
+        }
         AppEvent::ContentContextMenu {
             tab_id,
             x,
@@ -6650,6 +6684,11 @@ fn handle_save_settings(
                 let path = v.trim().to_string();
                 state.settings.downloads.default_folder = path.clone();
                 let _ = settings_store::set(&state.conn, "download_path", &path);
+            }
+        }
+        "media_download_button" => {
+            if let Some(v) = value.as_bool() {
+                state.settings.downloads.media_download_button = v;
             }
         }
         "ask_download" => {

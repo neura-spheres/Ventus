@@ -223,10 +223,165 @@ pub async fn run(
             });
         }
     };
+    let outcome = fetch(request, ctl, progress).await;
+    finish(outcome, part, source, target, overwrite, id, proxy).await;
+}
+
+// Use a recognized response type for the extension. Neither the page nor
+// Content-Disposition gets to choose a path or executable suffix.
+fn media_filename(url: &url::Url, mime: &str) -> Option<String> {
+    let ext = match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+        "video/mp4" | "video/x-m4v" => "mp4",
+        "video/webm" | "audio/webm" => "webm",
+        "video/ogg" | "audio/ogg" => "ogg",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/mpeg" => "mp3",
+        "audio/aac" => "aac",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/opus" => "opus",
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/avif" => "avif",
+        "image/webp" => "webp",
+        _ => return None,
+    };
+    let file = url.path_segments()?.next_back()?;
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let stem: String = stem
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        .take(80)
+        .collect();
+    let name = match stem.to_ascii_uppercase().as_str() {
+        "" | "CON" | "NUL" | "AUX" | "PRN" => "media",
+        s if s
+            .strip_prefix("COM")
+            .or_else(|| s.strip_prefix("LPT"))
+            .is_some_and(|suffix| suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit()) =>
+        {
+            "media"
+        }
+        _ => &stem,
+    };
+    Some(format!("{name}.{ext}"))
+}
+
+pub async fn open_media(url: url::Url, ua: &str) -> Option<(reqwest::Response, String)> {
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .ok()?
+        .get(url)
+        .header("User-Agent", ua)
+        .header("Accept-Encoding", "identity")
+        .send()
+        .await
+        .ok()?;
+    if response.status() != reqwest::StatusCode::OK
+        || is_encoded(&response)
+        || response.content_length() == Some(0)
+    {
+        return None;
+    }
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?;
+    let name = media_filename(response.url(), mime)?;
+    Some((response, name))
+}
+
+pub async fn run_media(
+    mut response: reqwest::Response,
+    target: PathBuf,
+    overwrite: bool,
+    id: String,
+    ctl: AccelControl,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    let part = super::downloads::part_path(&target, &id);
+    let total = response.content_length();
+    let source = response.url().to_string();
+    let _ = proxy.send_event(AppEvent::DownloadStarted {
+        id: Some(id.clone()),
+        url: source.clone(),
+        filename: target
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: target.to_string_lossy().into_owned(),
+        total,
+    });
+    let transfer = async {
+        let mut file = tokio::fs::File::create(&part).await?;
+        let mut received = 0;
+        let mut last = Instant::now();
+        loop {
+            if ctl.cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Canceled);
+            }
+            if ctl.paused.load(Ordering::Relaxed) {
+                tokio::time::sleep(CONTROL_POLL).await;
+                continue;
+            }
+            let chunk = tokio::select! {
+                _ = tokio::time::sleep(CONTROL_POLL) => continue,
+                chunk = response.chunk() => chunk?,
+            };
+            if let Some(bytes) = chunk {
+                file.write_all(&bytes).await?;
+                received += bytes.len() as u64;
+                if last.elapsed() < PROGRESS_EVERY {
+                    continue;
+                }
+            } else {
+                file.flush().await?;
+                anyhow::ensure!(
+                    received > 0 && total.is_none_or(|n| n == received),
+                    "incomplete media"
+                );
+                let _ = proxy.send_event(AppEvent::DownloadProgress {
+                    id: id.clone(),
+                    received,
+                    total: Some(received),
+                });
+                return Ok::<_, anyhow::Error>(Outcome::Done);
+            }
+            last = Instant::now();
+            let _ = proxy.send_event(AppEvent::DownloadProgress {
+                id: id.clone(),
+                received,
+                total,
+            });
+        }
+    };
+    let outcome = transfer
+        .await
+        .unwrap_or_else(|_| Outcome::Failed("media transfer interrupted".into()));
+    finish(outcome, part, source, target, overwrite, id, proxy).await;
+}
+
+pub(super) async fn finish(
+    outcome: Outcome,
+    part: PathBuf,
+    source: String,
+    target: PathBuf,
+    overwrite: bool,
+    id: String,
+    proxy: EventLoopProxy<AppEvent>,
+) {
     let mut path = None;
     let mut review = None;
     let mut canceled = false;
-    let outcome = match fetch(request, ctl, progress).await {
+    let outcome = match outcome {
         Outcome::Done => {
             mark_from_web(&part, &source);
             let from = part.clone();
@@ -485,6 +640,28 @@ mod tests {
     use tokio::net::TcpListener;
 
     const SIZE: usize = 6 * 1024 * 1024 + 123;
+
+    #[test]
+    fn media_names_use_response_types_and_ignore_query_strings() {
+        let url = url::Url::parse("https://example.test/videos/clip.exe?key=private").unwrap();
+        assert_eq!(
+            media_filename(&url, "Video/MP4; codecs=avc1").as_deref(),
+            Some("clip.mp4")
+        );
+        for mime in [
+            "text/html",
+            "application/octet-stream",
+            "application/dash+xml",
+            "audio/x-mpegurl",
+        ] {
+            assert!(media_filename(&url, mime).is_none());
+        }
+        let url = url::Url::parse("https://example.test/NUL.mp3").unwrap();
+        assert_eq!(
+            media_filename(&url, "audio/mpeg").as_deref(),
+            Some("media.mp3")
+        );
+    }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Server {
