@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" class="workspace-glow">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -338,6 +338,7 @@ button,input,select,textarea{font-family:var(--font)}
   overflow:visible;
   position:relative;
 }
+html:not(.workspace-glow) #top-chrome{border-bottom-color:var(--chrome-border)}
 
 #horizontal-tabs{
   display:none;align-items:center;gap:6px;
@@ -346,6 +347,7 @@ button,input,select,textarea{font-family:var(--font)}
   background:linear-gradient(90deg,color-mix(in srgb,var(--ws-color) 18%,var(--horizontal-tabs-bg)),color-mix(in srgb,var(--ws-color) 6%,var(--horizontal-tabs-bg)) 42%,var(--horizontal-tabs-bg));
   min-width:0;position:relative;z-index:102;overflow:hidden;
 }
+html:not(.workspace-glow) #horizontal-tabs{background:var(--horizontal-tabs-bg)}
 #app.tabs-horizontal #horizontal-tabs{display:flex}
 #app.tabs-horizontal #sidebar{display:none}
 #app.tabs-horizontal #sidebar-toggle-btn,
@@ -389,6 +391,11 @@ button,input,select,textarea{font-family:var(--font)}
   background:linear-gradient(135deg,color-mix(in srgb,var(--ws-color) 25%,var(--horizontal-tabs-bg)),color-mix(in srgb,var(--ws-color) 10%,var(--horizontal-tabs-bg)));
   border-color:color-mix(in srgb,var(--ws-color) 38%,transparent);box-shadow:inset 0 1px 0 var(--soft-btn-bg);
 }
+html:not(.workspace-glow) .horizontal-workspace-btn{
+  border-color:var(--chrome-border);
+  background:var(--soft-btn-bg);
+}
+html:not(.workspace-glow) .horizontal-workspace-btn:is(:hover,.menu-open){background:var(--soft-btn-bg-hover);border-color:var(--border)}
 .horizontal-workspace-btn.menu-open .horizontal-workspace-chevron{opacity:1;transform:rotate(180deg)}
 .horizontal-tab-divider{width:1px;height:20px;background:var(--chrome-border);flex-shrink:0}
 #horizontal-tab-scroll{
@@ -553,6 +560,7 @@ button,input,select,textarea{font-family:var(--font)}
   opacity:1;filter:blur(34px);pointer-events:none;z-index:0;
   transition:background .2s ease,opacity .2s ease;
 }
+html:not(.workspace-glow) #sidebar::after{opacity:0}
 .sidebar-brand,.sb-viewport,.sb-bottom{position:relative;z-index:1}
 /* Non-auto-hide: sidebar is always visible as an overlay */
 #app:not(.sidebar-auto-hide) #sidebar{
@@ -812,6 +820,10 @@ html[data-theme="light"] .va-icon{filter:saturate(1.18) brightness(.88)}
   border-color:var(--ws-color);
   box-shadow:0 0 0 3px rgba(var(--ws-glow-rgb),0.18),0 0 12px rgba(var(--ws-glow-rgb),0.28);
   background:var(--address-fill);
+}
+html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
+  border-color:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-dim);
 }
 #address-bar.suggestions-open,
 #address-bar.suggestions-open:focus-within{
@@ -1660,6 +1672,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .tab-item.active{background:var(--accent-dim)}
 .tab-item.active .tab-title{color:var(--accent-text)}
 #sb-page .tab-item.active{background:rgba(var(--ws-glow-rgb),0.16)}
+html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg-hover)}
 #sb-page .tab-item.active .tab-title{color:var(--text)}
 .tab-drag-active .tab-item.tab-dragging,
 .tab-drag-active .tab-item.tab-shifted{will-change:transform}
@@ -5763,6 +5776,13 @@ svg{display:block;flex-shrink:0}
         </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
+            <div class="toggle-title">Workspace glow</div>
+            <div class="toggle-desc">Tint the tab bar, sidebar, and address bar with the active workspace color</div>
+          </div>
+          <div class="toggle-switch" id="toggle-workspace-glow" onclick="toggleSetting('workspace_glow')"></div>
+        </div>
+        <div class="settings-toggle">
+          <div class="settings-toggle-info">
             <div class="toggle-title">Minimize animations</div>
             <div class="toggle-desc">Disable most transitions and animations across the app</div>
           </div>
@@ -9811,13 +9831,15 @@ function applyTheme() {
   const theme = effectiveTheme();
   const ap = (state.settings && state.settings.appearance) || {};
   const rm = !!ap.reduce_motion;
-  const sig = `${theme}|${rm ? 1 : 0}`;
+  const wsGlow = ap.workspace_glow !== false;
+  const sig = `${theme}|${rm ? 1 : 0}|${wsGlow ? 1 : 0}`;
   if (sig === _lastThemeSig) return;
   _lastThemeSig = sig;
   abRgb = '';
   _abBarBgCacheKey = '';
   document.documentElement.setAttribute('data-theme', theme);
   document.documentElement.classList.toggle('reduce-motion', rm);
+  document.documentElement.classList.toggle('workspace-glow', wsGlow);
   if (Object.values(_chromeOverlayCache).some(v => v && v !== '0')) {
     refreshSuggestionOverlayBounds();
   }
@@ -10908,6 +10930,7 @@ function populateSettingsPanel() {
   setToggleEl('toggle-show-bookmarks-bar', !!app.show_bookmarks_bar);
   setToggleEl('toggle-bookmarks-bar-new-tab-only', !!app.bookmarks_bar_new_tab_only);
   setToggleEl('toggle-show-url', app.show_tab_url !== false);
+  setToggleEl('toggle-workspace-glow', app.workspace_glow !== false);
   setToggleEl('toggle-reduce-motion', !!app.reduce_motion);
   setToggleEl('toggle-compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
   renderToolbarButtonSettings();

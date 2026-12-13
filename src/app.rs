@@ -6743,6 +6743,11 @@ fn handle_save_settings(
                 state.settings.appearance.reduce_motion = v;
             }
         }
+        "workspace_glow" => {
+            if let Some(v) = value.as_bool() {
+                state.settings.appearance.workspace_glow = v;
+            }
+        }
         "font_family" => {
             if let Some(v) = value.as_str() {
                 state.settings.appearance.font_family = match v {

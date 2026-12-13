@@ -130,6 +130,8 @@ pub struct AppearanceSettings {
     pub bookmarks_bar_new_tab_only: bool,
     #[serde(default)]
     pub reduce_motion: bool,
+    #[serde(default = "default_true")]
+    pub workspace_glow: bool,
     pub corner_radius: String,
     pub font_size: String,
     #[serde(default = "default_font_family")]
@@ -157,6 +159,7 @@ impl Default for AppearanceSettings {
             show_bookmarks_bar: false,
             bookmarks_bar_new_tab_only: false,
             reduce_motion: false,
+            workspace_glow: true,
             corner_radius: "soft".to_string(),
             font_size: "medium".to_string(),
             font_family: default_font_family(),
@@ -932,6 +935,7 @@ mod tests {
         assert!(settings.privacy.strict_permissions);
         assert!(!settings.appearance.show_bookmarks_bar);
         assert!(!settings.appearance.bookmarks_bar_new_tab_only);
+        assert!(settings.appearance.workspace_glow);
         assert_eq!(settings.appearance.toolbar_buttons, vec!["ai".to_string()]);
         assert!(matches!(
             settings.appearance.tab_layout,

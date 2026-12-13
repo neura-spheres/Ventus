@@ -494,4 +494,28 @@ mod tests {
         assert!(section_count >= 16);
         assert_eq!(section_count, head_count);
     }
+
+    #[test]
+    fn workspace_glow_setting_is_wired_and_defaults_on() {
+        let settings = crate::config::AppSettings::default();
+        assert!(settings.appearance.workspace_glow);
+
+        let html = chrome_html();
+        for expected in [
+            r#"<html lang="en" data-theme="dark" class="workspace-glow">"#,
+            r#"id="toggle-workspace-glow""#,
+            r#"onclick="toggleSetting('workspace_glow')""#,
+            "html:not(.workspace-glow) #horizontal-tabs{background:var(--horizontal-tabs-bg)}",
+            "html:not(.workspace-glow) #top-chrome{border-bottom-color:var(--chrome-border)}",
+            "html:not(.workspace-glow) #sidebar::after{opacity:0}",
+            "const wsGlow = ap.workspace_glow !== false;",
+            "document.documentElement.classList.toggle('workspace-glow', wsGlow);",
+            "setToggleEl('toggle-workspace-glow', app.workspace_glow !== false);",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing workspace glow setting hook: {expected}"
+            );
+        }
+    }
 }
