@@ -153,6 +153,41 @@ def exercise(chrome, root, origin, server, receiver):
     chrome.mouse.move(10, 10)
     button.wait_for(state="hidden")
     print("Hover only and handoff to the circle passed", flush=True)
+    # Both native browser fullscreen and the site's player fullscreen can
+    # start while the circle still owns a clickable region in the chrome.
+    for player_fullscreen in (True, False):
+        hover(video)
+        if player_fullscreen:
+            video.evaluate("v=>v.requestFullscreen()")
+        else:
+            chrome.evaluate("send('ToggleFullscreen')")
+        chrome.wait_for_function(
+            "document.body.classList.contains('content-fullscreen')"
+        )
+        button.wait_for(state="hidden")
+        content.mouse.move(180, 150)
+        content.mouse.move(235, 170)
+        chrome.wait_for_timeout(300)
+        assert chrome.evaluate("""!mediaCandidate && mediaButton.hidden &&
+            _chromeOverlayCache['media-download'] === '0'""")
+        if player_fullscreen:
+            content.evaluate("document.exitFullscreen()")
+        else:
+            chrome.evaluate("send('ToggleFullscreen')")
+        chrome.wait_for_function(
+            "!document.body.classList.contains('content-fullscreen')"
+        )
+        content.wait_for_function(
+            "!window.__neuraContentFullscreen && !document.fullscreenElement"
+        )
+        hover(video)
+        assert button.bounding_box() == original_box
+        content.mouse.move(10, 10)
+        button.wait_for(state="hidden")
+    print(
+        "Player and browser fullscreen cleared the overlay and restored hover",
+        flush=True,
+    )
     # A sticky header can cover the video even though the video is still in
     # elementsFromPoint. The button must use the visible part of the player.
     content.evaluate("""() => {
@@ -324,6 +359,10 @@ def exercise(chrome, root, origin, server, receiver):
     assert not chrome.locator(".dl-panel-empty:visible").count()
     chrome.wait_for_timeout(3400)
     assert preparing.is_visible() and not chrome.evaluate("state.downloads.length")
+    # Returning the pointer to the page can clear the hover while the native
+    # click is still in flight. The button must retain the original player.
+    content.mouse.move(10, 10)
+    chrome.wait_for_timeout(150)
     content.evaluate("window.releaseMedia()")
     chrome.wait_for_function(
         "state.downloads.some(d=>d.filename==='sample.webm' && d.status==='complete')"
@@ -446,15 +485,24 @@ def exercise(chrome, root, origin, server, receiver):
     # A scrolling feed with a separate layer covering the player. The page's
     # MediaSource cannot itself be saved, but the article has a public permalink.
     content.evaluate("""() => {
-        document.body.innerHTML = '<article><a href="/post"><time>today</time></a>' +
+        document.body.innerHTML = '<article><time>edited</time><section>' +
+          '<a id="post" href="/post"><time>today</time></a>' +
           '<div style="position:relative;width:420px;height:220px;margin:50px 0">' +
           '<video style="width:100%;height:100%;pointer-events:none" controlslist="nodownload"></video>' +
-          '<div id="controls" style="position:absolute;inset:0"></div></div></article>' +
+          '<div id="controls" style="position:absolute;inset:0"></div></div></section></article>' +
           '<article style="height:1600px">Another post</article>';
         const v=document.querySelector('video');
         v.src=URL.createObjectURL(new MediaSource());
     }""")
     controls = content.locator("#controls")
+    # A recycled feed player must not resolve a delayed click to the next post.
+    hover(controls)
+    token = chrome.evaluate("mediaCandidate.token")
+    content.mouse.move(10, 10)
+    button.wait_for(state="hidden")
+    content.evaluate("document.getElementById('post').href='/unrelated'")
+    assert content.evaluate("t=>window.__ventusDownloadMedia(t,'save')", token) is None
+    content.evaluate("document.getElementById('post').href='/post'")
     hover(controls)
     before = button.bounding_box()
     content.evaluate("window.scrollBy(0,45)")
@@ -474,7 +522,23 @@ def exercise(chrome, root, origin, server, receiver):
     preparing.wait_for(state="hidden")
     chrome.evaluate("closeDownloadPanel()")
     print("Scrolling feed, overlaid controls and public stream passed", flush=True)
-    content.evaluate("document.querySelector('article a').href='/quality.m3u8'")
+    # Never send a multi-post feed to the resolver when no permalink exists.
+    content.evaluate("document.getElementById('post').removeAttribute('href')")
+    hover(controls)
+    button.click()
+    chrome.locator("#media-preparing.failed").wait_for()
+    assert "Open the post" in preparing.inner_text()
+    chrome.evaluate("closeDownloadPanel()")
+    # A quoted video has a closer permalink than the surrounding post.
+    # Its timestamp is a labelled anchor with plain text and no <time>.
+    content.evaluate("""() => {
+        document.querySelector('article').insertAdjacentHTML('afterbegin',
+            '<a href="/unrelated"><time>earlier</time></a>');
+        const post = document.getElementById('post');
+        post.href='/quality.m3u8';
+        post.textContent='22h';
+        post.id='entry-42-time';
+    }""")
     hover(controls)
     button.click(button="right")
     chrome.get_by_text("Choose quality…", exact=True).click()

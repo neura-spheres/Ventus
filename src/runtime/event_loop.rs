@@ -3346,9 +3346,26 @@
                                     }
                                     let value = (result.len() <= 32768).then(|| serde_json::from_str::<serde_json::Value>(&result).ok()).flatten().unwrap_or_default();
                                     let stream = value["stream"].as_str();
-                                    let url = stream.or_else(|| value.as_str()).unwrap_or_default().to_owned();
+                                    let Some(url) = stream.or_else(|| value.as_str()).filter(|url| !url.is_empty()) else {
+                                        // A missing selection isn't a URL policy rejection. Never display
+                                        // arbitrary error text returned by a page in the browser UI.
+                                        let message = if value["error"] == "missing_permalink" {
+                                            "Ventus couldn't find a link to this post. Open the post and try again."
+                                        } else {
+                                            "The player changed or is unavailable. Hover over the video and try again."
+                                        };
+                                        let event = if action == MediaAction::Qualities {
+                                            AppEvent::MediaChoices {
+                                                tab_id: tab_id.clone(), page: page.clone(), token, choices: serde_json::json!(message),
+                                            }
+                                        } else {
+                                            AppEvent::MediaStopped(token, Some(message))
+                                        };
+                                        let _ = proxy.send_event(event);
+                                        return;
+                                    };
                                     let _ = proxy.send_event(AppEvent::MediaSource {
-                                        tab_id: tab_id.clone(), page: page.clone(), url, token, action, stream: stream.is_some(),
+                                        tab_id: tab_id.clone(), page: page.clone(), url: url.to_owned(), token, action, stream: stream.is_some(),
                                     });
                                 });
                                 if result.is_err() {

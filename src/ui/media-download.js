@@ -10,6 +10,7 @@
   let selected = null, catalogPage = null;
   const encrypted = new WeakSet();
   let current = null, pointer = null, frame = 0, reported = false;
+  let recent = null, expiry = 0;
   let nextProbe = 0, deferred = 0;
   const videos = document.getElementsByTagName('video');
   const audioPlayers = document.getElementsByTagName('audio');
@@ -26,10 +27,18 @@
     movement = null;
   }
   const send = hover => window.ipc?.postMessage(JSON.stringify({cmd:'media_hover', hover}));
+  // Releasing the native button can move the pointer back into the page
+  // before the click reaches this WebView. Keep one previous token briefly.
+  function remember(candidate) {
+    clearTimeout(expiry);
+    recent = candidate;
+    if (recent) expiry = setTimeout(() => { recent = null; }, 2000);
+  }
   function clear() {
     unwatch();
     if (reported || pointer?.button) send(null);
     if (pointer?.button) pointer = null;
+    if (current) remember(current);
     current = null;
     reported = false;
   }
@@ -52,11 +61,32 @@
 
   function pageFor(media) {
     // In a feed, use the enclosing item's permalink, never the whole feed.
-    const item = media.closest('article,[role="article"]');
-    const link = item?.querySelector('a[rel~="bookmark"][href]') ||
-      item?.querySelector('time')?.closest('a[href]') || media.closest('a[href]');
-    if (link && link.origin === location.origin) return link.href;
-    if (item && document.querySelectorAll('article,[role="article"]').length > 1) return;
+    const selector = 'article,[role="article"]';
+    const item = media.closest(selector);
+    const local = link => link?.origin === location.origin && !link.username && !link.password;
+    if (item) {
+      // Quoted posts can have their own timestamps. Prefer the permalink
+      // sharing the closest container with this player, ignoring other articles.
+      let container = item, best;
+      // Some feeds mark the timestamp on the link itself for accessibility
+      // and render plain text inside it instead of a <time> element.
+      for (const link of item.querySelectorAll('a[href]')) {
+        const bookmark = link.relList.contains('bookmark');
+        if (!bookmark && !/(?:^|[-_:])(time|timestamp|permalink)$/i.test(link.id) &&
+            !link.querySelector('time,[itemprop="datePublished"]')) continue;
+        if (!local(link) || link.closest(selector) !== item || !container.contains(link)) continue;
+        let parent = link;
+        while (!parent.contains(media)) parent = parent.parentElement;
+        if (!best || parent !== container || bookmark) {
+          best = link;
+          container = parent;
+        }
+      }
+      if (best) return best.href;
+    }
+    const link = media.closest('a[href]');
+    if (local(link)) return link.href;
+    if (item && document.querySelectorAll(selector).length > 1) return;
     return location.href;
   }
 
@@ -172,14 +202,15 @@
 
   function refresh() {
     frame = 0;
-    if (!pointer || document.hidden || document.fullscreenElement) return clear();
+    if (!pointer || document.hidden || document.fullscreenElement || window.__neuraContentFullscreen) return dismiss();
     nextProbe = performance.now() + 80;
     const scale = pointer.dpr / devicePixelRatio;
     const hit = playerAt(pointer.x * scale, pointer.y * scale);
     if (!hit) return clear();
     const {media, src, box, clips, bounds} = hit;
     const page = src.stream ? pageFor(media) : null;
-    const same = current?.media === media && current.key === src.key && current.page === page;
+    const same = current?.media === media && current.key === src.key &&
+      current.page === page && current.documentUrl === location.href;
     // Never change the download target under a pointer resting on the circle.
     if (pointer.button && !same) return clear();
     const position = JSON.stringify([bounds, devicePixelRatio]);
@@ -192,7 +223,8 @@
       resize.observe(media);
       for (const el of clips) resize.observe(el);
     }
-    current = {media, key:src.key, token, position, page, box, clips, point:pointer};
+    if (current && !same) remember(current);
+    current = {media, key:src.key, token, position, page, documentUrl:location.href, box, clips, point:pointer};
     if (reported && previous && moved(previous, box)) {
       // Sample once per frame during motion, then re-arm at the settled box.
       resetPosition();
@@ -208,7 +240,7 @@
     if (pointer && !frame) frame = requestAnimationFrame(refresh);
   }
   function point(e) {
-    if (!e.isTrusted || e.pointerType === 'touch') return;
+    if (!e.isTrusted || e.pointerType === 'touch' || document.fullscreenElement || window.__neuraContentFullscreen) return;
     // Looking up the first match avoids counting every player in a long feed.
     if (!current && !videos[0] && !audioPlayers[0] && !e.target?.shadowRoot) {
       if (pointer) stopTracking();
@@ -234,7 +266,8 @@
   listen(document, 'pointerover', point, true);
   listen(document, 'pointermove', point);
   listen(window, 'resize', resetPosition);
-  for (const name of ['scroll','loadedmetadata','playing','durationchange','fullscreenchange']) {
+  listen(document, 'fullscreenchange', dismiss);
+  for (const name of ['scroll','loadedmetadata','playing','durationchange']) {
     listen(window, name, schedule);
   }
   listen(document, 'encrypted', e => {
@@ -256,6 +289,7 @@
   function dismiss() {
     stopTracking();
     clear();
+    remember(null);
   }
   listen(window, 'pagehide', () => {
     dismiss();
@@ -274,7 +308,7 @@
   function newToken() {
     let token;
     do { token = crypto.getRandomValues(new Uint32Array(1))[0]; }
-    while (!token || assets.has(token) || token === current?.token || token === selected?.token);
+    while (!token || assets.has(token) || token === current?.token || token === recent?.token || token === selected?.token);
     return token;
   }
 
@@ -343,15 +377,18 @@
       const {url,kind} = assets.get(token);
       return kind === 'Stream' ? {stream:url.href} : direct(url, '', action);
     }
-    const candidate = current?.token === token ? current : selected;
-    if (!candidate || candidate.token !== token) return null;
+    const candidate = current?.token === token ? current : recent?.token === token ? recent : selected;
+    if (!candidate || candidate.token !== token || candidate.documentUrl !== location.href) return null;
     const {media, key, page} = candidate;
     const src = source(media);
     if (!src || src.key !== key || (src.stream && pageFor(media) !== page)) return null;
-    stopTracking();
-    current = null;
+    if (candidate === recent) remember(null);
+    if (candidate === current) {
+      stopTracking();
+      current = null;
+      reported = false;
+    }
     selected = action === 'qualities' ? candidate : null;
-    reported = false;
     const {url, manifest, stream} = src;
     if (stream && action === 'idm') return null;
     let fileBlob = false;
@@ -363,11 +400,12 @@
         fileBlob = response.ok;
         response.body?.cancel();
       } catch {}
-      if (signal.aborted || source(media)?.key !== key || pageFor(media) !== page) return null;
+      if (signal.aborted || candidate.documentUrl !== location.href ||
+          source(media)?.key !== key || pageFor(media) !== page) return null;
     }
     if (stream && !fileBlob) {
       const target = manifest ? url.href : page;
-      return target ? {stream:target} : null;
+      return target ? {stream:target} : {error:'missing_permalink'};
     }
     if (fileBlob && media.controlsList?.contains('nodownload')) return null;
     return direct(url, fileBlob ? media.localName : '', action);

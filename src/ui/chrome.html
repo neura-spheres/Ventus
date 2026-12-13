@@ -7961,6 +7961,7 @@ window.__neura = {
   },
   setContentFullscreen(active) {
     document.body.classList.toggle('content-fullscreen', active);
+    if (active) hideMediaDownload();
     const app = document.getElementById('app');
     if (active) {
       app.classList.add('content-fullscreen');
@@ -17553,6 +17554,8 @@ function finishMediaPreparation() {
 function beginMediaDownload(candidate, action = 'save') {
   if (state.settings?.downloads?.media_download_button === false ||
       candidate.tab_id !== state.active_tab_id || mediaPending?.token === candidate.token) return;
+  // Dispatch the chosen token before changing the native pointer region.
+  send('DownloadMedia', {...candidate, action});
   hideMediaDownload();
   resetMediaChoices();
   finishMediaPreparation();
@@ -17565,7 +17568,6 @@ function beginMediaDownload(candidate, action = 'save') {
   }, 70000);
   document.getElementById('media-preparing').hidden = false;
   openDownloadPanel(true);
-  send('DownloadMedia', {...candidate, action});
 }
 function resetMediaChoices() {
   if (!mediaRequest) return;
@@ -17671,7 +17673,7 @@ function positionMediaDownload() {
   setChromeOverlay('media-download', {x:area.left + x, y:area.top + y, width:28, height:28, radius:14});
 }
 function showMediaDownload(tabId, hover, idm) {
-  if (tabId !== state.active_tab_id) return;
+  if (tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
   clearTimeout(mediaLeaveTimer);
   if (!hover) {
     if (!mediaCandidate || mediaHandoff) return hideMediaDownload();

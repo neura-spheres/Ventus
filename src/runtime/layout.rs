@@ -2395,6 +2395,11 @@ fn sync_chrome_clip(
         let mut floating_rects = Vec::with_capacity(state.suggestion_overlay_rects.len() + 2);
         let mut popup_rects = Vec::new();
         for (owner, rect) in &state.suggestion_overlay_rects {
+            // The chrome WebView clears its overlay asynchronously. Exclude
+            // the old hit region from the very first fullscreen layout.
+            if state.content_fullscreen && owner == "media-download" {
+                continue;
+            }
             let physical = rect.to_physical(layout.scale_factor);
             floating_rects.push(physical);
             if owner != "media-download" {
