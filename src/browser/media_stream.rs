@@ -13,17 +13,146 @@ use tokio::time::{sleep, timeout};
 
 const UNAVAILABLE: &str =
     "No public download was found for this video. It may require sign-in or be unsupported.";
-const INSTALL: &str =
-    "Stream downloads need yt-dlp on PATH. Install FFmpeg for videos with separate audio tracks.";
+const INSTALL: &str = "Media tools are missing or damaged. Run Ventus Setup again to restore them.";
 const WAIT: Duration = Duration::from_secs(60);
 
-fn program(name: &str) -> Option<PathBuf> {
+// The result of evaluating a page function is still untrusted. Only send
+// bounded display fields and opaque references to the privileged WebView.
+pub fn catalog(reply: &str) -> serde_json::Value {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Entry {
+        // The WebView2 DevTools bridge can serialize a large JS integer as a double.
+        token: f64,
+        name: String,
+        host: String,
+        kind: String,
+    }
+    if reply.len() > 128 * 1024 {
+        return serde_json::json!([]);
+    }
+    let entries = serde_json::from_str::<Vec<serde_json::Value>>(reply).unwrap_or_default();
+    let entries: Vec<_> = entries
+        .into_iter()
+        .take(100)
+        .filter_map(|value| serde_json::from_value::<Entry>(value).ok())
+        .filter(|item| {
+            item.token.fract() == 0.0
+                && (1.0..=u32::MAX as f64).contains(&item.token)
+                && item.name.len() <= 640
+                && item.host.len() <= 260
+                && matches!(item.kind.as_str(), "Image" | "Video" | "Audio" | "Stream")
+                && !item
+                    .name
+                    .chars()
+                    .chain(item.host.chars())
+                    .any(char::is_control)
+        })
+        .collect();
+    serde_json::json!(entries)
+}
+
+// Don't let a web page redirect a native media action to a local address.
+// This checks the initial URL, before handing it to any external program.
+pub fn source_url(page: &str, raw: &str) -> Option<url::Url> {
+    if raw.len() > 16384 {
+        return None;
+    }
+    let page = super::trust::web_url(page)?;
+    let mut source = super::trust::web_url(raw)?;
+    source.set_fragment(None);
+    if source.host() != page.host() {
+        let local = match source.host()? {
+            url::Host::Domain(name) => {
+                let host = name.trim_end_matches('.');
+                !host.contains('.') || host.ends_with(".localhost") || host.ends_with(".local")
+            }
+            url::Host::Ipv4(ip) => local_ipv4(ip),
+            url::Host::Ipv6(ip) => ip.to_ipv4().map_or_else(
+                || {
+                    ip.is_loopback()
+                        || ip.is_unspecified()
+                        || ip.is_multicast()
+                        || ip.is_unique_local()
+                        || ip.is_unicast_link_local()
+                },
+                local_ipv4,
+            ),
+        };
+        if local {
+            return None;
+        }
+    }
+    Some(source)
+}
+
+fn local_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || a == 0
+        || a >= 224
+        || (a == 100 && (64..=127).contains(&b))
+}
+
+fn system_program(name: &str) -> Option<PathBuf> {
     // Skip relative PATH entries and don't let Windows search the current directory.
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH")?)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(&name))
         .find(|file| file.is_file())
+}
+
+// Installed copies always use their own verified pair. Only standalone
+// binaries without a media-tools directory fall back to the developer's PATH.
+fn tools(dir: &std::path::Path) -> Result<(PathBuf, Option<PathBuf>), &'static str> {
+    if !dir.try_exists().map_err(|_| INSTALL)? {
+        return Ok((
+            system_program("yt-dlp").ok_or(INSTALL)?,
+            system_program("ffmpeg"),
+        ));
+    }
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../../installer/media-tools.json"))
+            .map_err(|_| INSTALL)?;
+    let checked = |name: &str| {
+        let path = dir.join(format!("{name}.exe"));
+        let digest = manifest[name]["sha256"].as_str().ok_or(INSTALL)?;
+        verify_tool(&path, digest)?;
+        Ok::<_, &'static str>(path)
+    };
+    Ok((checked("yt-dlp")?, Some(checked("ffmpeg")?)))
+}
+
+fn verify_tool(path: &std::path::Path, digest: &str) -> Result<(), &'static str> {
+    use sha2::{Digest, Sha256};
+    use std::sync::{Mutex, OnceLock};
+    // Hash on first stream use, off the UI thread. Recheck after file changes.
+    type Stamp = (PathBuf, u64, std::time::SystemTime, String);
+    static VERIFIED: OnceLock<Mutex<Vec<Stamp>>> = OnceLock::new();
+    let mut file = std::fs::File::open(path).map_err(|_| INSTALL)?;
+    let meta = file.metadata().map_err(|_| INSTALL)?;
+    let stamp = (
+        path.to_owned(),
+        meta.len(),
+        meta.modified().map_err(|_| INSTALL)?,
+        digest.to_owned(),
+    );
+    let mut cache = VERIFIED
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| INSTALL)?;
+    if !cache.contains(&stamp) {
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash).map_err(|_| INSTALL)?;
+        if format!("{:x}", hash.finalize()) != digest {
+            return Err(INSTALL);
+        }
+        cache.retain(|old| old.0 != path);
+        cache.push(stamp);
+    }
+    Ok(())
 }
 
 fn extension(header: &[u8]) -> Option<&'static str> {
@@ -51,9 +180,20 @@ pub struct Input {
     ext: &'static str,
 }
 
-fn helper() -> Result<Command, &'static str> {
-    let exe = program("yt-dlp").ok_or(INSTALL)?;
-    let mut command = Command::new(exe);
+async fn helper() -> Result<(Command, bool), &'static str> {
+    let (exe, ffmpeg) = tokio::task::spawn_blocking(|| {
+        let exe = std::env::current_exe().map_err(|_| INSTALL)?;
+        tools(&exe.parent().ok_or(INSTALL)?.join("media-tools"))
+    })
+    .await
+    .map_err(|_| INSTALL)??;
+    let mut command = Command::new(&exe);
+    if let Some(path) = &ffmpeg {
+        command.arg("--ffmpeg-location").arg(path);
+    }
+    if let Some(dir) = exe.parent() {
+        command.current_dir(dir);
+    }
     #[cfg(windows)]
     command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     command
@@ -81,7 +221,7 @@ fn helper() -> Result<Command, &'static str> {
             "--fragment-retries",
             "2",
         ]);
-    Ok(command)
+    Ok((command, ffmpeg.is_some()))
 }
 
 // A height picked by the user is exact. Never silently substitute another
@@ -127,11 +267,11 @@ fn available_heights(data: &[u8], merge: bool) -> Vec<u32> {
 }
 
 pub async fn qualities(url: &url::Url) -> Result<Vec<u32>, &'static str> {
-    let mut command = helper()?;
-    let merge = program("ffmpeg").is_some();
-    let output = timeout(
-        Duration::from_secs(25),
-        command
+    let (mut command, merge) = helper().await?;
+    // Only a handful of fields per format. Cap memory even on a huge playlist.
+    const LIMIT: u64 = 512 * 1024;
+    let output = timeout(Duration::from_secs(25), async {
+        let mut child = command
             .args([
                 "--simulate",
                 "--print",
@@ -139,15 +279,22 @@ pub async fn qualities(url: &url::Url) -> Result<Vec<u32>, &'static str> {
                 "--",
                 url.as_str(),
             ])
-            .output(),
-    )
+            .spawn()
+            .map_err(|_| INSTALL)?;
+        let mut data = Vec::new();
+        let mut stdout = child.stdout.take().ok_or(UNAVAILABLE)?.take(LIMIT + 1);
+        stdout
+            .read_to_end(&mut data)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if data.len() as u64 > LIMIT || !child.wait().await.map_err(|_| UNAVAILABLE)?.success() {
+            return Err(UNAVAILABLE);
+        }
+        Ok(data)
+    })
     .await
-    .map_err(|_| UNAVAILABLE)?
-    .map_err(|_| INSTALL)?;
-    if !output.status.success() {
-        return Err(UNAVAILABLE);
-    }
-    Ok(available_heights(&output.stdout, merge))
+    .map_err(|_| UNAVAILABLE)??;
+    Ok(available_heights(&output, merge))
 }
 
 pub async fn open(url: &url::Url, height: Option<u32>) -> Result<Input, &'static str> {
@@ -169,9 +316,9 @@ async fn open_with_filter(
     height: Option<u32>,
     filter: bool,
 ) -> Result<Option<Input>, &'static str> {
-    let mut command = helper()?;
+    let (mut command, merge) = helper().await?;
     command.args(["-o", "-"]);
-    if let Some(path) = program("ffmpeg") {
+    if merge {
         // yt-dlp otherwise sends MP4 tracks through stdout as MPEG-TS.
         // A fragmented MP4 needs no backwards seeks and preserves the codecs.
         let mut output = String::from(
@@ -183,9 +330,15 @@ async fn open_with_filter(
             command.stderr(Stdio::piped());
         }
         command
-            .arg("--ffmpeg-location")
-            .arg(path)
-            .args(["--downloader", "m3u8:ffmpeg", "--downloader-args", &output])
+            .args([
+                "--downloader",
+                "m3u8:ffmpeg",
+                // Apply to each input, including nested playlist segments.
+                "--downloader-args",
+                "ffmpeg_i:-protocol_whitelist http,https,tcp,tls,crypto,httpproxy",
+                "--downloader-args",
+                &output,
+            ])
             .arg("-f")
             .arg(selector(height, true));
     } else {
@@ -240,7 +393,7 @@ impl Input {
         proxy: EventLoopProxy<AppEvent>,
     ) {
         let part = super::downloads::part_path(&target, &id);
-        let source = url.to_string();
+        let source = super::accel_download::media_history_url(url);
         let _ = proxy.send_event(AppEvent::DownloadStarted {
             id: Some(id.clone()),
             url: source.clone(),
@@ -312,6 +465,61 @@ impl Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_or_changed_install_does_not_fall_back_to_path() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(tools(&dir), Err(INSTALL));
+        let file = dir.join("yt-dlp.exe");
+        std::fs::write(&file, b"abc").unwrap();
+        let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_tool(&file, digest).is_ok());
+        std::fs::write(&file, b"changed").unwrap();
+        assert_eq!(verify_tool(&file, digest), Err(INSTALL));
+        assert_eq!(tools(&dir), Err(INSTALL));
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn media_targets_require_web_pages_and_reject_other_local_hosts() {
+        let page = "https://example.org/watch";
+        for target in [
+            "file:///video",
+            "https://user@example.org/a",
+            "http://localhost/a",
+            "http://192.168.0.1/",
+            "http://[::1]/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            assert!(source_url(page, target).is_none());
+        }
+        assert!(source_url("neura://newtab", page).is_none());
+        assert!(source_url("http://127.0.0.1:8080", "http://127.0.0.1:9000/file").is_some());
+        assert_eq!(
+            source_url(page, "https://cdn.example.org/v?key=1#part")
+                .unwrap()
+                .as_str(),
+            "https://cdn.example.org/v?key=1"
+        );
+    }
+
+    #[test]
+    fn catalog_only_forwards_bounded_display_fields() {
+        let entry = serde_json::json!({"token":42,"name":"clip","host":"cdn.example","kind":"Video","extra":"discard"});
+        let list = catalog(&serde_json::json!(vec![entry; 110]).to_string());
+        assert_eq!(list.as_array().unwrap().len(), 100);
+        assert!(list[0].get("extra").is_none());
+        assert_eq!(catalog("invalid"), serde_json::json!([]));
+        let mixed = catalog(
+            r#"[null,{},{"name":"bad","kind":"Image","host":"a","token":42.5},
+            {"name":"clip","kind":"Video","host":"cdn.example","token":2956453709.0}]"#,
+        );
+        assert_eq!(mixed.as_array().unwrap().len(), 1);
+        assert_eq!(mixed[0]["token"].as_f64(), Some(2956453709.0));
+        assert_eq!(catalog(&" ".repeat(130_000)), serde_json::json!([]));
+    }
 
     #[test]
     fn prefer_mp4_without_changing_the_selected_height() {

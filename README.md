@@ -31,7 +31,9 @@ If Internet Download Manager is installed in either standard Windows Program Fil
 
 Ventus detects HTML media elements in the main document, including players with a separate controls layer. It can save direct files and readable file-backed blobs. Direct files on a different origin must return a supported media type without redirects or sign-in.
 
-For MediaSource players and streaming manifests, a click in a regular workspace asks a local [yt-dlp](https://github.com/yt-dlp/yt-dlp) installation to resolve a public video. Install yt-dlp and FFmpeg on PATH for this feature. Ventus uses the selected post's permalink when available, or the video page or manifest URL. It does not export browser cookies. A visible button does not guarantee that a host provides a public download. Private, encrypted and live streams are unsupported.
+Ventus Setup includes private Windows x64 copies of [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/). They install and update with Ventus, without changing the system PATH. They only run when you request a public stream or check available resolutions. A standalone developer build without the `media-tools` directory can use tools on PATH.
+
+Ventus uses the selected post's permalink when available, or the video page or manifest URL. It does not export browser cookies to the tools. A visible button does not guarantee that a host provides a public download. Private, encrypted and live streams are unsupported.
 
 To verify on Windows, run `cargo build` then `python scripts/test-media-download.py` with Python Playwright, yt-dlp, FFmpeg, FFprobe and Rust installed. The test uses a temporary profile, loopback servers and a recording executable in place of IDM.
 

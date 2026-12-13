@@ -396,21 +396,12 @@ fn idm_path() -> Option<&'static std::path::Path> {
 
 fn start_media_download(
     state: &AppState,
-    url: String,
+    source: url::Url,
     action: MediaAction,
     stream: bool,
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
-    let Some(mut source) = browser::trust::web_url(&url).filter(|_| url.len() <= 16384) else {
-        let _ = proxy.send_event(AppEvent::MediaError("This media is no longer available."));
-        return;
-    };
-    source.set_fragment(None);
-    if state.settings.privacy.https_only && state.trust.lock().unwrap().upgrade(source.as_str()).is_some() {
-        let _ = proxy.send_event(AppEvent::MediaError("An HTTPS media link is required."));
-        return;
-    }
     if action == MediaAction::Idm {
         // Explicit opt-in per click. IDM owns its dialog, transfer and history.
         if !idm_path().is_some_and(|exe| {

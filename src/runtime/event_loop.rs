@@ -1355,25 +1355,26 @@
                     ));
                 }
             }
-            Event::UserEvent(AppEvent::MediaChoices { tab_id, token, choices }) => {
-                if state.settings.downloads.media_download_button && state.tab_manager.active_tab_id.as_ref() == Some(&tab_id) {
+            Event::UserEvent(AppEvent::MediaChoices { tab_id, page, token, choices }) => {
+                if state.settings.downloads.media_download_button && state.tab_manager.active_tab().is_some_and(|tab| tab.id == tab_id && tab.url == page) {
                     let _ = chrome.evaluate_script(&format!(
                         "window.__neura?.mediaChoices({},{token},{choices})", serde_json::json!(tab_id)
                     ));
                 }
             }
-            Event::UserEvent(AppEvent::MediaSource { tab_id, url, token, action, stream }) => {
+            Event::UserEvent(AppEvent::MediaSource { tab_id, page, url, token, action, stream }) => {
                 let idm = action == MediaAction::Idm;
                 if state.settings.downloads.media_download_button
-                    && state.tab_manager.active_tab_id.as_ref() == Some(&tab_id)
+                    && state.tab_manager.active_tab().is_some_and(|tab| tab.id == tab_id && tab.url == page)
                     && (!idm || !state.tab_manager.tab_is_incognito(&tab_id))
                 {
+                    let source = browser::media_stream::source_url(&page, &url)
+                        .filter(|u| !(state.settings.privacy.https_only && state.trust.lock().unwrap().upgrade(u.as_str()).is_some()));
                     if stream && (idm || state.tab_manager.tab_is_incognito(&tab_id)) {
                         let _ = proxy_main.send_event(AppEvent::MediaError("Stream downloads require a regular workspace."));
                     } else if action == MediaAction::Qualities {
                         if let Some(job) = media_probe.take() { job.abort(); }
-                        let source = browser::trust::web_url(&url).filter(|_| stream && url.len() <= 16384 &&
-                            !(state.settings.privacy.https_only && state.trust.lock().unwrap().upgrade(&url).is_some()));
+                        let source = source.filter(|_| stream);
                         let proxy = proxy_main.clone();
                         media_probe = Some(rt.spawn(async move {
                             let choices = if let Some(source) = source {
@@ -1382,13 +1383,15 @@
                                     Err(message) => serde_json::json!(message),
                                 }
                             } else { serde_json::json!([]) };
-                            let _ = proxy.send_event(AppEvent::MediaChoices { tab_id, token, choices });
+                            let _ = proxy.send_event(AppEvent::MediaChoices { tab_id, page, token, choices });
                         }));
-                    } else {
+                    } else if let Some(source) = source.filter(|_| stream || !matches!(action, MediaAction::Height(_))) {
                         if stream {
                             let _ = chrome.evaluate_script("window.__neura?.mediaNotice('Finding the video stream…', 'info')");
                         }
-                        start_media_download(&state, url, action, stream, &rt, &proxy_main);
+                        start_media_download(&state, source, action, stream, &rt, &proxy_main);
+                    } else {
+                        let _ = proxy_main.send_event(AppEvent::MediaError("The media link is blocked or no longer available."));
                     }
                 }
             }
@@ -3322,22 +3325,24 @@
                         }
                         TabAction::DownloadMedia { tab_id, token, action } => {
                             if let Some(wv) = content_views.get(&tab_id) {
+                                let page = state.tab_manager.active_tab().map(|tab| tab.url.clone()).unwrap_or_default();
                                 let proxy = proxy_main.clone();
                                 let js = format!("window.__ventusDownloadMedia?.({token},{})", serde_json::json!(action));
-                                let result = resolve_player(wv, &js, action == MediaAction::Save, move |result| {
+                                let result = resolve_player(wv, &js, false, move |result| {
                                     // Same-origin downloads already entered WebView2.
                                     if result == "true" && action == MediaAction::Save { return; }
-                                    let value = serde_json::from_str::<serde_json::Value>(&result).unwrap_or_default();
                                     if action == MediaAction::List {
                                         let _ = proxy.send_event(AppEvent::MediaChoices {
-                                            tab_id: tab_id.clone(), token, choices: value,
+                                            tab_id: tab_id.clone(), page: page.clone(), token,
+                                            choices: browser::media_stream::catalog(&result),
                                         });
                                         return;
                                     }
+                                    let value = (result.len() <= 32768).then(|| serde_json::from_str::<serde_json::Value>(&result).ok()).flatten().unwrap_or_default();
                                     let stream = value["stream"].as_str();
                                     let url = stream.or_else(|| value.as_str()).unwrap_or_default().to_owned();
                                     let _ = proxy.send_event(AppEvent::MediaSource {
-                                        tab_id: tab_id.clone(), url, token, action, stream: stream.is_some(),
+                                        tab_id: tab_id.clone(), page: page.clone(), url, token, action, stream: stream.is_some(),
                                     });
                                 });
                                 if result.is_err() {

@@ -10,6 +10,7 @@
   let selected = null, catalogPage = null;
   const encrypted = new WeakSet();
   let current = null, pointer = null, frame = 0, reported = false;
+  let nextProbe = 0, deferred = 0;
   const videos = document.getElementsByTagName('video');
   const audioPlayers = document.getElementsByTagName('audio');
   const send = hover => window.ipc?.postMessage(JSON.stringify({cmd:'media_hover', hover}));
@@ -24,7 +25,8 @@
         (window.MediaStream && media.srcObject instanceof MediaStream) || media.duration === Infinity) return;
     const raw = media.currentSrc || media.src;
     if (!raw && !media.srcObject) return;
-    const url = raw ? new URL(raw, location.href) : null;
+    let url;
+    try { url = raw ? new URL(raw, location.href) : null; } catch { return; }
     if (url && (!/^(https?|blob):$/.test(url.protocol) || url.username || url.password)) return;
     const manifest = !!url && /\.(?:m3u8?|mpd|ism)(?:$|\/)/i.test(url.pathname);
     const stream = !url || url.protocol === 'blob:' || manifest;
@@ -85,6 +87,7 @@
   function refresh() {
     frame = 0;
     if (!pointer || document.hidden || document.fullscreenElement) return clear();
+    nextProbe = performance.now() + 80;
     const hit = playerAt(pointer.x, pointer.y);
     if (!hit) return clear();
     const {media, src, box, bounds} = hit;
@@ -98,15 +101,29 @@
     send({...bounds, token});
   }
   function schedule() {
+    if (deferred) { clearTimeout(deferred); deferred = 0; }
     if (pointer && !frame) frame = requestAnimationFrame(refresh);
   }
   function point(e) {
     if (!e.isTrusted || e.pointerType === 'touch') return;
-    if (!current && !videos.length && !audioPlayers.length && !e.target?.shadowRoot) return;
+    // Looking up the first match avoids counting every player in a long feed.
+    if (!current && !videos[0] && !audioPlayers[0] && !e.target?.shadowRoot) {
+      if (pointer) stopTracking();
+      return;
+    }
     pointer = {x:e.clientX, y:e.clientY};
     if (e.type === 'pointermove' && reported && current?.media.isConnected) {
       const b = current.box;
       if (pointer.x >= b.left && pointer.x < b.right && pointer.y >= b.top && pointer.y < b.bottom) return;
+    }
+    // Crossing into a new element stays immediate. Limit repeated hit tests
+    // while moving across the same non-player background and keep the last move.
+    if (!current && !frame && e.type === 'pointermove' && !(e.target instanceof HTMLMediaElement)) {
+      const delay = nextProbe - performance.now();
+      if (delay > 0) {
+        if (!deferred) deferred = setTimeout(schedule, delay);
+        return;
+      }
     }
     schedule();
   }
@@ -125,6 +142,8 @@
   }, true);
   function stopTracking() {
     pointer = null;
+    if (deferred) clearTimeout(deferred);
+    deferred = nextProbe = 0;
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
   }
@@ -132,7 +151,11 @@
     stopTracking();
     clear();
   }
-  listen(window, 'pagehide', dismiss);
+  listen(window, 'pagehide', () => {
+    dismiss();
+    assets.clear();
+    selected = null;
+  });
   // Ventus also sends visibilitychange while waking an already visible WebView.
   listen(document, 'visibilitychange', () => { if (document.hidden) dismiss(); });
   // The clipped button is a sibling HWND. Keep its reference during the handoff.
@@ -175,13 +198,17 @@
       assets.set(token, {url, kind});
       result.push({token, kind, name:(name || kind).slice(0,160), host:url.host});
     }
-    for (const el of document.querySelectorAll('video,audio')) {
+    const players = document.querySelectorAll('video,audio');
+    for (const el of players) {
       const src = source(el);
       if (!src || el.controlsList?.contains('nodownload')) {
-        if (el.currentSrc) seen.add(el.currentSrc);
-        continue;
+        const raw = el.currentSrc || el.src;
+        if (raw) seen.add(raw.split('#')[0]);
       }
-      add(src.url?.href, el.localName === 'audio' ? 'Audio' : 'Video');
+    }
+    for (const el of players) {
+      if (result.length >= 100) break;
+      add(el.currentSrc || el.src, el.localName === 'audio' ? 'Audio' : 'Video');
     }
     const requests = performance.getEntriesByType('resource').slice(-512).reverse();
     for (const r of requests) if (r.initiatorType !== 'img') add(r.name, null, r.contentType);

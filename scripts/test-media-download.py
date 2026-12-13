@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -13,7 +14,12 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-EXE = Path(__file__).resolve().parents[1] / "target/debug/ventus.exe"
+EXE = Path(
+    os.environ.get(
+        "VENTUS_TEST_EXE",
+        Path(__file__).resolve().parents[1] / "target/debug/ventus.exe",
+    )
+)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -27,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
             data = f"""<title>Ventus media fixture</title>
                 <style>body{{margin:50px}}video,audio{{display:block;margin:36px 0}}</style>
                 <video controls width="420" height="210" src="/sample.webm?x=1&y=2"></video>
-                <audio controls src="{self.server.cdn}/tone.wav"></audio>
+                <audio controls src="{self.server.cdn}/tone.wav?token=temporary"></audio>
                 <audio controls controlslist="nodownload" src="/restricted.wav"></audio>""".encode()
         elif path == "/post":
             mime = "text/html"
@@ -68,6 +74,7 @@ def exercise(chrome, root, origin, server, receiver):
         "Array.from(document.querySelectorAll('video,audio')).filter(m=>m.readyState>=1).length===3"
     )
     video = content.locator("video")
+    content.wait_for_function("typeof window.__ventusDownloadMedia==='function'")
     audio = content.locator("audio").first
     button = chrome.locator("#media-download")
 
@@ -94,6 +101,21 @@ def exercise(chrome, root, origin, server, receiver):
         print(name, "saved intact", flush=True)
 
     content.mouse.move(10, 10)
+    content.evaluate("""() => {
+        window.lookups={hits:0,resources:0};
+        const hit = document.elementsFromPoint.bind(document);
+        document.elementsFromPoint=(...args)=>{lookups.hits++;return hit(...args)};
+        const entries=performance.getEntriesByType.bind(performance);
+        performance.getEntriesByType=(type,...args)=>{
+            if(type==='resource') lookups.resources++;
+            return entries(type,...args);
+        };
+    }""")
+    content.mouse.move(310, 10, steps=48)
+    chrome.wait_for_timeout(150)
+    counts = content.evaluate("lookups")
+    assert counts["resources"] == 0 and 0 < counts["hits"] < 48, counts
+    print("48 background moves", counts, flush=True)
     content.evaluate(
         "document.querySelector('video').dispatchEvent(new Event('playing'))"
     )
@@ -123,6 +145,8 @@ def exercise(chrome, root, origin, server, receiver):
     chrome.wait_for_timeout(350)
     button.wait_for(state="hidden", timeout=2000)
     hover(video)
+    button.hover()
+    content.evaluate("document.dispatchEvent(new PointerEvent('pointerleave'))")
     content.evaluate("""() => {
         window.ipc.postMessage(JSON.stringify({cmd:'download_media',token:0,tab_id:'',action:'idm'}));
         document.querySelector('video').controlsList.add('nodownload');
@@ -135,6 +159,19 @@ def exercise(chrome, root, origin, server, receiver):
     )
     save(video, "sample.webm", server.video)
     save(audio, "tone.wav", server.audio)
+    assert (
+        chrome.evaluate("state.downloads.find(d=>d.filename==='tone.wav').url")
+        == server.cdn + "/tone.wav"
+    )
+    assert "temporary" not in (root / "tone.wav:Zone.Identifier").read_text()
+    with sqlite3.connect(root / "neura.db") as db:
+        assert (
+            db.execute(
+                "SELECT url FROM downloads WHERE filename='tone.wav'"
+            ).fetchone()[0]
+            == server.cdn + "/tone.wav"
+        )
+    print("Cross-origin query excluded from history and file metadata", flush=True)
     hover(video)
     button.click(button="right")
     chrome.get_by_text("Send URL to Internet Download Manager", exact=True).click()
@@ -209,6 +246,11 @@ def exercise(chrome, root, origin, server, receiver):
         assert chrome.locator("#dl-media-btn").evaluate("b=>b.hidden") != enabled
         if not enabled:
             assert listeners() == 0
+            content.evaluate("lookups.hits = lookups.resources = 0")
+            content.mouse.move(10, 10)
+            content.mouse.move(310, 100, steps=24)
+            chrome.wait_for_timeout(150)
+            assert content.evaluate("lookups") == {"hits": 0, "resources": 0}
             print(
                 f"Disabled on live tab: {initial} detector listeners reduced to zero",
                 flush=True,
@@ -368,7 +410,15 @@ def run(root, server, pw):
     )
     env["ProgramFiles(x86)"] = str(root)
     env["ProgramFiles"] = str(root)
-    proc = subprocess.Popen([EXE, "--new-window"], env=env)
+    if (EXE.parent / "media-tools").is_dir():
+        # The test runner needs FFprobe for assertions. The browser must be
+        # able to save streams without any third-party tools on the system PATH.
+        windows = os.environ["SystemRoot"]
+        env["PATH"] = os.pathsep.join([str(Path(windows) / "System32"), windows])
+        for binary in ("yt-dlp.exe", "ffmpeg.exe", "ffprobe.exe"):
+            assert not shutil.which(binary, path=env["PATH"])
+        print("Testing the installed media tools with a Windows-only PATH", flush=True)
+    proc = subprocess.Popen([EXE, "--new-window"], env=env, cwd=root)
     try:
         for _ in range(200):
             time.sleep(0.25)

@@ -2563,6 +2563,7 @@ pub fn handle_chrome_command(
             use crate::ui::events::MediaAction;
             if !state.settings.downloads.media_download_button
                 || state.tab_manager.active_tab_id.as_ref() != Some(&tab_id)
+                || (token == 0) != (action == MediaAction::List)
                 || (matches!(
                     action,
                     MediaAction::Idm | MediaAction::Qualities | MediaAction::Height(_)

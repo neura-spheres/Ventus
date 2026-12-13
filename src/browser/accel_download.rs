@@ -298,6 +298,14 @@ pub async fn open_media(url: url::Url, ua: &str) -> Option<(reqwest::Response, S
     Some((response, name))
 }
 
+// Signed queries are needed for the transfer, not for download history or
+// the Windows Zone.Identifier stream written by finish().
+pub(super) fn media_history_url(mut url: url::Url) -> String {
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
+}
+
 pub async fn run_media(
     mut response: reqwest::Response,
     target: PathBuf,
@@ -308,7 +316,7 @@ pub async fn run_media(
 ) {
     let part = super::downloads::part_path(&target, &id);
     let total = response.content_length();
-    let source = response.url().to_string();
+    let source = media_history_url(response.url().clone());
     let _ = proxy.send_event(AppEvent::DownloadStarted {
         id: Some(id.clone()),
         url: source.clone(),
@@ -644,6 +652,10 @@ mod tests {
     #[test]
     fn media_names_use_response_types_and_ignore_query_strings() {
         let url = url::Url::parse("https://example.test/videos/clip.exe?key=private").unwrap();
+        assert_eq!(
+            media_history_url(url.clone()),
+            "https://example.test/videos/clip.exe"
+        );
         assert_eq!(
             media_filename(&url, "Video/MP4; codecs=avc1").as_deref(),
             Some("clip.mp4")

@@ -766,6 +766,7 @@ pub enum AppEvent {
     },
     MediaSource {
         tab_id: String,
+        page: String,
         url: String,
         token: u32,
         action: MediaAction,
@@ -773,6 +774,7 @@ pub enum AppEvent {
     },
     MediaChoices {
         tab_id: String,
+        page: String,
         token: u32,
         choices: serde_json::Value,
     },
