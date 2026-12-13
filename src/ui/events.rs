@@ -49,6 +49,10 @@ pub enum MediaAction {
     Height(u32),
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Page coordinates only. A content message cannot authorize a download.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaHover {
@@ -58,6 +62,8 @@ pub struct MediaHover {
     pub width: f64,
     pub height: f64,
     pub audio: bool,
+    #[serde(default = "default_true")]
+    pub audio_above: bool,
     pub stream: bool,
 }
 
@@ -786,6 +792,7 @@ pub enum AppEvent {
         choices: serde_json::Value,
     },
     MediaStopped(u32, Option<&'static str>),
+    MediaPrompting(u32),
     Chrome(ChromeCommand),
     ChromeLoadStarted,
     ChromeReady,
@@ -1332,6 +1339,7 @@ impl AppEvent {
             AppEvent::MediaSource { .. } => "media_source",
             AppEvent::MediaChoices { .. } => "media_choices",
             AppEvent::MediaStopped(..) => "media_stopped",
+            AppEvent::MediaPrompting(..) => "media_prompting",
             AppEvent::DownloadReady { .. } => "download_ready",
             AppEvent::DownloadNavigation { .. } => "download_navigation",
             AppEvent::AbortedNavRetry { .. } => "aborted_nav_retry",

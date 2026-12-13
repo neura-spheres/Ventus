@@ -582,7 +582,7 @@ button,input,select,textarea{font-family:var(--font)}
   transition:background-color 130ms ease,color 130ms ease,transform 100ms ease-out;
 }
 @keyframes media-arrive{
-  from{opacity:0;transform:translateY(2px) scale(.8)}
+  from{opacity:.45;transform:translateY(2px) scale(.8)}
   to{opacity:1;transform:none}
 }
 #media-download:is(:hover,:focus-visible) .media-face{
@@ -7961,7 +7961,11 @@ window.__neura = {
   },
   setContentFullscreen(active) {
     document.body.classList.toggle('content-fullscreen', active);
-    if (active) hideMediaDownload();
+    if (active) {
+      hideMediaDownload();
+      clearTimeout(mediaNoticeTimer);
+      clearChromeOverlay('media-notice');
+    }
     const app = document.getElementById('app');
     if (active) {
       app.classList.add('content-fullscreen');
@@ -8067,7 +8071,12 @@ window.__neura = {
   mediaHover(tabId, hover, idm) { showMediaDownload(tabId, hover, idm); },
   mediaChoices(tabId, token, items) { renderMediaChoices(tabId, token, items); },
   mediaTransfer(token, id) {
+    if (mediaTransferIds.size > 64) mediaTransferIds.clear();
+    mediaTransferIds.add(id);
     if (mediaPending?.token === token) mediaPending.id = id;
+  },
+  mediaPrompting(token) {
+    if (mediaPending?.token === token) clearTimeout(mediaPending.timer);
   },
   mediaStopped(token, message) {
     if (token === mediaPending?.token || (token === null && !mediaPending?.id)) {
@@ -17492,7 +17501,10 @@ function closeDownloadPanel() {
 // peek the panel (non-blocking). Called from Rust via __neura.flashDownloadStart().
 function flashDownloadStart(id) {
   clearMediaFailure();
-  const prepared = id && mediaPending && (!mediaPending.id || mediaPending.id === id);
+  const prepared = id && mediaPending && (
+    mediaPending.id ? mediaPending.id === id : !mediaTransferIds.has(id)
+  );
+  if (id) mediaTransferIds.delete(id);
   if (prepared) finishMediaPreparation();
   const btn = toolbarAnchor('downloads') || document.getElementById('btn-more');
   if (btn) {
@@ -17536,6 +17548,7 @@ const mediaList = document.getElementById('media-choices');
 const mediaListButton = document.getElementById('dl-media-btn');
 let mediaRequest = null;
 let mediaPending = null;
+const mediaTransferIds = new Set();
 function clearMediaFailure() {
   const status = document.getElementById('media-preparing');
   if (!status.classList.contains('failed')) return;
@@ -17638,7 +17651,7 @@ function renderMediaChoices(tabId, token, items) {
       'No media files found. Try playing a video first.' : 'No alternate resolutions found.';
     mediaList.append(text);
   }
-  if (!listing) row('Automatic', 'Prefer MP4', token, 'save');
+  if (!listing && typeof items !== 'string') row('Automatic', 'Prefer MP4', token, 'save');
   _syncDownloadOverlay();
 }
 function hideMediaDownload() {
@@ -17660,8 +17673,14 @@ function positionMediaDownload() {
   const right = Math.min(area.width, mediaContentLeft + mediaBounds.right * zoom);
   const top = mediaBounds.top * zoom;
   const bottom = Math.min(area.height, (mediaBounds.top + mediaBounds.height) * zoom);
-  const y = mediaBounds.audio && top >= 30 ? top - 28 : top + 12;
-  if (right - mediaContentLeft < 44 || mediaBounds.width * zoom < 44 || y < 0 || y + 28 > bottom) {
+  const visH = bottom - top;
+  const y = mediaBounds.audio && mediaBounds.audio_above !== false && top >= 30
+    ? top - 28
+    : mediaBounds.audio && visH < 44
+      ? top + Math.max(0, Math.floor((visH - 28) / 2))
+      : top + 12;
+  const limit = mediaBounds.audio && visH < 28 ? area.height : bottom;
+  if (right - mediaContentLeft < 44 || mediaBounds.width * zoom < 44 || y < 0 || y + 28 > limit) {
     return hideMediaDownload();
   }
   const x = right - 28 - 12;

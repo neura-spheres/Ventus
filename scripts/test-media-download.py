@@ -1,5 +1,6 @@
 """Debug WebView2 smoke test. Requires Playwright, yt-dlp, ffmpeg and rustc. Uses only loopback media."""
 
+import base64
 import json
 import os
 import shutil
@@ -56,6 +57,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def ffprobe(path, *args):
+    return json.loads(
+        subprocess.check_output(["ffprobe", "-v", "error", *args, "-of", "json", str(path)])
+    )
 
 
 def exercise(chrome, root, origin, server, receiver):
@@ -554,20 +561,7 @@ def exercise(chrome, root, origin, server, receiver):
         timeout=45000,
     )
     preparing.wait_for(state="hidden")
-    probe = json.loads(
-        subprocess.check_output(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_format",
-                "-show_streams",
-                "-of",
-                "json",
-                str(root / "video.mp4"),
-            ]
-        )
-    )
+    probe = ffprobe(root / "video.mp4", "-show_format", "-show_streams")
     assert (
         "mp4" in probe["format"]["format_name"]
         and float(probe["format"]["duration"]) >= 1.9
@@ -590,19 +584,9 @@ def exercise(chrome, root, origin, server, receiver):
     path = chrome.evaluate(
         "state.downloads.find(d=>d.url.endsWith('/alternate.m3u8')).local_path"
     )
-    result = subprocess.check_output(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=codec_name",
-            "-of",
-            "json",
-            path,
-        ]
-    )
-    assert {s["codec_name"] for s in json.loads(result)["streams"]} == {"h264", "mp3"}
+    assert {
+        s["codec_name"] for s in ffprobe(path, "-show_entries", "stream=codec_name")["streams"]
+    } == {"h264", "mp3"}
     chrome.evaluate("closeDownloadPanel()")
     print("Automatic stream from Page media retained MP3 audio", flush=True)
     # A real file Blob should stay in WebView2, even with another player around.
@@ -753,23 +737,8 @@ if __name__ == "__main__":
             if f.suffix in (".ts", ".m3u8")
         }
         cdn.stream = {}
-        server.image = subprocess.check_output(
-            [
-                "ffmpeg",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=green:s=32x32",
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "-",
-            ]
+        server.image = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
         )
         for source, name in [
             ("color=c=blue:s=320x160", "sample.webm"),

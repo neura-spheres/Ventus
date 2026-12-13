@@ -2396,8 +2396,8 @@ fn sync_chrome_clip(
         let mut popup_rects = Vec::new();
         for (owner, rect) in &state.suggestion_overlay_rects {
             // The chrome WebView clears its overlay asynchronously. Exclude
-            // the old hit region from the very first fullscreen layout.
-            if state.content_fullscreen && owner == "media-download" {
+            // old media hit regions from the very first fullscreen layout.
+            if state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice") {
                 continue;
             }
             let physical = rect.to_physical(layout.scale_factor);
@@ -2514,10 +2514,10 @@ fn chrome_owns_content(state: &AppState) -> bool {
 }
 
 fn chrome_needs_top(state: &AppState) -> bool {
-    chrome_owns_content(state)
-        || !state.suggestion_overlay_rects.is_empty()
-        || state.ai_sidebar_open
-        || state.app_sidebar_open
+    let has_overlay = state.suggestion_overlay_rects.keys().any(|owner| {
+        !(state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice"))
+    });
+    chrome_owns_content(state) || has_overlay || state.ai_sidebar_open || state.app_sidebar_open
 }
 
 #[cfg(windows)]

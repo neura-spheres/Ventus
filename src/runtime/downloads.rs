@@ -146,6 +146,9 @@ fn view_has_download(_owner: &str) -> bool {
 
 /// Removes a tab's WebView, keeping it hidden and silent until its downloads finish.
 fn drop_content_view(views: &mut HashMap<String, WebView>, id: &str) {
+    MEDIA_IPC_KEYS.with(|m| {
+        m.borrow_mut().remove(id);
+    });
     let Some(wv) = views.remove(id) else {
         return;
     };
@@ -353,32 +356,64 @@ fn start_download(
 
 const MEDIA_SCRIPT: &str = include_str!("../ui/media-download.js");
 static MEDIA_ENABLED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static MEDIA_IPC_KEYS: std::cell::RefCell<HashMap<String, String>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+fn media_script_for(key: &str) -> String {
+    format!(
+        "{{const __ventusMediaKey={};{MEDIA_SCRIPT}}}",
+        serde_json::json!(key)
+    )
+}
 
 // A document-ready callback lets existing WebViews follow settings on future
 // navigations without injecting even a bootstrap script into disabled pages.
 #[cfg(windows)]
-fn attach_media_document_handler(view: &WebView) {
+fn attach_media_document_handler(view: &WebView, key: String) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
     use wv2core::Interface;
-    let Ok(core) = (unsafe { view.controller().CoreWebView2() }) else { return };
-    let Ok(webview) = core.cast::<ICoreWebView2_2>() else { return };
-    let handler = webview2_com::DOMContentLoadedEventHandler::create(Box::new(|sender, _| {
+    let Ok(core) = (unsafe { view.controller().CoreWebView2() }) else {
+        return;
+    };
+    let Ok(webview) = core.cast::<ICoreWebView2_2>() else {
+        return;
+    };
+    let script = media_script_for(&key);
+    let handler = webview2_com::DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
         if MEDIA_ENABLED.load(Ordering::Acquire) {
             if let Some(core) = sender {
-                let _ = run_in_core(&core, MEDIA_SCRIPT, false, |_| {});
+                let _ = run_in_core(&core, &script, false, |_| {});
             }
         }
         Ok(())
     }));
-    unsafe { let _ = webview.add_DOMContentLoaded(&handler, &mut Default::default()); }
+    unsafe {
+        let _ = webview.add_DOMContentLoaded(&handler, &mut Default::default());
+    }
 }
 
-fn sync_media_setting(enabled: bool, views: &HashMap<String, WebView>, probe: &mut Option<tokio::task::JoinHandle<()>>) {
-    if MEDIA_ENABLED.load(Ordering::Acquire) == enabled { return; }
+fn sync_media_setting(
+    enabled: bool,
+    views: &HashMap<String, WebView>,
+    probe: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    if MEDIA_ENABLED.load(Ordering::Acquire) == enabled {
+        return;
+    }
     MEDIA_ENABLED.store(enabled, Ordering::Release);
-    if let Some(job) = probe.take() { job.abort(); }
-    for view in views.values() {
-        eval_page(view, if enabled { MEDIA_SCRIPT } else { "window.__ventusDownloadMedia?.dispose?.()" });
+    if let Some(job) = probe.take() {
+        job.abort();
+    }
+    for (tab_id, view) in views {
+        if enabled {
+            if let Some(key) = MEDIA_IPC_KEYS.with(|m| m.borrow().get(tab_id).cloned()) {
+                eval_page(view, &media_script_for(&key));
+            }
+        } else {
+            eval_page(view, "window.__ventusDownloadMedia?.dispose?.()");
+        }
     }
 }
 
@@ -399,19 +434,41 @@ fn start_media_download(
     source: url::Url,
     action: MediaAction,
     stream: bool,
+    allow_local: bool,
+    https_only: bool,
     token: u32,
     chrome: &WebView,
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
     if action == MediaAction::Idm {
+        let risky = source
+            .path_segments()
+            .and_then(|mut s| s.next_back())
+            .is_some_and(|name| browser::downloads::is_risky(std::path::Path::new(name)));
+        if risky {
+            let _ = proxy.send_event(AppEvent::MediaStopped(
+                token,
+                Some("This file type cannot be sent to Internet Download Manager."),
+            ));
+            return;
+        }
         // Explicit opt-in per click. IDM owns its dialog, transfer and history.
         if !idm_path().is_some_and(|exe| {
-            std::process::Command::new(exe).arg("/d").arg(source.as_str()).spawn().is_ok()
+            std::process::Command::new(exe)
+                .arg("/d")
+                .arg(source.as_str())
+                .spawn()
+                .is_ok()
         }) {
-            let _ = proxy.send_event(AppEvent::MediaStopped(token, Some("Internet Download Manager could not start.")));
+            let _ = proxy.send_event(AppEvent::MediaStopped(
+                token,
+                Some("Internet Download Manager could not start."),
+            ));
         } else {
-            let _ = chrome.evaluate_script("window.__neura?.mediaNotice('Sent to Internet Download Manager', 'success')");
+            let _ = chrome.evaluate_script(
+                "window.__neura?.mediaNotice('Sent to Internet Download Manager', 'success')",
+            );
         }
         return;
     }
@@ -419,54 +476,73 @@ fn start_media_download(
     let proxy = proxy.clone();
     let id = uuid::Uuid::new_v4().to_string();
     let _ = chrome.evaluate_script(&format!(
-        "window.__neura?.mediaTransfer({token}, {})", serde_json::json!(id)
+        "window.__neura?.mediaTransfer({token}, {})",
+        serde_json::json!(id)
     ));
     let ctl = browser::accel_download::AccelControl::new();
     #[cfg(windows)]
     ACCEL_DOWNLOADS.with(|m| m.borrow_mut().insert(id.clone(), ctl.clone()));
     rt.spawn(async move {
-        if stream {
-            let height = if let MediaAction::Height(h) = action { Some(h) } else { None };
-            let error = match browser::media_stream::open(&source, height).await {
-                Ok(input) => {
-                    let name = input.filename();
-                    let overwrite = prefs.ask;
-                    let target = tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs)).await;
-                    if let Ok(Some(target)) = target {
-                        if !ctl.cancel.load(Ordering::Relaxed) {
-                            input.save(source, target, overwrite, id, ctl, proxy).await;
-                            return;
-                        }
-                    }
-                    None
-                }
-                Err(msg) => Some(msg),
-            };
-            let _ = proxy.send_event(AppEvent::MediaStopped(token, error));
-            let _ = proxy.send_event(AppEvent::DownloadDone {
-                id, success: false, canceled: true, path: None, review: None,
-            });
-            return;
+        enum MediaTransfer {
+            Stream(browser::media_stream::Input),
+            Direct(reqwest::Response),
         }
-        // Cross-origin <a download> navigates instead. Stream a public media response
-        // without passing the page's credentials, cookies or referrer to another site.
-        let media = browser::accel_download::open_media(source, &browser_user_agent()).await;
-        let error = if let Some((response, name)) = media {
-            let overwrite = prefs.ask;
-            let target = tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs)).await;
-            if let Ok(Some(target)) = target {
-                if !ctl.cancel.load(Ordering::Relaxed) {
-                    browser::accel_download::run_media(response, target, overwrite, id, ctl, proxy).await;
-                    return;
-                }
-            }
-            None
+        let opened = if stream {
+            let height = if let MediaAction::Height(h) = action {
+                Some(h)
+            } else {
+                None
+            };
+            browser::media_stream::open(&source, height, allow_local, https_only)
+                .await
+                .map(|input| {
+                    let name = input.filename();
+                    (MediaTransfer::Stream(input), name)
+                })
         } else {
-            Some("The host did not return a downloadable media file.")
+            // Cross-origin <a download> navigates instead. Stream a public media response
+            // without passing the page's credentials, cookies or referrer to another site.
+            browser::accel_download::open_media(source.clone(), allow_local, &browser_user_agent())
+                .await
+                .map(|(response, name)| (MediaTransfer::Direct(response), name))
+                .ok_or("The host did not return a downloadable media file.")
+        };
+        let error = match opened {
+            Ok((transfer, name)) => {
+                let overwrite = prefs.ask;
+                if prefs.ask {
+                    let _ = proxy.send_event(AppEvent::MediaPrompting(token));
+                }
+                let target =
+                    tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs))
+                        .await;
+                if let Ok(Some(target)) = target {
+                    if !ctl.cancel.load(Ordering::Relaxed) {
+                        match transfer {
+                            MediaTransfer::Stream(input) => {
+                                input.save(source, target, overwrite, id, ctl, proxy).await;
+                            }
+                            MediaTransfer::Direct(response) => {
+                                browser::accel_download::run_media(
+                                    response, target, overwrite, id, ctl, proxy,
+                                )
+                                .await;
+                            }
+                        }
+                        return;
+                    }
+                }
+                None
+            }
+            Err(msg) => Some(msg),
         };
         let _ = proxy.send_event(AppEvent::MediaStopped(token, error));
         let _ = proxy.send_event(AppEvent::DownloadDone {
-            id, success: false, canceled: true, path: None, review: None,
+            id,
+            success: false,
+            canceled: true,
+            path: None,
+            review: None,
         });
     });
 }

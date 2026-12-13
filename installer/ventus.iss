@@ -55,7 +55,12 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
   #define VentusBinary "..\target\release\ventus.exe"
 #endif
 Source: "{#VentusBinary}"; DestDir: "{app}"; Flags: ignoreversion
-#include "media-tools.ish"
+; Explicit allowlist. A missing staged executable must fail the build.
+Source: "..\target\media-tools\yt-dlp.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "..\target\media-tools\ffmpeg.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "..\target\media-tools\GPL-3.0.txt"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "..\target\media-tools\FFmpeg-README.txt"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "media-tools-notices.txt"; DestDir: "{app}\media-tools"; Flags: ignoreversion
 Source: "..\assets\extensions\ubol\*"; DestDir: "{app}\assets\extensions\ubol"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 

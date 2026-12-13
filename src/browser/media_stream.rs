@@ -1,15 +1,17 @@
 //! Resolve one public video on demand. Only bytes from stdout reach the existing
 //! download pipeline. The helper never chooses a destination or sees profile data.
-use super::accel_download::{finish, AccelControl, Outcome};
+use super::accel_download::{finish, media_history_url, stream_to_part, AccelControl, ChunkSource};
 use crate::ui::events::AppEvent;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, ChildStdout, Command};
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 const UNAVAILABLE: &str =
     "No public download was found for this video. It may require sign-in or be unsupported.";
@@ -60,32 +62,41 @@ pub fn source_url(page: &str, raw: &str) -> Option<url::Url> {
     let page = super::trust::web_url(page)?;
     let mut source = super::trust::web_url(raw)?;
     source.set_fragment(None);
-    if source.host() != page.host() {
-        let local = match source.host()? {
-            url::Host::Domain(name) => {
-                let host = name.trim_end_matches('.');
-                !host.contains('.') || host.ends_with(".localhost") || host.ends_with(".local")
-            }
-            url::Host::Ipv4(ip) => local_ipv4(ip),
-            url::Host::Ipv6(ip) => ip.to_ipv4().map_or_else(
-                || {
-                    ip.is_loopback()
-                        || ip.is_unspecified()
-                        || ip.is_multicast()
-                        || ip.is_unique_local()
-                        || ip.is_unicast_link_local()
-                },
-                local_ipv4,
-            ),
-        };
-        if local {
-            return None;
-        }
+    if source.host() != page.host() && is_local_url(&source) {
+        return None;
     }
     Some(source)
 }
 
-fn local_ipv4(ip: std::net::Ipv4Addr) -> bool {
+pub fn is_local_url(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let host = name.trim_end_matches('.');
+            !host.contains('.') || host.ends_with(".localhost") || host.ends_with(".local")
+        }
+        Some(url::Host::Ipv4(ip)) => local_ipv4(ip),
+        Some(url::Host::Ipv6(ip)) => is_local_ip(IpAddr::V6(ip)),
+        None => true,
+    }
+}
+
+pub(super) fn is_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => local_ipv4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+            || {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || v6.is_unique_local()
+                    || v6.is_unicast_link_local()
+            },
+            local_ipv4,
+        ),
+    }
+}
+
+fn local_ipv4(ip: Ipv4Addr) -> bool {
     let [a, b, ..] = ip.octets();
     ip.is_loopback()
         || ip.is_private()
@@ -93,6 +104,214 @@ fn local_ipv4(ip: std::net::Ipv4Addr) -> bool {
         || a == 0
         || a >= 224
         || (a == 100 && (64..=127).contains(&b))
+}
+
+#[cfg(windows)]
+struct ProcessTree(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for ProcessTree {}
+
+#[cfg(windows)]
+impl ProcessTree {
+    fn attach(child: &Child) -> Option<Self> {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+            SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        let raw = child.raw_handle()?;
+        unsafe {
+            let job = CreateJobObjectW(None, PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::addr_of!(info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+            .is_ok()
+                && AssignProcessToJobObject(job, HANDLE(raw as isize)).is_ok();
+            if !ok {
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(Self(job))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct ProcessTree;
+
+#[cfg(not(windows))]
+impl ProcessTree {
+    fn attach(_: &Child) -> Option<Self> {
+        None
+    }
+}
+
+/// Ephemeral local HTTP/CONNECT proxy that enforces resolved-IP and HTTPS-only checks
+/// across redirects and HLS/DASH sub-requests issued by yt-dlp and FFmpeg.
+struct GuardProxy {
+    url: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for GuardProxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl GuardProxy {
+    async fn start(allow_local: bool, https_only: bool) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(handle_proxy_conn(stream, allow_local, https_only));
+            }
+        });
+        Ok(Self { url, task })
+    }
+}
+
+async fn handle_proxy_conn(mut client: TcpStream, allow_local: bool, https_only: bool) {
+    const FORBIDDEN: &[u8] =
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let mut buf = Vec::with_capacity(1024);
+    let mut tmp = [0u8; 2048];
+    let head_end = loop {
+        let Ok(Ok(n)) = timeout(Duration::from_secs(15), client.read(&mut tmp)).await else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        if buf.len() > 16 * 1024 {
+            return;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]);
+    let mut lines = head.split("\r\n");
+    let Some(req_line) = lines.next() else {
+        return;
+    };
+    let mut parts = req_line.split_whitespace();
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return;
+    };
+    let trailing = &buf[head_end..];
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let Ok(parsed) = url::Url::parse(&format!("https://{target}")) else {
+            let _ = client.write_all(FORBIDDEN).await;
+            return;
+        };
+        let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) else {
+            let _ = client.write_all(FORBIDDEN).await;
+            return;
+        };
+        let Some(mut upstream) = dial_checked(host, port, allow_local).await else {
+            let _ = client.write_all(FORBIDDEN).await;
+            return;
+        };
+        if client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .is_err()
+        {
+            return;
+        }
+        if !trailing.is_empty() && upstream.write_all(trailing).await.is_err() {
+            return;
+        }
+        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+        return;
+    }
+    if https_only {
+        let _ = client.write_all(FORBIDDEN).await;
+        return;
+    }
+    let Ok(parsed) = url::Url::parse(target) else {
+        let _ = client.write_all(FORBIDDEN).await;
+        return;
+    };
+    if parsed.scheme() != "http" {
+        let _ = client.write_all(FORBIDDEN).await;
+        return;
+    }
+    let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) else {
+        let _ = client.write_all(FORBIDDEN).await;
+        return;
+    };
+    let Some(mut upstream) = dial_checked(host, port, allow_local).await else {
+        let _ = client.write_all(FORBIDDEN).await;
+        return;
+    };
+    let mut origin_target = parsed.path().to_owned();
+    if let Some(q) = parsed.query() {
+        origin_target.push('?');
+        origin_target.push_str(q);
+    }
+    let mut forwarded = format!("{method} {origin_target} {version}\r\n");
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        let name = line.split(':').next().unwrap_or_default().trim();
+        if name.eq_ignore_ascii_case("proxy-connection")
+            || name.eq_ignore_ascii_case("proxy-authorization")
+            || name.eq_ignore_ascii_case("connection")
+        {
+            continue;
+        }
+        forwarded.push_str(line);
+        forwarded.push_str("\r\n");
+    }
+    forwarded.push_str("Connection: close\r\n\r\n");
+    if upstream.write_all(forwarded.as_bytes()).await.is_err() {
+        return;
+    }
+    if !trailing.is_empty() && upstream.write_all(trailing).await.is_err() {
+        return;
+    }
+    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+}
+
+async fn dial_checked(host: &str, port: u16, allow_local: bool) -> Option<TcpStream> {
+    let addrs: Vec<_> = timeout(
+        Duration::from_secs(10),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .ok()?
+    .ok()?
+    .collect();
+    if addrs.is_empty() || (!allow_local && addrs.iter().any(|a| is_local_ip(a.ip()))) {
+        return None;
+    }
+    timeout(Duration::from_secs(15), TcpStream::connect(&addrs[..]))
+        .await
+        .ok()?
+        .ok()
 }
 
 fn system_program(name: &str) -> Option<PathBuf> {
@@ -127,10 +346,9 @@ fn tools(dir: &std::path::Path) -> Result<(PathBuf, Option<PathBuf>), &'static s
 
 fn verify_tool(path: &std::path::Path, digest: &str) -> Result<(), &'static str> {
     use sha2::{Digest, Sha256};
-    use std::sync::{Mutex, OnceLock};
     // Hash on first stream use, off the UI thread. Recheck after file changes.
     type Stamp = (PathBuf, u64, std::time::SystemTime, String);
-    static VERIFIED: OnceLock<Mutex<Vec<Stamp>>> = OnceLock::new();
+    static VERIFIED: Mutex<Vec<Stamp>> = Mutex::new(Vec::new());
     let mut file = std::fs::File::open(path).map_err(|_| INSTALL)?;
     let meta = file.metadata().map_err(|_| INSTALL)?;
     let stamp = (
@@ -139,10 +357,7 @@ fn verify_tool(path: &std::path::Path, digest: &str) -> Result<(), &'static str>
         meta.modified().map_err(|_| INSTALL)?,
         digest.to_owned(),
     );
-    let mut cache = VERIFIED
-        .get_or_init(Default::default)
-        .lock()
-        .map_err(|_| INSTALL)?;
+    let mut cache = VERIFIED.lock().map_err(|_| INSTALL)?;
     if !cache.contains(&stamp) {
         let mut hash = Sha256::new();
         std::io::copy(&mut file, &mut hash).map_err(|_| INSTALL)?;
@@ -175,21 +390,44 @@ fn extension(header: &[u8]) -> Option<&'static str> {
 
 pub struct Input {
     child: Child,
+    _tree: Option<ProcessTree>,
+    _proxy: Option<GuardProxy>,
     stdout: ChildStdout,
     header: [u8; 256],
     ext: &'static str,
 }
 
-async fn helper() -> Result<(Command, bool), &'static str> {
+async fn helper(
+    allow_local: bool,
+    https_only: bool,
+) -> Result<(Command, bool, Option<GuardProxy>), &'static str> {
     let (exe, ffmpeg) = tokio::task::spawn_blocking(|| {
         let exe = std::env::current_exe().map_err(|_| INSTALL)?;
         tools(&exe.parent().ok_or(INSTALL)?.join("media-tools"))
     })
     .await
     .map_err(|_| INSTALL)??;
+    let proxy = if allow_local {
+        None
+    } else {
+        Some(
+            GuardProxy::start(false, https_only)
+                .await
+                .map_err(|_| UNAVAILABLE)?,
+        )
+    };
     let mut command = Command::new(&exe);
     if let Some(path) = &ffmpeg {
         command.arg("--ffmpeg-location").arg(path);
+    }
+    if let Some(guard) = &proxy {
+        command
+            .arg("--proxy")
+            .arg(&guard.url)
+            .env("http_proxy", &guard.url)
+            .env("https_proxy", &guard.url)
+            .env("HTTP_PROXY", &guard.url)
+            .env("HTTPS_PROXY", &guard.url);
     }
     if let Some(dir) = exe.parent() {
         command.current_dir(dir);
@@ -221,7 +459,7 @@ async fn helper() -> Result<(Command, bool), &'static str> {
             "--fragment-retries",
             "2",
         ]);
-    Ok((command, ffmpeg.is_some()))
+    Ok((command, ffmpeg.is_some(), proxy))
 }
 
 // A height picked by the user is exact. Never silently substitute another
@@ -266,8 +504,12 @@ fn available_heights(data: &[u8], merge: bool) -> Vec<u32> {
     heights
 }
 
-pub async fn qualities(url: &url::Url) -> Result<Vec<u32>, &'static str> {
-    let (mut command, merge) = helper().await?;
+pub async fn qualities(
+    url: &url::Url,
+    allow_local: bool,
+    https_only: bool,
+) -> Result<Vec<u32>, &'static str> {
+    let (mut command, merge, _proxy) = helper(allow_local, https_only).await?;
     // Only a handful of fields per format. Cap memory even on a huge playlist.
     const LIMIT: u64 = 512 * 1024;
     let output = timeout(Duration::from_secs(25), async {
@@ -281,6 +523,7 @@ pub async fn qualities(url: &url::Url) -> Result<Vec<u32>, &'static str> {
             ])
             .spawn()
             .map_err(|_| INSTALL)?;
+        let _tree = ProcessTree::attach(&child);
         let mut data = Vec::new();
         let mut stdout = child.stdout.take().ok_or(UNAVAILABLE)?.take(LIMIT + 1);
         stdout
@@ -297,13 +540,18 @@ pub async fn qualities(url: &url::Url) -> Result<Vec<u32>, &'static str> {
     Ok(available_heights(&output, merge))
 }
 
-pub async fn open(url: &url::Url, height: Option<u32>) -> Result<Input, &'static str> {
+pub async fn open(
+    url: &url::Url,
+    height: Option<u32>,
+    allow_local: bool,
+    https_only: bool,
+) -> Result<Input, &'static str> {
     timeout(WAIT, async {
-        if let Some(input) = open_with_filter(url, height, true).await? {
+        if let Some(input) = open_with_filter(url, height, true, allow_local, https_only).await? {
             return Ok(input);
         }
         // Only retry when FFmpeg explicitly rejected the AAC filter for another codec.
-        open_with_filter(url, height, false)
+        open_with_filter(url, height, false, allow_local, https_only)
             .await?
             .ok_or(UNAVAILABLE)
     })
@@ -315,8 +563,10 @@ async fn open_with_filter(
     url: &url::Url,
     height: Option<u32>,
     filter: bool,
+    allow_local: bool,
+    https_only: bool,
 ) -> Result<Option<Input>, &'static str> {
-    let (mut command, merge) = helper().await?;
+    let (mut command, merge, proxy) = helper(allow_local, https_only).await?;
     command.args(["-o", "-"]);
     if merge {
         // yt-dlp otherwise sends MP4 tracks through stdout as MPEG-TS.
@@ -329,26 +579,24 @@ async fn open_with_filter(
             output.push_str(" -bsf:a aac_adtstoasc");
             command.stderr(Stdio::piped());
         }
-        command
-            .args([
-                "--downloader",
-                "m3u8:ffmpeg",
-                // Apply to each input, including nested playlist segments.
-                "--downloader-args",
-                "ffmpeg_i:-protocol_whitelist http,https,tcp,tls,crypto,httpproxy",
-                "--downloader-args",
-                &output,
-            ])
-            .arg("-f")
-            .arg(selector(height, true));
-    } else {
-        command.arg("-f").arg(selector(height, false));
+        command.args([
+            "--downloader",
+            "m3u8:ffmpeg",
+            // Apply to each input, including nested playlist segments.
+            "--downloader-args",
+            "ffmpeg_i:-protocol_whitelist http,https,tcp,tls,crypto,httpproxy",
+            "--downloader-args",
+            &output,
+        ]);
     }
     let mut child = command
+        .arg("-f")
+        .arg(selector(height, merge))
         .arg("--")
         .arg(url.as_str())
         .spawn()
         .map_err(|_| INSTALL)?;
+    let _tree = ProcessTree::attach(&child);
     let mut stdout = child.stdout.take().ok_or(UNAVAILABLE)?;
     let diagnostic = child.stderr.take().map(|mut pipe| {
         tokio::spawn(async move {
@@ -372,6 +620,8 @@ async fn open_with_filter(
     let ext = extension(&header).ok_or(UNAVAILABLE)?;
     Ok(Some(Input {
         child,
+        _tree,
+        _proxy: proxy,
         stdout,
         header,
         ext,
@@ -393,70 +643,32 @@ impl Input {
         proxy: EventLoopProxy<AppEvent>,
     ) {
         let part = super::downloads::part_path(&target, &id);
-        let source = super::accel_download::media_history_url(url);
-        let _ = proxy.send_event(AppEvent::DownloadStarted {
-            id: Some(id.clone()),
-            url: source.clone(),
-            filename: target
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            path: target.to_string_lossy().into_owned(),
-            total: None,
-        });
-        let transfer = async {
-            let mut file = tokio::fs::File::create(&part).await?;
-            file.write_all(&self.header).await?;
-            let mut received = self.header.len() as u64;
-            let mut buffer = vec![0; 64 * 1024];
-            let mut last = Instant::now();
-            let mut progress = Instant::now();
-            let poll = Duration::from_millis(100);
-            loop {
-                if ctl.cancel.load(Ordering::Relaxed) {
-                    return Ok(Outcome::Canceled);
-                }
-                // Stop reading the pipe to apply backpressure while paused.
-                if ctl.paused.load(Ordering::Relaxed) {
-                    sleep(poll).await;
-                    last = Instant::now();
-                    continue;
-                }
-                anyhow::ensure!(last.elapsed() < WAIT, "stream stalled");
-                let count = tokio::select! {
-                    _ = sleep(poll) => continue,
-                    read = self.stdout.read(&mut buffer) => read?,
-                };
-                if count == 0 {
+        let source = media_history_url(url);
+        let outcome = {
+            let stdout = &mut self.stdout;
+            let child = &mut self.child;
+            stream_to_part(
+                &part,
+                &source,
+                &target,
+                &id,
+                None,
+                &self.header,
+                Some(WAIT),
+                "stream interrupted",
+                &ctl,
+                &proxy,
+                ChunkSource::Pipe(stdout, vec![0u8; 64 * 1024]),
+                |_| async move {
                     anyhow::ensure!(
-                        timeout(WAIT, self.child.wait()).await??.success(),
+                        timeout(WAIT, child.wait()).await??.success(),
                         "stream interrupted"
                     );
-                    file.flush().await?;
-                    let _ = proxy.send_event(AppEvent::DownloadProgress {
-                        id: id.clone(),
-                        received,
-                        total: Some(received),
-                    });
-                    return Ok::<_, anyhow::Error>(Outcome::Done);
-                }
-                file.write_all(&buffer[..count]).await?;
-                received += count as u64;
-                last = Instant::now();
-                if progress.elapsed() >= Duration::from_millis(200) {
-                    let _ = proxy.send_event(AppEvent::DownloadProgress {
-                        id: id.clone(),
-                        received,
-                        total: None,
-                    });
-                    progress = last;
-                }
-            }
-        };
-        let outcome = transfer
+                    Ok(())
+                },
+            )
             .await
-            .unwrap_or_else(|_| Outcome::Failed("stream interrupted".into()));
+        };
         drop(self);
         finish(outcome, part, source, target, overwrite, id, proxy).await;
     }
@@ -547,5 +759,94 @@ mod tests {
         assert_eq!(extension(b"<html>sign in"), None);
         assert_eq!(extension(b"G"), None);
         assert_eq!(extension(b"MZ"), None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn process_tree_kills_child_and_grandchild_on_drop() {
+        let mut child = Command::new("cmd.exe")
+            .args(["/C", "ping -n 30 127.0.0.1"])
+            .stdout(Stdio::piped())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let tree = ProcessTree::attach(&child).expect("job object attached");
+        // Let cmd.exe spawn the grandchild ping.exe before dropping the job object.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let started = std::time::Instant::now();
+        drop(tree);
+        let mut out = Vec::new();
+        // Inherited stdout only reaches EOF once the grandchild ping.exe is also dead.
+        timeout(Duration::from_secs(3), stdout.read_to_end(&mut out))
+            .await
+            .expect("grandchild terminated promptly")
+            .unwrap();
+        timeout(Duration::from_secs(3), child.wait())
+            .await
+            .expect("child terminated promptly")
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn guard_proxy_blocks_local_targets_and_http_downgrades() {
+        let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_addr = origin.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = origin.accept().await {
+                let mut b = [0u8; 512];
+                let _ = s.read(&mut b).await;
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+        async fn send_raw(proxy_url: &str, req: &str) -> String {
+            let addr = proxy_url.strip_prefix("http://").unwrap();
+            let mut conn = TcpStream::connect(addr).await.unwrap();
+            conn.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            let _ = conn.read_to_end(&mut resp).await;
+            String::from_utf8_lossy(&resp).into_owned()
+        }
+
+        // Public-page guard with https_only=false still blocks loopback HTTP and CONNECT.
+        let strict = GuardProxy::start(false, false).await.unwrap();
+        let r1 = send_raw(
+            &strict.url,
+            &format!("GET http://{origin_addr}/a HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n"),
+        )
+        .await;
+        assert!(r1.starts_with("HTTP/1.1 403"), "{r1}");
+        let r2 = send_raw(
+            &strict.url,
+            &format!("CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n"),
+        )
+        .await;
+        assert!(r2.starts_with("HTTP/1.1 403"), "{r2}");
+
+        // https_only=true blocks plain HTTP requests regardless of host.
+        let https_only = GuardProxy::start(true, true).await.unwrap();
+        let r3 = send_raw(
+            &https_only.url,
+            &format!("GET http://{origin_addr}/a HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n"),
+        )
+        .await;
+        assert!(r3.starts_with("HTTP/1.1 403"), "{r3}");
+
+        // Allowed local HTTP succeeds end-to-end.
+        let allowed = GuardProxy::start(true, false).await.unwrap();
+        let r4 = send_raw(
+            &allowed.url,
+            &format!("GET http://{origin_addr}/a HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            r4.starts_with("HTTP/1.1 200") && r4.ends_with("\r\n\r\nok"),
+            "{r4}"
+        );
     }
 }

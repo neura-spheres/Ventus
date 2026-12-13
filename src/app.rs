@@ -5979,6 +5979,10 @@ pub fn handle_app_event_inner(
             ));
             None
         }
+        AppEvent::MediaPrompting(token) => {
+            let _ = chrome.evaluate_script(&format!("window.__neura?.mediaPrompting({token})"));
+            None
+        }
         AppEvent::ContentContextMenu {
             tab_id,
             x,

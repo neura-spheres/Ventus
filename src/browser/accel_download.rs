@@ -270,11 +270,30 @@ fn media_filename(url: &url::Url, mime: &str) -> Option<String> {
     Some(format!("{name}.{ext}"))
 }
 
-pub async fn open_media(url: url::Url, ua: &str) -> Option<(reqwest::Response, String)> {
-    let response = reqwest::Client::builder()
+pub async fn open_media(
+    url: url::Url,
+    allow_local: bool,
+    ua: &str,
+) -> Option<(reqwest::Response, String)> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(READ_TIMEOUT)
+        .read_timeout(READ_TIMEOUT);
+    if !allow_local {
+        let host = url.host_str()?;
+        let port = url.port_or_known_default()?;
+        let addrs: Vec<_> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
+        if addrs.is_empty()
+            || addrs
+                .iter()
+                .any(|a| super::media_stream::is_local_ip(a.ip()))
+        {
+            return None;
+        }
+        // Pin the validated socket addresses so reqwest cannot rebind to a local IP.
+        builder = builder.resolve_to_addrs(host, &addrs);
+    }
+    let response = builder
         .build()
         .ok()?
         .get(url)
@@ -306,6 +325,106 @@ pub(super) fn media_history_url(mut url: url::Url) -> String {
     url.into()
 }
 
+pub(super) enum ChunkSource<'a> {
+    Response(&'a mut reqwest::Response),
+    Pipe(&'a mut tokio::process::ChildStdout, Vec<u8>),
+}
+
+impl ChunkSource<'_> {
+    async fn next(&mut self) -> anyhow::Result<Option<bytes::Bytes>> {
+        use tokio::io::AsyncReadExt;
+        match self {
+            Self::Response(resp) => Ok(resp.chunk().await?),
+            Self::Pipe(pipe, buf) => {
+                let count = pipe.read(buf).await?;
+                Ok((count > 0).then(|| bytes::Bytes::copy_from_slice(&buf[..count])))
+            }
+        }
+    }
+}
+
+pub(super) async fn stream_to_part<E, EFut>(
+    part: &Path,
+    source: &str,
+    target: &Path,
+    id: &str,
+    total: Option<u64>,
+    initial: &[u8],
+    stall: Option<Duration>,
+    fail_reason: &'static str,
+    ctl: &AccelControl,
+    proxy: &EventLoopProxy<AppEvent>,
+    mut chunks: ChunkSource<'_>,
+    on_eof: E,
+) -> Outcome
+where
+    E: FnOnce(u64) -> EFut,
+    EFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let _ = proxy.send_event(AppEvent::DownloadStarted {
+        id: Some(id.to_owned()),
+        url: source.to_owned(),
+        filename: target
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: target.to_string_lossy().into_owned(),
+        total,
+    });
+    let transfer = async {
+        let mut file = tokio::fs::File::create(part).await?;
+        if !initial.is_empty() {
+            file.write_all(initial).await?;
+        }
+        let mut received = initial.len() as u64;
+        let mut last_activity = Instant::now();
+        let mut last_progress = Instant::now();
+        loop {
+            if ctl.cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Canceled);
+            }
+            if ctl.paused.load(Ordering::Relaxed) {
+                tokio::time::sleep(CONTROL_POLL).await;
+                last_activity = Instant::now();
+                continue;
+            }
+            if let Some(limit) = stall {
+                anyhow::ensure!(last_activity.elapsed() < limit, "stream stalled");
+            }
+            let chunk = tokio::select! {
+                _ = tokio::time::sleep(CONTROL_POLL) => continue,
+                chunk = chunks.next() => chunk?,
+            };
+            if let Some(bytes) = chunk {
+                file.write_all(&bytes).await?;
+                received += bytes.len() as u64;
+                last_activity = Instant::now();
+                if last_progress.elapsed() >= PROGRESS_EVERY {
+                    let _ = proxy.send_event(AppEvent::DownloadProgress {
+                        id: id.to_owned(),
+                        received,
+                        total,
+                    });
+                    last_progress = last_activity;
+                }
+            } else {
+                on_eof(received).await?;
+                file.flush().await?;
+                let _ = proxy.send_event(AppEvent::DownloadProgress {
+                    id: id.to_owned(),
+                    received,
+                    total: Some(received),
+                });
+                return Ok::<_, anyhow::Error>(Outcome::Done);
+            }
+        }
+    };
+    transfer
+        .await
+        .unwrap_or_else(|_| Outcome::Failed(fail_reason.into()))
+}
+
 pub async fn run_media(
     mut response: reqwest::Response,
     target: PathBuf,
@@ -317,63 +436,28 @@ pub async fn run_media(
     let part = super::downloads::part_path(&target, &id);
     let total = response.content_length();
     let source = media_history_url(response.url().clone());
-    let _ = proxy.send_event(AppEvent::DownloadStarted {
-        id: Some(id.clone()),
-        url: source.clone(),
-        filename: target
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
-        path: target.to_string_lossy().into_owned(),
+    let outcome = stream_to_part(
+        &part,
+        &source,
+        &target,
+        &id,
         total,
-    });
-    let transfer = async {
-        let mut file = tokio::fs::File::create(&part).await?;
-        let mut received = 0;
-        let mut last = Instant::now();
-        loop {
-            if ctl.cancel.load(Ordering::Relaxed) {
-                return Ok(Outcome::Canceled);
-            }
-            if ctl.paused.load(Ordering::Relaxed) {
-                tokio::time::sleep(CONTROL_POLL).await;
-                continue;
-            }
-            let chunk = tokio::select! {
-                _ = tokio::time::sleep(CONTROL_POLL) => continue,
-                chunk = response.chunk() => chunk?,
-            };
-            if let Some(bytes) = chunk {
-                file.write_all(&bytes).await?;
-                received += bytes.len() as u64;
-                if last.elapsed() < PROGRESS_EVERY {
-                    continue;
-                }
-            } else {
-                file.flush().await?;
-                anyhow::ensure!(
-                    received > 0 && total.is_none_or(|n| n == received),
-                    "incomplete media"
-                );
-                let _ = proxy.send_event(AppEvent::DownloadProgress {
-                    id: id.clone(),
-                    received,
-                    total: Some(received),
-                });
-                return Ok::<_, anyhow::Error>(Outcome::Done);
-            }
-            last = Instant::now();
-            let _ = proxy.send_event(AppEvent::DownloadProgress {
-                id: id.clone(),
-                received,
-                total,
-            });
-        }
-    };
-    let outcome = transfer
-        .await
-        .unwrap_or_else(|_| Outcome::Failed("media transfer interrupted".into()));
+        &[],
+        None,
+        "media transfer interrupted",
+        &ctl,
+        &proxy,
+        ChunkSource::Response(&mut response),
+        |received| async move {
+            anyhow::ensure!(
+                received > 0 && total.is_none_or(|n| n == received),
+                "incomplete media"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    drop(response);
     finish(outcome, part, source, target, overwrite, id, proxy).await;
 }
 
@@ -673,6 +757,32 @@ mod tests {
             media_filename(&url, "audio/mpeg").as_deref(),
             Some("media.mp3")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_media_rejects_local_ips_unless_allowed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = url::Url::parse(&format!(
+            "http://{}/clip.mp4",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nTEST",
+                    )
+                    .await;
+            }
+        });
+        assert!(open_media(url.clone(), false, "ua").await.is_none());
+        let (_, name) = open_media(url, true, "ua")
+            .await
+            .expect("same-host local allowed");
+        assert_eq!(name, "clip.mp4");
     }
 
     #[derive(Clone, Copy, PartialEq)]
