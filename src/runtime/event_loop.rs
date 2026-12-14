@@ -1,10 +1,8 @@
 {
         *control_flow = ControlFlow::Wait;
         #[cfg(windows)]
-        if !legacy_hosts.is_empty() {
-            if let Event::UserEvent(e) = &event {
-                if legacy::stale(e, &state) { return; }
-            }
+        if let Event::UserEvent(e) = &event {
+            if legacy::stale(e, &state) { return; }
         }
         let _ = &elwt;
         // Drop-guard times this whole turn and logs/escalates only if it ran long. Created
@@ -2419,7 +2417,7 @@
                                         }
                                     }
                                     apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
-                                } else if let Some(host) = legacy_hosts.get(&id) {
+                                } else if let Some(host) = legacy_hosts.get_mut(&id) {
                                     host.send(command);
                                 }
                             }
@@ -4248,6 +4246,8 @@
                     &window,
                     &layout_config,
                 );
+                #[cfg(windows)]
+                legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
             }
 
             Event::WindowEvent {
@@ -4323,6 +4323,8 @@
                     &window,
                     &layout_config,
                 );
+                #[cfg(windows)]
+                legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
             }
 
             Event::WindowEvent {

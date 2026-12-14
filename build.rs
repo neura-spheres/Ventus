@@ -92,7 +92,7 @@ fn build_legacy_host() {
     .unwrap();
     let compiler = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join(r"Microsoft.NET\Framework\v4.0.30319\csc.exe");
-    let status = std::process::Command::new(compiler)
+    let status = std::process::Command::new(&compiler)
         .args([
             "/nologo",
             "/target:winexe",
@@ -104,7 +104,12 @@ fn build_legacy_host() {
         .arg(format!("/out:{}", out.join("VentusLegacy.exe").display()))
         .arg(r"src\runtime\LegacyHost.cs")
         .status()
-        .expect("Windows .NET Framework 4 compiler");
+        .unwrap_or_else(|e| {
+            panic!(
+                "Windows .NET Framework 4 compiler ({}) unavailable: {e}",
+                compiler.display()
+            )
+        });
     assert!(status.success(), "Legacy host compilation failed");
 }
 

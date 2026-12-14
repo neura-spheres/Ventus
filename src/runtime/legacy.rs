@@ -2,21 +2,23 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::windows::{fs::OpenOptionsExt, process::CommandExt},
-    process::{Child, Command, Stdio},
-    sync::mpsc,
+    process::{Child, ChildStdin, Command, Stdio},
 };
 use tao::event_loop::EventLoopProxy;
 use uuid::Uuid;
 
 const HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/VentusLegacy.exe"));
+const FILE_SHARE_READ: u32 = 1;
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+const IPC_PREFIX: &str = "VENTUS_LEGACY ";
 
 pub(super) struct Host {
     _helper: HelperFile,
     instance: Uuid,
     child: Child,
-    commands: mpsc::Sender<String>,
+    stdin: ChildStdin,
     bounds: Option<(i32, i32, u32, u32)>,
 }
 
@@ -40,15 +42,86 @@ impl Drop for Host {
     }
 }
 
-fn decode(line: &str) -> Option<(String, String, bool, bool)> {
-    let mut parts = line.split(' ');
-    let url = String::from_utf8(STANDARD.decode(parts.next()?).ok()?).ok()?;
-    let title = String::from_utf8(STANDARD.decode(parts.next()?).ok()?).ok()?;
-    let flags = parts.next()?;
-    if !matches!(flags, "00" | "01" | "10" | "11") || parts.next().is_some() {
-        return None;
+#[derive(Debug, PartialEq, Eq)]
+enum HostMessage {
+    Page(String, String, bool, bool),
+    Shortcut(u32),
+    PointerDown,
+    MouseMove,
+}
+
+fn shortcut_code(vk: u32, mods: usize, repeat: bool) -> Option<u32> {
+    if !repeat && mods == MOD_ALT {
+        return match vk {
+            0x25 => Some(SC_BACK as u32),
+            0x27 => Some(SC_FORWARD as u32),
+            _ => None,
+        };
     }
-    Some((url, title, flags.starts_with('1'), flags.ends_with('1')))
+    let code = msg_shortcut(vk, mods, repeat);
+    (code != SC_NONE).then_some(code as u32)
+}
+
+fn decode_payload(payload: &str) -> Option<HostMessage> {
+    let mut parts = payload.split(' ');
+    match parts.next()? {
+        "P" => {
+            let url = String::from_utf8(STANDARD.decode(parts.next()?).ok()?).ok()?;
+            let title = String::from_utf8(STANDARD.decode(parts.next()?).ok()?).ok()?;
+            let flags = parts.next()?;
+            if !matches!(flags, "00" | "01" | "10" | "11") || parts.next().is_some() {
+                return None;
+            }
+            Some(HostMessage::Page(
+                url,
+                title,
+                flags.starts_with('1'),
+                flags.ends_with('1'),
+            ))
+        }
+        "K" => {
+            let vk = parts.next()?.parse::<u32>().ok()?;
+            let mods = parts.next()?.parse::<usize>().ok()?;
+            let repeat = match parts.next()? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            Some(HostMessage::Shortcut(shortcut_code(vk, mods, repeat)?))
+        }
+        "M" if parts.next().is_none() => Some(HostMessage::PointerDown),
+        "H" if parts.next().is_none() => Some(HostMessage::MouseMove),
+        _ => None,
+    }
+}
+
+/// Best-effort cleanup of `legacy-*` helper directories left behind by a hard crash.
+/// Any helper still in use by another Ventus window stays locked on Windows and is skipped.
+pub(super) fn cleanup_orphans(data_dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("legacy-") {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let exe = path.join("VentusLegacy.exe");
+        if exe.exists() && std::fs::remove_file(&exe).is_err() {
+            continue;
+        }
+        let _ = std::fs::remove_dir(&path);
+    }
 }
 
 impl Host {
@@ -67,50 +140,69 @@ impl Host {
         let dir = utils::platform::data_dir().join(format!("legacy-{instance}"));
         std::fs::create_dir(&dir)?;
         let exe = dir.join("VentusLegacy.exe");
-        let mut file = std::fs::File::create_new(&exe)?;
         let helper = HelperFile(exe.clone());
-        file.write_all(HOST)?;
-        drop(file);
-        let lock = std::fs::OpenOptions::new()
+        {
+            let mut file = std::fs::File::create_new(&exe)?;
+            file.write_all(HOST)?;
+        }
+        let mut lock = std::fs::OpenOptions::new()
             .read(true)
-            .share_mode(1)
+            .share_mode(FILE_SHARE_READ)
             .open(&exe)?;
-        anyhow::ensure!(std::fs::read(&exe)? == HOST, "Invalid legacy host");
+        let mut verified = Vec::with_capacity(HOST.len());
+        lock.read_to_end(&mut verified)?;
+        anyhow::ensure!(verified == HOST, "Invalid legacy host");
         let mut child = Command::new(&exe)
             .current_dir(&dir)
             .arg((window.hwnd() as isize).to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .creation_flags(0x08000000)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()?;
         drop(lock);
-        let mut input = child.stdin.take().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
-        let (commands, rx) = mpsc::channel::<String>();
+        writeln!(stdin, "{url}")?;
         std::thread::spawn(move || {
-            if writeln!(input, "{url}").is_err() {
-                return;
-            }
-            for command in rx {
-                if writeln!(input, "{command}").is_err() {
-                    break;
-                }
-            }
-        });
-        std::thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                let Some(page) = decode(&line) else {
-                    break;
-                };
-                if proxy
-                    .send_event(AppEvent::LegacyUpdate {
-                        tab_id: tab_id.clone(),
-                        instance,
-                        page: Some(page),
-                    })
-                    .is_err()
-                {
-                    break;
+            let mut reader = BufReader::new(output);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                        let Some(payload) = trimmed.strip_prefix(IPC_PREFIX) else {
+                            // Ignore stray stdout emitted by loaded ActiveX/COM DLLs.
+                            tracing::debug!(tab_id = %tab_id, "Ignored non-protocol legacy stdout line");
+                            continue;
+                        };
+                        let Some(msg) = decode_payload(payload) else {
+                            tracing::warn!(tab_id = %tab_id, "Malformed legacy protocol line; closing host");
+                            break;
+                        };
+                        let event = match msg {
+                            HostMessage::Page(u, t, b, f) => AppEvent::LegacyUpdate {
+                                tab_id: tab_id.clone(),
+                                instance,
+                                page: Some((u, t, b, f)),
+                            },
+                            HostMessage::Shortcut(code) => AppEvent::Shortcut { code },
+                            HostMessage::PointerDown => {
+                                AppEvent::Chrome(ChromeCommand::ContentPointerDown)
+                            }
+                            HostMessage::MouseMove => {
+                                AppEvent::Chrome(ChromeCommand::SidebarAutoClose)
+                            }
+                        };
+                        if proxy.send_event(event).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(tab_id = %tab_id, "Legacy stdout read error: {err}");
+                        break;
+                    }
                 }
             }
             let _ = proxy.send_event(AppEvent::LegacyUpdate {
@@ -123,13 +215,13 @@ impl Host {
             _helper: helper,
             instance,
             child,
-            commands,
+            stdin,
             bounds: None,
         })
     }
 
-    pub(super) fn send(&self, command: &str) {
-        let _ = self.commands.send(command.to_owned());
+    pub(super) fn send(&mut self, command: &str) {
+        let _ = writeln!(self.stdin, "{command}");
     }
 }
 
@@ -195,11 +287,116 @@ pub(super) fn stale(event: &AppEvent, state: &AppState) -> bool {
         | AppEvent::UpgradeHttp { tab_id, .. }
         | AppEvent::HttpsUpgradeFailed { tab_id, .. }
         | AppEvent::ContentProcessFailed { tab_id, .. }
-        | AppEvent::ContentFirstPaint { tab_id, .. } => tab_id,
+        | AppEvent::ContentFirstPaint { tab_id, .. }
+        | AppEvent::DownloadNavigation { tab_id, .. }
+        | AppEvent::AbortedNavRetry { tab_id, .. }
+        | AppEvent::ContentAudioPlaying { tab_id, .. }
+        | AppEvent::ContentContextMenu { tab_id, .. }
+        | AppEvent::PermissionPrompt { tab_id, .. }
+        | AppEvent::MediaHover { tab_id, .. }
+        | AppEvent::PwdFillRequest { tab_id, .. }
+        | AppEvent::PwdCapture { tab_id, .. }
+        | AppEvent::PwdSignupForm { tab_id, .. } => tab_id,
         _ => return false,
     };
     state
         .tab_manager
         .get_tab(id)
         .is_some_and(|tab| tab.legacy.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_payload_parses_page_shortcuts_and_pointer_events() {
+        let url = STANDARD.encode("http://portal.test:8080/login.jsp");
+        let title = STANDARD.encode("Login IE11");
+        assert_eq!(
+            decode_payload(&format!("P {url} {title} 10")),
+            Some(HostMessage::Page(
+                "http://portal.test:8080/login.jsp".into(),
+                "Login IE11".into(),
+                true,
+                false,
+            ))
+        );
+        assert_eq!(
+            decode_payload("K 122 0 0"),
+            Some(HostMessage::Shortcut(SC_FULLSCREEN as u32))
+        );
+        assert_eq!(
+            decode_payload("K 37 4 0"),
+            Some(HostMessage::Shortcut(SC_BACK as u32))
+        );
+        assert_eq!(
+            decode_payload("K 39 4 0"),
+            Some(HostMessage::Shortcut(SC_FORWARD as u32))
+        );
+        assert_eq!(decode_payload("M"), Some(HostMessage::PointerDown));
+        assert_eq!(decode_payload("H"), Some(HostMessage::MouseMove));
+
+        assert_eq!(decode_payload(&format!("P {url} {title} 12")), None);
+        assert_eq!(decode_payload(&format!("P {url} {title} 10 extra")), None);
+        assert_eq!(decode_payload("K 65 1 0"), None); // Ctrl+A not forwarded
+        assert_eq!(decode_payload("M extra"), None);
+        assert_eq!(decode_payload("UNKNOWN"), None);
+    }
+
+    #[test]
+    fn stale_filters_webview2_events_only_for_legacy_tabs() {
+        let dir = std::env::temp_dir().join(format!("ventus-legacy-stale-{}", Uuid::new_v4()));
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &dir,
+            "test".into(),
+            "test".into(),
+        );
+        let tab_id = state.tab_manager.active_tab_id.clone().unwrap();
+        let events = [
+            AppEvent::ContentTitle {
+                tab_id: tab_id.clone(),
+                title: "WebView2".into(),
+            },
+            AppEvent::DownloadNavigation {
+                tab_id: tab_id.clone(),
+                url: "http://example.com/a.zip".into(),
+                source: "http://example.com".into(),
+            },
+            AppEvent::ContentAudioPlaying {
+                tab_id: tab_id.clone(),
+                playing: true,
+            },
+            AppEvent::PermissionPrompt {
+                id: "1".into(),
+                tab_id: tab_id.clone(),
+                origin: "https://example.com".into(),
+                key: "notifications".into(),
+            },
+            AppEvent::PwdFillRequest {
+                tab_id: tab_id.clone(),
+                origin: "https://example.com".into(),
+            },
+        ];
+        for ev in &events {
+            assert!(!stale(ev, &state));
+        }
+        state.tab_manager.get_tab_mut(&tab_id).unwrap().legacy = Some(Uuid::new_v4());
+        for ev in &events {
+            assert!(stale(ev, &state));
+        }
+        assert!(!stale(
+            &AppEvent::LegacyUpdate {
+                tab_id,
+                instance: Uuid::new_v4(),
+                page: None,
+            },
+            &state
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

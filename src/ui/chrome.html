@@ -15235,12 +15235,13 @@ function toggleLegacyFeature(){
 function switchLegacy(enabled,remember=false){
   const site=trustSite();
   if(!site || privateTrustWorkspace() || !state.trust?.legacy_enabled) return;
-  const request={tab_id:state.active_tab_id,url:state.active_url,enabled,remember};
+  const request={tab_id:state.active_tab_id,url:state.active_url,enabled};
   if(!enabled){send('LegacyMode',request);return;}
   devConfirm({title:remember?'Remember this site?':'Reload in Legacy Mode?',
     body:site+' will use the Windows IE engine '+(remember?'when opened from the address bar or bookmarks.':'in this tab.')+
       (site.startsWith('http:')?' HTTP traffic is unencrypted.':'')+' Only continue if you trust this site.',
-    ok:remember?'Remember':'Reload',danger:true},()=>send('LegacyMode',request));
+    ok:remember?'Remember':'Reload',danger:true},()=>
+      remember?send('EditTrust',{kind:'legacy',value:site,remove:false}):send('LegacyMode',request));
 }
 function trustSite() {
   try {

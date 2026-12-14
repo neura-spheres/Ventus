@@ -1201,7 +1201,6 @@ pub fn handle_chrome_command(
             tab_id,
             url,
             enabled,
-            remember,
         } => {
             let tab = state.tab_manager.active_tab()?;
             if tab.id != tab_id || tab.url != url || state.active_is_incognito() {
@@ -1214,22 +1213,8 @@ pub fn handle_chrome_command(
             let target = http_warning_target(&url)
                 .or_else(|| error_page_target(&url).map(|e| e.0))
                 .unwrap_or(url);
-            let origin = crate::browser::trust::origin(&target)?;
             if !legacy_allowed(state, &target, false) {
                 return None;
-            }
-            if remember {
-                if let Err(msg) = edit_trust(state, "legacy", &origin, false) {
-                    let _ = chrome.evaluate_script(&format!(
-                        "window.__neura.showError({})",
-                        serde_json::json!(msg)
-                    ));
-                    return None;
-                }
-                if state.tab_manager.active_tab()?.legacy.is_some() {
-                    state.push_state_to_chrome(chrome);
-                    return None;
-                }
             }
             open_legacy(target, state, chrome)
         }
@@ -7534,6 +7519,12 @@ mod held_content_tests {
         let site = "http://portal.test:9011";
         let page = "http://portal.test:9011/login.jsp";
         assert!(!legacy_allowed(&state, page, false));
+        assert!(state
+            .trust
+            .lock()
+            .unwrap()
+            .validated_rule("legacy", site)
+            .is_err());
         assert!(edit_trust(&mut state, "legacy", site, false).is_err());
         edit_trust(&mut state, "legacy_enabled", "", false).unwrap();
         assert!(legacy_allowed(&state, page, false));

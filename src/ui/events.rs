@@ -98,8 +98,6 @@ pub enum ChromeCommand {
         tab_id: String,
         url: String,
         enabled: bool,
-        #[serde(default)]
-        remember: bool,
     },
     OpenCompatibility {
         target: String,

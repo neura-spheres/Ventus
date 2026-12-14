@@ -229,6 +229,10 @@ pub fn run() {
     // Claim single-instance ownership before host info / AUMID work so secondary launches
     // (external link clicks, taskbar invocations) hand off and exit immediately.
     let _instance = claim_instance(new_window, cli_url.as_deref(), &data_dir);
+    #[cfg(windows)]
+    if !new_window {
+        legacy::cleanup_orphans(&data_dir);
+    }
 
     // Warm the host-info cache once, up front: it must already be populated before the panic
     // hook (which reads it) can fire, and doing it here keeps every later report/crash read

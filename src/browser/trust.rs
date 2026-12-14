@@ -215,6 +215,9 @@ impl Policy {
     pub fn validated_rule(&self, kind: &str, value: &str) -> Result<String, &'static str> {
         let value = value.trim();
         let key = if matches!(kind, "edge" | "http" | "legacy") {
+            if kind == "legacy" && !self.legacy_enabled {
+                return Err("Enable Legacy Mode first.");
+            }
             let addr = site(value)?;
             if kind == "http" && !addr.starts_with("http://") {
                 return Err("Use http:// for this exception.");
