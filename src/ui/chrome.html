@@ -12783,7 +12783,7 @@ function errorPageData(url) {
   try {
     const u = new URL(url);
     const target = u.searchParams.get('url') || '';
-    if (!target) return null;
+    if (!target || !/^(https?:|file:|blob:)/i.test(target)) return null;
     return {url: target, code: Number(u.searchParams.get('code') || 0)};
   } catch (_) {
     return null;
@@ -12794,7 +12794,7 @@ function blockedPageData(url) {
   try {
     const u = new URL(url);
     const target = u.searchParams.get('url') || '';
-    if (!target) return null;
+    if (!target || !/^(https?:|file:|blob:)/i.test(target)) return null;
     return {url: target};
   } catch (_) {
     return null;
@@ -12816,6 +12816,8 @@ function errorPageReason(code) {
     case 12: return "Can't connect to the server";
     case 13: return 'Site address not found';
     case 15: return 'Redirect failed';
+    case 16: return 'Unexpected error';
+    case 17: return 'Authentication required';
     default: return '';
   }
 }

@@ -3379,7 +3379,6 @@ fn show_blocked_page(
     clear_tab_recoveries(state, &tab_id);
     state.load_progress.remove(&tab_id);
     state.nav_started_at.remove(&tab_id);
-    state.set_content_cover(chrome, false);
     state
         .tab_manager
         .replace_tab_nav(&tab_id, &page, "Blocked by ad blocker");
@@ -3389,7 +3388,10 @@ fn show_blocked_page(
         tab.engine_can_back = None;
         tab.engine_can_forward = None;
     }
-    let _ = chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
+    if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+        state.set_content_cover(chrome, false);
+        let _ = chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
+    }
     state.push_state_to_chrome(chrome);
     Some(TabAction::ShowErrorPage { tab_id })
 }
@@ -3415,7 +3417,6 @@ fn show_error_page(
     clear_tab_recoveries(state, &tab_id);
     state.load_progress.remove(&tab_id);
     state.nav_started_at.remove(&tab_id);
-    state.set_content_cover(chrome, false);
     state
         .tab_manager
         .replace_tab_nav(&tab_id, &page, "Can't reach this page");
@@ -3425,7 +3426,10 @@ fn show_error_page(
         tab.engine_can_back = None;
         tab.engine_can_forward = None;
     }
-    let _ = chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
+    if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+        state.set_content_cover(chrome, false);
+        let _ = chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
+    }
     state.push_state_to_chrome(chrome);
     Some(TabAction::ShowErrorPage { tab_id })
 }
@@ -3579,6 +3583,15 @@ pub(crate) fn finalize_completed_load(state: &mut AppState, chrome: &WebView, ta
     state.push_state_to_chrome(chrome);
 }
 
+fn can_recover_tab(
+    status: &crate::browser::tab::TabStatus,
+    failed: bool,
+    in_flight_nav_id: Option<u64>,
+) -> bool {
+    *status == crate::browser::tab::TabStatus::Loading
+        || (failed && in_flight_nav_id.is_some_and(|id| id != 0))
+}
+
 fn recover_loading_tab(
     tab_id: String,
     url: String,
@@ -3590,7 +3603,11 @@ fn recover_loading_tab(
     let Some(tab) = state.tab_manager.get_tab(&tab_id) else {
         return None;
     };
-    if tab.status != crate::browser::tab::TabStatus::Loading {
+    if !can_recover_tab(
+        &tab.status,
+        failed,
+        state.native_nav_ids.get(&tab_id).copied(),
+    ) {
         return None;
     }
     if url.starts_with("neura://") || url.trim().is_empty() {
@@ -3668,20 +3685,22 @@ fn recover_loading_tab(
         return stop_failed_load(state, chrome, &tab_id, &key);
     }
 
+    // A genuine navigation error (network / WebError status) replaces WebView2's built-in
+    // error page with Ventus's neura://error view — for both active and background tabs.
+    // IP TLS interstitials already returned above so certificate warnings keep their bypass UI.
+    // ponytail: keeps IsBuiltInErrorPageEnabled=true so IP TLS interstitials, popups, app panels,
+    // and iframes don't blank; disable only if custom error/TLS UI is built for all of those.
+    if failed {
+        return show_error_page(tab_id, recover_url, error_code, state, chrome);
+    }
+
     // Background tab still spinning: if it already committed (>0%) line above stopped the
     // spinner; if it is uncommitted with an in-flight native navigation, let it fall through
     // to the patient background in-flight recovery below instead of abandoning it on a brief
     // tab switch. Otherwise stop tracking without disturbing the active tab.
-    if !active && (failed || !state.native_nav_ids.contains_key(&tab_id)) {
+    if !active && !state.native_nav_ids.contains_key(&tab_id) {
         state.pre_nav_snapshots.remove(&tab_id);
         return stop_failed_load(state, chrome, &tab_id, &key);
-    }
-
-    // A genuine navigation error (network / WebError status). Retry gently before doing
-    // anything destructive: a soft reload, then a full rebuild, then give up WITHOUT
-    // blanking the tab — WebView2 shows its own error page, never a black void.
-    if failed {
-        return show_error_page(tab_id, recover_url, error_code, state, chrome);
     }
 
     // Did the navigation ever commit a document? The injected script fires its first
@@ -3699,9 +3718,13 @@ fn recover_loading_tab(
         // commit while its network request is very much alive. The decisive signal is whether
         // a NATIVE NAVIGATION is still in flight: `native_nav_ids` holds the tab between
         // NavigationStarting and NavigationCompleted/Failed.
-        let in_flight = state.native_nav_ids.get(&tab_id).is_some_and(|id| *id != 0);
+        let in_flight_nav = state
+            .native_nav_ids
+            .get(&tab_id)
+            .copied()
+            .filter(|&id| id != 0);
 
-        if in_flight {
+        if let Some(nav_id) = in_flight_nav {
             if let Some(action) = recover_uncommitted_in_flight(
                 state,
                 tab_id.clone(),
@@ -3712,8 +3735,16 @@ fn recover_loading_tab(
             ) {
                 return Some(action);
             }
+            let native_load = state.native_loads.get(&tab_id).cloned();
             state.pre_nav_snapshots.remove(&tab_id);
-            return stop_failed_load(state, chrome, &tab_id, &key);
+            let action = stop_failed_load(state, chrome, &tab_id, &key);
+            // Keep tracking the live in-flight nav_id so a late NavigationCompleted/Failed
+            // still replaces WebView2's built-in error page instead of being dropped.
+            state.native_nav_ids.insert(tab_id.clone(), nav_id);
+            if let Some(load) = native_load {
+                state.native_loads.insert(tab_id, load);
+            }
+            return action;
         }
 
         // NOT in flight => the controller produced no navigation at all: genuinely wedged
@@ -8073,6 +8104,20 @@ mod held_content_tests {
         assert!(state.is_stale_nav_id(&tab_id, 17));
         assert!(state.is_stale_nav_id(&tab_id, 0));
         assert!(!state.is_stale_nav_id(&tab_id, 18));
+    }
+
+    #[test]
+    fn late_in_flight_failure_can_still_show_error_page_without_accepting_stale_loads() {
+        use super::can_recover_tab;
+        use crate::browser::tab::TabStatus;
+
+        assert!(can_recover_tab(&TabStatus::Loading, false, None));
+        assert!(can_recover_tab(&TabStatus::Loading, true, None));
+        // After patience ceiling sets status=Complete, only a failed load with a live non-zero nav_id recovers.
+        assert!(can_recover_tab(&TabStatus::Complete, true, Some(18)));
+        assert!(!can_recover_tab(&TabStatus::Complete, true, Some(0)));
+        assert!(!can_recover_tab(&TabStatus::Complete, true, None));
+        assert!(!can_recover_tab(&TabStatus::Complete, false, Some(18)));
     }
 
     #[test]
