@@ -1153,6 +1153,8 @@ pub fn run() {
         .build()
         .ok();
     let mut search_suggestion_task: Option<tokio::task::JoinHandle<()>> = None;
+    #[cfg(windows)]
+    sync_active_dialog_context(&state);
     event_loop.run(move |event, elwt, control_flow| include!("event_loop.rs"));
 }
 
@@ -1160,6 +1162,7 @@ mod agent_log;
 
 include!("startup.rs");
 include!("permissions.rs");
+include!("dialogs.rs");
 include!("site_trust.rs");
 include!("downloads.rs");
 include!("native_events.rs");

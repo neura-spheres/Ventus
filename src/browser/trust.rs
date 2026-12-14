@@ -15,6 +15,7 @@ pub struct Policy {
     pub legacy_enabled: bool,
     pub legacy: BTreeSet<String>,
     pub protocols: BTreeSet<String>,
+    pub always_allow_protocols: BTreeSet<String>,
     pub certificates: BTreeSet<String>,
     pub downloads: BTreeSet<String>,
     pub auto_open: BTreeSet<String>,
@@ -49,6 +50,70 @@ pub fn web_url(value: &str) -> Option<Url> {
 
 pub fn origin(value: &str) -> Option<String> {
     Some(web_url(value)?.origin().ascii_serialization())
+}
+
+/// Chromium's `IsOriginPotentiallyTrustworthy` subset for remembering external
+/// protocol permissions: HTTPS or loopback (`localhost`, `127.0.0.1`, `[::1]`).
+pub fn is_origin_trustworthy_for_protocol(value: &str) -> Option<String> {
+    let url = web_url(value)?;
+    let host = url.host_str()?;
+    let trustworthy =
+        url.scheme() == "https" || matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    trustworthy.then(|| url.origin().ascii_serialization())
+}
+
+/// Returns true when an external URI scheme is syntactically invalid or blocked
+/// by Chromium's `kDeniedSchemes` / Windows Shell hardening blocklist.
+pub fn protocol_scheme_denied(scheme: &str) -> bool {
+    let s = scheme.trim().to_ascii_lowercase();
+    if !(2..=40).contains(&s.len())
+        || !s.as_bytes()[0].is_ascii_alphabetic()
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+    {
+        return true;
+    }
+    matches!(
+        s.as_str(),
+        "http"
+            | "https"
+            | "ws"
+            | "wss"
+            | "ftp"
+            | "sftp"
+            | "data"
+            | "javascript"
+            | "jscript"
+            | "vbscript"
+            | "blob"
+            | "neura"
+            | "file"
+            | "filesystem"
+            | "about"
+            | "shell"
+            | "search"
+            | "search-ms"
+            | "ms-msdt"
+            | "ms-cxh"
+            | "ms-officecmd"
+            | "ms-settings"
+            | "ms-appinstaller"
+            | "microsoft-edge"
+            | "chrome"
+            | "chrome-extension"
+            | "edge"
+            | "view-source"
+            | "mhtml"
+            | "res"
+            | "hcp"
+            | "disk"
+            | "disks"
+            | "afp"
+            | "smb"
+            | "rlogin"
+            | "telnet"
+    )
 }
 
 fn site(value: &str) -> Result<String, &'static str> {
@@ -187,6 +252,7 @@ impl Policy {
             "edge" => &mut self.edge,
             "legacy" => &mut self.legacy,
             "protocols" => &mut self.protocols,
+            "always_allow_protocols" => &mut self.always_allow_protocols,
             "certificates" => &mut self.certificates,
             "downloads" => &mut self.downloads,
             "auto_open" => &mut self.auto_open,
@@ -229,28 +295,18 @@ impl Policy {
             let detail = detail.trim().to_ascii_lowercase();
             match kind {
                 "protocols" => {
-                    if !(2..=40).contains(&detail.len())
-                        || !detail.as_bytes()[0].is_ascii_alphabetic()
-                        || !detail
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
-                        || matches!(
-                            detail.as_str(),
-                            "http"
-                                | "https"
-                                | "data"
-                                | "javascript"
-                                | "blob"
-                                | "neura"
-                                | "file"
-                                | "about"
-                                | "vbscript"
-                                | "shell"
-                                | "ms-settings"
-                                | "microsoft-edge"
-                        )
-                    {
+                    if protocol_scheme_denied(&detail) {
                         return Err("Use a custom scheme name such as jnlp without ://.");
+                    }
+                }
+                "always_allow_protocols" => {
+                    if is_origin_trustworthy_for_protocol(&addr).is_none() {
+                        return Err(
+                            "Always-allow external apps require an HTTPS or localhost origin.",
+                        );
+                    }
+                    if protocol_scheme_denied(&detail) {
+                        return Err("This protocol scheme cannot be remembered.");
                     }
                 }
                 "certificates" => {
@@ -298,6 +354,7 @@ impl Policy {
             "edge" => &self.edge,
             "legacy" => &self.legacy,
             "protocols" => &self.protocols,
+            "always_allow_protocols" => &self.always_allow_protocols,
             "certificates" => &self.certificates,
             "downloads" => &self.downloads,
             "auto_open" => &self.auto_open,
@@ -355,6 +412,17 @@ impl Policy {
         }
         !user
             || !origin(initiator).is_some_and(|o| self.protocols.contains(&format!("{o} {scheme}")))
+    }
+
+    pub fn is_protocol_always_allowed(&self, initiator: &str, scheme: &str) -> bool {
+        let scheme = scheme.trim().to_ascii_lowercase();
+        if protocol_scheme_denied(&scheme) {
+            return false;
+        }
+        is_origin_trustworthy_for_protocol(initiator).is_some_and(|o| {
+            self.always_allow_protocols
+                .contains(&format!("{o} {scheme}"))
+        })
     }
 
     pub fn java_command(
@@ -815,5 +883,44 @@ mod tests {
         drop(reader);
         drop(writer);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn always_allow_protocols_are_isolated_from_strict_protocol_blocks() {
+        let mut p = Policy::default();
+        p.edit(
+            "always_allow_protocols",
+            "https://antigravity.google antigravity",
+            false,
+        )
+        .unwrap();
+        assert!(p.is_protocol_always_allowed("https://antigravity.google/auth", "antigravity"));
+        assert!(!p.is_protocol_always_allowed("https://other.test/auth", "antigravity"));
+        // Must NOT cause other origins to be blocked by strict `trust.protocols`.
+        assert!(!p.protocol_blocked("https://other.test", "antigravity", true));
+
+        // Localhost HTTP is trustworthy; remote plain HTTP is not.
+        p.edit(
+            "always_allow_protocols",
+            "http://localhost:3000 vscode",
+            false,
+        )
+        .unwrap();
+        assert!(p.is_protocol_always_allowed("http://localhost:3000/open", "vscode"));
+        assert!(p
+            .edit("always_allow_protocols", "http://example.com vscode", false)
+            .is_err());
+
+        // Dangerous schemes are always denied.
+        for bad in ["file", "shell", "search-ms", "ms-msdt", "vbscript", "mhtml"] {
+            assert!(protocol_scheme_denied(bad), "{bad} must be denied");
+            assert!(p
+                .edit(
+                    "always_allow_protocols",
+                    &format!("https://a.test {bad}"),
+                    false
+                )
+                .is_err());
+        }
     }
 }

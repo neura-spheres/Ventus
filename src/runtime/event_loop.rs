@@ -883,9 +883,22 @@
                     app_panel_sleep_id = 0;
                     app_panel_sleep_task = None;
                     let count = app_panel_views.len();
-                    app_panel_views.retain(|_, view| {
-                        view.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
+                    let mut released_panels: Vec<String> = Vec::new();
+                    app_panel_views.retain(|panel_url, view| {
+                        let keep = view
+                            .url()
+                            .is_ok_and(|url| tab_notifications_allowed(&url, &state.settings));
+                        if !keep {
+                            released_panels.push(panel_url.clone());
+                        }
+                        keep
                     });
+                    #[cfg(windows)]
+                    for panel_url in &released_panels {
+                        let pid = app_panel_id(panel_url);
+                        dismiss_tab_permissions(&pid, &chrome);
+                        dismiss_tab_native_dialogs(&pid, &chrome, true, true, true);
+                    }
                     app_panel_suspended.retain(|url| app_panel_views.contains_key(url));
                     reconcile_media_controls(
                         &mut media_controls,
@@ -1192,6 +1205,11 @@
                         );
                         return;
                     }
+                }
+                #[cfg(windows)]
+                {
+                    dismiss_tab_permissions(&tab_id, &chrome);
+                    dismiss_tab_native_dialogs(&tab_id, &chrome, true, true, true);
                 }
                 if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                     teardown_content_view(
@@ -2005,6 +2023,7 @@
                         && state.native_nav_ids.get(tab_id) != Some(nav_id)
                     {
                         dismiss_tab_permissions(tab_id, &chrome);
+                        dismiss_tab_native_dialogs(tab_id, &chrome, false, false, true);
                     }
                     if *native && !quiet_nav_event {
                         watch_load(
@@ -2137,7 +2156,32 @@
                         enrich_context_menu_image_src(tab_id, image_src);
                     }
                 }
+                #[cfg(windows)]
+                let prev_active_tab = state.tab_manager.active_tab_id.clone();
+                #[cfg(windows)]
+                let prev_active_panel = state
+                    .app_sidebar_open
+                    .then(|| state.app_panel_active.as_deref().map(app_panel_id))
+                    .flatten();
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                #[cfg(windows)]
+                {
+                    sync_active_dialog_context(&state);
+                    if let Some(prev) = prev_active_tab.as_deref() {
+                        if state.tab_manager.active_tab_id.as_deref() != Some(prev) {
+                            dismiss_tab_js_dialogs_on_switch(prev, &chrome);
+                        }
+                    }
+                    let next_active_panel = state
+                        .app_sidebar_open
+                        .then(|| state.app_panel_active.as_deref().map(app_panel_id))
+                        .flatten();
+                    if let Some(prev) = prev_active_panel.as_deref() {
+                        if next_active_panel.as_deref() != Some(prev) {
+                            dismiss_tab_js_dialogs_on_switch(prev, &chrome);
+                        }
+                    }
+                }
                 if media_before != state.settings.downloads.media_download_button {
                     sync_media_setting(state.settings.downloads.media_download_button, &content_views, &mut media_probe);
                 }
@@ -2398,6 +2442,9 @@
                         action,
                         TabAction::CacheFavicon { .. }
                             | TabAction::ResolvePermission { .. }
+                            | TabAction::ResolveExternalProtocol { .. }
+                            | TabAction::ResolveScriptDialog { .. }
+                            | TabAction::ResolveBasicAuth { .. }
                             | TabAction::SendReport(_)
                             | TabAction::ContentScript(_)
                             | TabAction::ContentScriptOnTab { .. }
@@ -2458,6 +2505,7 @@
                             if let Some(id) = state.tab_manager.active_tab_id.clone() {
                                 if command == "open" {
                                     dismiss_tab_permissions(&id, &chrome);
+                                    dismiss_tab_native_dialogs(&id, &chrome, true, true, true);
                                     teardown_content_view(&id, &mut content_views, &mut content_hwnds,
                                         &mut suspended_tabs, &mut load_watches, &mut state,
                                         &mut media_controls, &rt, &proxy_main);
@@ -2516,6 +2564,38 @@
                             resolve_permission(&id, allow);
                             #[cfg(not(windows))]
                             let _ = (id, allow);
+                        }
+                        TabAction::ResolveExternalProtocol {
+                            id,
+                            open,
+                            always_allow,
+                        } => {
+                            #[cfg(windows)]
+                            resolve_external_protocol(&id, open, always_allow, &mut state, &chrome);
+                            #[cfg(not(windows))]
+                            let _ = (id, open, always_allow);
+                        }
+                        TabAction::ResolveScriptDialog {
+                            id,
+                            accept,
+                            result_text,
+                            suppress,
+                        } => {
+                            #[cfg(windows)]
+                            resolve_script_dialog(&id, accept, &result_text, suppress);
+                            #[cfg(not(windows))]
+                            let _ = (id, accept, result_text, suppress);
+                        }
+                        TabAction::ResolveBasicAuth {
+                            id,
+                            submit,
+                            username,
+                            password,
+                        } => {
+                            #[cfg(windows)]
+                            resolve_basic_auth(&id, submit, &username, &password);
+                            #[cfg(not(windows))]
+                            let _ = (id, submit, username, password);
                         }
                         TabAction::SendReport(report) => {
                             let proxy_r = proxy_main.clone();
@@ -2597,7 +2677,10 @@
                         }
                         TabAction::Remove(id) => {
                             #[cfg(windows)]
-                            dismiss_tab_permissions(&id, &chrome);
+                            {
+                                dismiss_tab_permissions(&id, &chrome);
+                                dismiss_tab_native_dialogs(&id, &chrome, true, true, true);
+                            }
                             teardown_content_view(
                                 &id,
                                 &mut content_views,
@@ -2621,7 +2704,10 @@
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
                                 #[cfg(windows)]
-                                dismiss_tab_permissions(&id, &chrome);
+                                {
+                                    dismiss_tab_permissions(&id, &chrome);
+                                    dismiss_tab_native_dialogs(&id, &chrome, true, true, true);
+                                }
                                 teardown_content_view(
                                     &id,
                                     &mut content_views,
@@ -2645,7 +2731,10 @@
                         }
                         TabAction::DropContent { tab_id } => {
                             #[cfg(windows)]
-                            dismiss_tab_permissions(&tab_id, &chrome);
+                            {
+                                dismiss_tab_permissions(&tab_id, &chrome);
+                                dismiss_tab_native_dialogs(&tab_id, &chrome, true, true, true);
+                            }
                             if let Some(mc) = media_controls.as_mut() {
                                 let req = mc.clear_tab(&tab_id);
                                 spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
@@ -2902,7 +2991,10 @@
                         TabAction::ContentNavigate(url) => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 #[cfg(windows)]
-                                dismiss_tab_permissions(id, &chrome);
+                                {
+                                    dismiss_tab_permissions(id, &chrome);
+                                    dismiss_tab_native_dialogs(id, &chrome, false, true, true);
+                                }
                                 if url.starts_with("neura://") {
                                     let id = id.clone();
                                     if let Some(mc) = media_controls.as_mut() {
@@ -3280,7 +3372,10 @@
                         }
                         TabAction::RebuildContent { tab_id, url } => {
                             #[cfg(windows)]
-                            dismiss_tab_permissions(&tab_id, &chrome);
+                            {
+                                dismiss_tab_permissions(&tab_id, &chrome);
+                                dismiss_tab_native_dialogs(&tab_id, &chrome, true, true, true);
+                            }
                             state.native_nav_ids.insert(tab_id.clone(), 0);
                             state.native_loads.remove(&tab_id);
                             state

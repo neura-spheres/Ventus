@@ -586,6 +586,28 @@ pub enum ChromeCommand {
         permission: String,
         decision: String,
     },
+    ExternalProtocolDecision {
+        id: String,
+        open: bool,
+        #[serde(default)]
+        always_allow: bool,
+    },
+    ScriptDialogDecision {
+        id: String,
+        accept: bool,
+        #[serde(default)]
+        result_text: String,
+        #[serde(default)]
+        suppress: bool,
+    },
+    BasicAuthDecision {
+        id: String,
+        submit: bool,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
     SendReport {
         message: String,
     },
@@ -774,6 +796,9 @@ impl ChromeCommand {
             ChromeCommand::ChatGptAccount { .. } => Some("chatgpt_account"),
             ChromeCommand::GetOllamaModels => Some("get_ollama_models"),
             ChromeCommand::PermissionDecision { .. } => Some("permission_decision"),
+            ChromeCommand::ExternalProtocolDecision { .. } => Some("external_protocol_decision"),
+            ChromeCommand::ScriptDialogDecision { .. } => Some("script_dialog_decision"),
+            ChromeCommand::BasicAuthDecision { .. } => Some("basic_auth_decision"),
             ChromeCommand::SendReport { .. } => Some("send_report"),
         }
     }
@@ -971,6 +996,41 @@ pub enum AppEvent {
         tab_id: String,
         origin: String,
         key: String,
+    },
+    /// A content tab or app panel requested launching an external OS URI scheme.
+    /// The authoritative URI is held in Rust under `id`; chrome only renders display
+    /// metadata and sends back `ExternalProtocolDecision`.
+    ExternalProtocolPrompt {
+        id: String,
+        tab_id: String,
+        origin: String,
+        display_origin: String,
+        scheme: String,
+        app_name: String,
+        can_remember: bool,
+    },
+    /// A page triggered a JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`).
+    /// Its WebView2 deferral is held in Rust under `id`.
+    ScriptDialogPrompt {
+        id: String,
+        tab_id: String,
+        kind: String,
+        origin: String,
+        message: String,
+        default_text: String,
+        can_suppress: bool,
+    },
+    /// WebView2 requested HTTP Basic / Digest / NTLM / Proxy authentication.
+    /// Its deferral is held in Rust under `id`; credentials are never logged or persisted in AppState.
+    BasicAuthPrompt {
+        id: String,
+        tab_id: String,
+        origin: String,
+        host: String,
+        realm: String,
+        scheme: String,
+        is_http: bool,
+        is_proxy: bool,
     },
     PwdFillRequest {
         tab_id: String,
@@ -1338,6 +1398,9 @@ impl AppEvent {
             AppEvent::TranslateAvailable { .. } => "translate_available",
             AppEvent::PermissionRequested { .. } => "permission_requested",
             AppEvent::PermissionPrompt { .. } => "permission_prompt",
+            AppEvent::ExternalProtocolPrompt { .. } => "external_protocol_prompt",
+            AppEvent::ScriptDialogPrompt { .. } => "script_dialog_prompt",
+            AppEvent::BasicAuthPrompt { .. } => "basic_auth_prompt",
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",

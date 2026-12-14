@@ -665,7 +665,14 @@ fn build_content_webview_once(
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }
-        attach_trust_handlers(&wv, state.trust.clone(), proxy.clone(), incognito);
+        attach_trust_handlers(
+            &wv,
+            state.trust.clone(),
+            proxy.clone(),
+            incognito,
+            Some(tab_id.to_string()),
+        );
+        attach_native_dialog_handlers(&wv, proxy.clone(), tab_id.to_string());
         attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), privacy.site_permissions.clone());
         attach_download_handler(&wv, proxy.clone(), tab_id.to_string(), (!incognito).then(||state.trust.clone()));
         attach_audio_playing_handler(&wv, proxy.clone(), tab_id.to_string());

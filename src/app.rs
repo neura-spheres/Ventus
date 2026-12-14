@@ -1158,6 +1158,23 @@ pub enum TabAction {
         id: String,
         allow: bool,
     },
+    ResolveExternalProtocol {
+        id: String,
+        open: bool,
+        always_allow: bool,
+    },
+    ResolveScriptDialog {
+        id: String,
+        accept: bool,
+        result_text: String,
+        suppress: bool,
+    },
+    ResolveBasicAuth {
+        id: String,
+        submit: bool,
+        username: String,
+        password: String,
+    },
     SendReport(Box<crate::cloud::report::Report>),
     AppPanelSelect {
         url: String,
@@ -2035,6 +2052,37 @@ pub fn handle_chrome_command(
             permission,
             decision,
         } => permission_decision(id, origin, permission, decision, state, chrome),
+        ChromeCommand::ExternalProtocolDecision {
+            id,
+            open,
+            always_allow,
+        } => Some(TabAction::ResolveExternalProtocol {
+            id,
+            open,
+            always_allow,
+        }),
+        ChromeCommand::ScriptDialogDecision {
+            id,
+            accept,
+            result_text,
+            suppress,
+        } => Some(TabAction::ResolveScriptDialog {
+            id,
+            accept,
+            result_text,
+            suppress,
+        }),
+        ChromeCommand::BasicAuthDecision {
+            id,
+            submit,
+            username,
+            password,
+        } => Some(TabAction::ResolveBasicAuth {
+            id,
+            submit,
+            username,
+            password,
+        }),
         ChromeCommand::SendReport { message } => {
             tracing::info!(
                 target: "ventus::report",
@@ -4890,6 +4938,91 @@ pub fn handle_app_event_inner(
             ));
             None
         }
+        AppEvent::ExternalProtocolPrompt {
+            id,
+            tab_id,
+            origin,
+            display_origin,
+            scheme,
+            app_name,
+            can_remember,
+        } => {
+            let payload = serde_json::json!({
+                "kind": "external_protocol",
+                "id": id,
+                "tabId": tab_id,
+                "origin": origin,
+                "displayOrigin": display_origin,
+                "scheme": scheme,
+                "appName": app_name,
+                "canRemember": can_remember,
+            });
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura&&window.__neura.showNativeDialog({payload})"
+            ));
+            None
+        }
+        AppEvent::ScriptDialogPrompt {
+            id,
+            tab_id,
+            kind,
+            origin,
+            message,
+            default_text,
+            can_suppress,
+        } => {
+            let payload = serde_json::json!({
+                "kind": "script_dialog",
+                "id": id,
+                "tabId": tab_id,
+                "dialogKind": kind,
+                "origin": origin,
+                "message": message,
+                "defaultText": default_text,
+                "canSuppress": can_suppress,
+            });
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura&&window.__neura.showNativeDialog({payload})"
+            ));
+            None
+        }
+        AppEvent::BasicAuthPrompt {
+            id,
+            tab_id,
+            origin,
+            host,
+            realm,
+            scheme,
+            is_http,
+            is_proxy,
+        } => {
+            let tab_url = if let Some(panel_url) = tab_id.strip_prefix("__app__:") {
+                Some(panel_url)
+            } else {
+                state.tab_manager.get_tab(&tab_id).map(|t| t.url.as_str())
+            };
+            let tab_origin = tab_url.and_then(crate::browser::trust::origin);
+            let is_cross_origin = is_proxy
+                || tab_origin
+                    .as_deref()
+                    .is_some_and(|t| !origin.is_empty() && t != origin);
+            let payload = serde_json::json!({
+                "kind": "basic_auth",
+                "id": id,
+                "tabId": tab_id,
+                "origin": origin,
+                "host": host,
+                "realm": realm,
+                "scheme": scheme,
+                "isHttp": is_http,
+                "isProxy": is_proxy,
+                "isCrossOrigin": is_cross_origin,
+            });
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura&&window.__neura.showNativeDialog({payload})"
+            ));
+            None
+        }
         AppEvent::ContentNav { tab_id, url, title } => {
             if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
                 state.adblock_page_kills = 0;
@@ -7328,6 +7461,18 @@ fn edit_trust(
     next.clear_ui_stale();
     *live = next;
     Ok(())
+}
+
+impl AppState {
+    pub fn remember_always_allow_protocol(
+        &mut self,
+        rule: &str,
+        chrome: &WebView,
+    ) -> Result<(), &'static str> {
+        edit_trust(self, "always_allow_protocols", rule, false)?;
+        self.push_state_to_chrome(chrome);
+        Ok(())
+    }
 }
 
 fn pdf_file_url(path: &str) -> Option<String> {

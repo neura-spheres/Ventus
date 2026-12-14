@@ -4,6 +4,7 @@ fn attach_trust_handlers(
     trust: crate::browser::trust::Shared,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     private: bool,
+    tab_id: Option<String>,
 ) {
     use webview2_com::{
         LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::*,
@@ -16,10 +17,20 @@ fn attach_trust_handlers(
     if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
         let policy = trust.clone();
         let proxy_proto = proxy.clone();
+        let tab_proto = tab_id;
         let handler = LaunchingExternalUriSchemeEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
             if let Ok(true) = crate::browser::trust::sync_from_disk(&policy) {
                 let _ = proxy_proto.send_event(AppEvent::ClearCertificateDecisions);
+            }
+            if let Some(ref tab_id) = tab_proto {
+                return handle_external_protocol_for_tab(
+                    &args,
+                    &policy,
+                    &proxy_proto,
+                    tab_id,
+                    private,
+                );
             }
             if policy.lock().unwrap().protocols.is_empty() {
                 return Ok(());
@@ -47,7 +58,7 @@ fn attach_trust_handlers(
                 {
                     args.SetCancel(true)?;
                 }
-                // Allowed requests still go through WebView2's confirmation and OS association.
+                // PopupWindow keeps WebView2's native confirmation so OAuth popups stay unobstructed.
             }
             Ok(())
         }));
@@ -60,8 +71,8 @@ fn attach_trust_handlers(
         return;
     }
     if let Ok(core14) = core.cast::<ICoreWebView2_14>() {
-        let handler =
-            ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+        let handler = ServerCertificateErrorDetectedEventHandler::create(Box::new(
+            move |_, args| {
                 use base64::Engine;
                 use sha2::{Digest, Sha256};
                 let Some(args) = args else { return Ok(()) };
@@ -114,7 +125,8 @@ fn attach_trust_handlers(
                     }
                 }
                 Ok(())
-            }));
+            },
+        ));
         let mut token = Default::default();
         if let Err(e) = unsafe { core14.add_ServerCertificateErrorDetected(&handler, &mut token) } {
             tracing::warn!(error=%e,"could not attach certificate policy");

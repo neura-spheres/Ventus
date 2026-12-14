@@ -910,7 +910,7 @@ fn attach_popup_content_handlers(
         let _ = webview.add_WindowCloseRequested(&close, &mut t2);
     }
 
-    attach_trust_handlers(content, trust.clone(), proxy.clone(), incognito);
+    attach_trust_handlers(content, trust.clone(), proxy.clone(), incognito, None);
     attach_download_handler(content, proxy.clone(), format!("popup:{id}"), (!incognito).then_some(trust));
     // Nested new windows from inside the popup follow the same tab/popup rules.
     attach_new_window_handler(content, proxy, incognito);

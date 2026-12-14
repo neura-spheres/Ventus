@@ -293,6 +293,9 @@ pub(super) fn stale(event: &AppEvent, state: &AppState) -> bool {
         | AppEvent::ContentAudioPlaying { tab_id, .. }
         | AppEvent::ContentContextMenu { tab_id, .. }
         | AppEvent::PermissionPrompt { tab_id, .. }
+        | AppEvent::ExternalProtocolPrompt { tab_id, .. }
+        | AppEvent::ScriptDialogPrompt { tab_id, .. }
+        | AppEvent::BasicAuthPrompt { tab_id, .. }
         | AppEvent::MediaHover { tab_id, .. }
         | AppEvent::PwdFillRequest { tab_id, .. }
         | AppEvent::PwdCapture { tab_id, .. }
@@ -376,6 +379,34 @@ mod tests {
                 tab_id: tab_id.clone(),
                 origin: "https://example.com".into(),
                 key: "notifications".into(),
+            },
+            AppEvent::ExternalProtocolPrompt {
+                id: "2".into(),
+                tab_id: tab_id.clone(),
+                origin: "https://example.com".into(),
+                display_origin: "https://example.com".into(),
+                scheme: "antigravity".into(),
+                app_name: "Antigravity".into(),
+                can_remember: true,
+            },
+            AppEvent::ScriptDialogPrompt {
+                id: "3".into(),
+                tab_id: tab_id.clone(),
+                kind: "alert".into(),
+                origin: "https://example.com".into(),
+                message: "hello".into(),
+                default_text: String::new(),
+                can_suppress: false,
+            },
+            AppEvent::BasicAuthPrompt {
+                id: "4".into(),
+                tab_id: tab_id.clone(),
+                origin: "https://example.com".into(),
+                host: "example.com".into(),
+                realm: "Test".into(),
+                scheme: "Basic".into(),
+                is_http: false,
+                is_proxy: false,
             },
             AppEvent::PwdFillRequest {
                 tab_id: tab_id.clone(),

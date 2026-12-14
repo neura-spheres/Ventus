@@ -935,6 +935,79 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .perm-prompt-btn:hover{background:var(--bg-active)}
 .perm-prompt-btn.primary{background:var(--primary-btn-bg);color:var(--primary-btn-text);border-color:var(--primary-btn-border)}
 .perm-prompt-btn.primary:hover{background:var(--primary-btn-bg-hover);border-color:var(--primary-btn-border)}
+#native-dialog{
+  position:fixed;display:none;flex-direction:column;gap:12px;
+  width:420px;max-width:calc(100vw - 24px);
+  background:var(--bg-elevated);
+  border:1px solid var(--border);
+  border-radius:12px;
+  box-shadow:var(--popover-shadow);
+  z-index:298;padding:16px 18px 15px;color:var(--text);
+  transform-origin:top center;
+}
+#native-dialog.open{display:flex;animation:dlPanelIn .18s cubic-bezier(.16,1,.3,1)}
+.nd-head{display:flex;align-items:flex-start;gap:10px}
+.nd-icon{
+  width:28px;height:28px;border-radius:8px;flex-shrink:0;
+  display:grid;place-items:center;
+  background:var(--accent-dim);color:var(--accent);margin-top:1px;
+}
+.nd-icon.warn{background:color-mix(in srgb,var(--warning) 16%,transparent);color:var(--warning)}
+.nd-title-wrap{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.nd-title{font-size:14px;font-weight:650;letter-spacing:-0.015em;line-height:1.3;color:var(--text);word-break:break-word}
+.nd-subtitle{font-size:12px;color:var(--text-muted);line-height:1.35;word-break:break-word}
+.nd-close{
+  margin-left:auto;display:grid;place-items:center;width:28px;height:28px;
+  flex-shrink:0;border:0;border-radius:var(--radius-sm);background:transparent;
+  color:var(--text-muted);cursor:pointer;font-size:20px;line-height:1;
+}
+.nd-close:hover{background:var(--bg-hover);color:var(--text)}
+.nd-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.nd-pill{
+  display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;
+  font-size:11px;font-weight:550;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
+  background:var(--bg-hover);color:var(--text-muted);border:1px solid var(--border-subtle);
+  max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.nd-body{
+  font-size:12.5px;color:var(--text);line-height:1.48;
+  white-space:pre-wrap;word-break:break-word;
+  max-height:210px;overflow-y:auto;
+}
+.nd-body.muted{color:var(--text-muted)}
+.nd-warn{
+  display:none;align-items:flex-start;gap:8px;padding:9px 11px;border-radius:8px;
+  font-size:12px;line-height:1.4;color:var(--warning);
+  background:color-mix(in srgb,var(--warning) 11%,transparent);
+  border:1px solid color-mix(in srgb,var(--warning) 32%,transparent);
+}
+.nd-warn.show{display:flex}
+.nd-warn svg{flex-shrink:0;margin-top:1px}
+.nd-field-wrap{display:none;flex-direction:column;gap:8px}
+.nd-field-wrap.show{display:flex}
+.nd-field{display:flex;flex-direction:column;gap:4px}
+.nd-field label{font-size:11.5px;font-weight:550;color:var(--text-muted)}
+.nd-input{
+  width:100%;height:34px;padding:0 11px;border-radius:8px;
+  border:1px solid var(--border);background:var(--bg-card);color:var(--text);
+  font-size:13px;font-family:var(--font);outline:none;
+  transition:border-color .14s ease,box-shadow .14s ease;
+}
+.nd-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim)}
+.nd-check-wrap{
+  display:none;align-items:flex-start;gap:8px;font-size:12px;line-height:1.4;
+  color:var(--text-muted);cursor:pointer;user-select:none;
+}
+.nd-check-wrap.show{display:flex}
+.nd-check-wrap input[type="checkbox"]{
+  margin-top:2px;width:14px;height:14px;accent-color:var(--accent);flex-shrink:0;cursor:pointer;
+}
+.nd-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:2px}
+.native-dialog-btn{
+  height:32px;padding:0 15px;border-radius:var(--radius-sm);font-size:12.5px;
+  font-weight:550;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+}
+.native-dialog-btn:disabled{opacity:.48;cursor:not-allowed}
 .site-pop-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px 4px 10px}
 .site-pop-title{font-size:12.5px;font-weight:600;letter-spacing:-0.01em;line-height:1.2;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .site-pop-section{display:flex;flex-direction:column;padding:2px 0}
@@ -4725,14 +4798,14 @@ input.settings-input,.settings-select,.acct-fields input,.acct-field input,.acct
   font-family:var(--font);white-space:nowrap;cursor:pointer;outline:none;
 }
 .vbtn-sm,.settings-btn-sm{height:28px;padding:0 11px;border-radius:8px;font-size:12px}
-:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-secondary,.acct-google,.acct-photo-btn,.ob-acct-google,.dev-action-btn,.workspace-btn,.delete-btn:not(.delete-btn-danger),.perm-prompt-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn.cancel,.ut-btn-later,.history-confirm-btn,.apps-add-btn,.about-card-export-btn){
+:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-secondary,.acct-google,.acct-photo-btn,.ob-acct-google,.dev-action-btn,.workspace-btn,.delete-btn:not(.delete-btn-danger),.perm-prompt-btn,.native-dialog-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn.cancel,.ut-btn-later,.history-confirm-btn,.apps-add-btn,.about-card-export-btn){
   color:var(--text);background:var(--btn-s-bg);border:1px solid var(--btn-s-bd);
   box-shadow:inset 0 1px 0 var(--btn-s-inset),0 1px 2px rgba(0,0,0,0.20);
   transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .1s ease,opacity .15s ease;
   &:hover:not(:disabled){background:var(--btn-s-hov);border-color:var(--accent);color:var(--btn-s-hov-txt);box-shadow:inset 0 1px 0 var(--btn-s-inset),0 0 0 3px var(--accent-dim)}
   &:active:not(:disabled){background:var(--btn-s-act);transform:scale(.98)}
 }
-:is(.vbtn-primary,.acct-primary,.ob-btn-primary:not(.ob-btn-danger),.workspace-btn-primary,.perm-prompt-btn.primary,.pwd-save-btn.primary,.error-btn.primary,.add-app-btn.save,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn:not(.accent),.ut-btn-update,.zm-reset,.dl-pi-btn.keep){
+:is(.vbtn-primary,.acct-primary,.ob-btn-primary:not(.ob-btn-danger),.workspace-btn-primary,.perm-prompt-btn.primary,.native-dialog-btn.primary,.pwd-save-btn.primary,.error-btn.primary,.add-app-btn.save,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn:not(.accent),.ut-btn-update,.zm-reset,.dl-pi-btn.keep){
   color:var(--btn-p-txt);background:var(--btn-p-bg);border:1px solid var(--btn-p-bd);
   box-shadow:0 1px 2px rgba(0,0,0,0.28);
   transition:background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease,transform .1s ease,opacity .15s ease;
@@ -4746,7 +4819,7 @@ input.settings-input,.settings-select,.acct-fields input,.acct-field input,.acct
   &:hover:not(:disabled){background:var(--danger-dim);border-color:color-mix(in srgb,var(--danger) 55%,transparent);color:var(--danger)}
   &:active:not(:disabled){transform:scale(.98)}
 }
-:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-primary,.acct-secondary,.acct-google,.acct-photo-btn,.acct-signout,.ob-btn-primary,.ob-acct-google,.dev-action-btn,.workspace-btn,.workspace-btn-primary,.delete-btn,.perm-prompt-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn,.ut-btn-later,.ut-btn-update,.zm-reset,.history-clear-btn,.history-confirm-btn,.apps-add-btn,.about-card-export-btn):focus-visible{
+:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-primary,.acct-secondary,.acct-google,.acct-photo-btn,.acct-signout,.ob-btn-primary,.ob-acct-google,.dev-action-btn,.workspace-btn,.workspace-btn-primary,.delete-btn,.perm-prompt-btn,.native-dialog-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn,.ut-btn-later,.ut-btn-update,.zm-reset,.history-clear-btn,.history-confirm-btn,.apps-add-btn,.about-card-export-btn):focus-visible{
   border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim);
 }
 
@@ -4928,6 +5001,47 @@ svg{display:block;flex-shrink:0}
   <div class="perm-prompt-actions">
     <button class="perm-prompt-btn" onclick="decidePermission('block')">Block</button>
     <button class="perm-prompt-btn primary" onclick="decidePermission('allow')">Allow</button>
+  </div>
+</div>
+<div id="native-dialog" role="dialog" aria-modal="true" aria-labelledby="nd-title" aria-describedby="nd-body" onkeydown="handleNativeDialogKey(event)">
+  <div class="nd-head">
+    <div class="nd-icon" id="nd-icon" aria-hidden="true"></div>
+    <div class="nd-title-wrap">
+      <div class="nd-title" id="nd-title"></div>
+      <div class="nd-subtitle" id="nd-subtitle" style="display:none"></div>
+    </div>
+    <button type="button" class="nd-close" id="nd-close-btn" aria-label="Close dialog" onclick="cancelNativeDialog()">&times;</button>
+  </div>
+  <div class="nd-meta" id="nd-meta" style="display:none">
+    <span class="nd-pill" id="nd-pill"></span>
+  </div>
+  <div class="nd-warn" id="nd-warn" role="alert">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+    <span id="nd-warn-text"></span>
+  </div>
+  <div class="nd-body" id="nd-body"></div>
+  <div class="nd-field-wrap" id="nd-prompt-wrap">
+    <div class="nd-field">
+      <input type="text" id="nd-prompt-input" class="nd-input" autocomplete="off" spellcheck="false">
+    </div>
+  </div>
+  <div class="nd-field-wrap" id="nd-auth-wrap">
+    <div class="nd-field">
+      <label for="nd-auth-user">Username</label>
+      <input type="text" id="nd-auth-user" class="nd-input" autocomplete="off" spellcheck="false" oninput="syncNativeDialogButtons()">
+    </div>
+    <div class="nd-field">
+      <label for="nd-auth-pass">Password</label>
+      <input type="password" id="nd-auth-pass" class="nd-input" autocomplete="off" spellcheck="false" oninput="syncNativeDialogButtons()">
+    </div>
+  </div>
+  <label class="nd-check-wrap" id="nd-check-wrap">
+    <input type="checkbox" id="nd-check">
+    <span id="nd-check-label"></span>
+  </label>
+  <div class="nd-actions" id="nd-actions">
+    <button type="button" class="native-dialog-btn" id="nd-btn-secondary" onclick="onNativeDialogSecondary()"></button>
+    <button type="button" class="native-dialog-btn primary" id="nd-btn-primary" onclick="onNativeDialogPrimary()"></button>
   </div>
 </div>
 <div id="find-bar">
@@ -7709,6 +7823,8 @@ window.__neura = {
     permQueue = permQueue.filter(request => !ids.includes(request.id));
     syncPermissionPrompt();
   },
+  showNativeDialog(dialog) { showNativeDialog(dialog); },
+  forgetNativeDialogs(ids) { forgetNativeDialogs(ids); },
   reportSent(ok) { reportSent(!!ok); },
   setContentBlur(dataUrl) {
     const el = document.getElementById('content-blur');
@@ -8208,6 +8324,7 @@ function render() {
   renderAddressBar();
   renderTrustSettings();
   syncPermissionPrompt();
+  syncNativeDialog();
   renderIncognitoBadge();
   renderToolbarButtons();
   if (settingsOpen) {
@@ -11515,6 +11632,326 @@ function decidePermission(decision) {
     send('PermissionDecision', {id, origin, permission: key, decision});
   }
 }
+
+// ============================================================
+// NATIVE WEBVIEW2 DIALOGS (External Protocol, JS Dialogs, HTTP Auth)
+// ============================================================
+let nativeDialogQueue = [];
+let nativeDialogActive = null;
+let nativeDialogGuardUntil = 0;
+
+const ND_ICONS = {
+  external_protocol: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
+  script_dialog: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  beforeunload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
+  basic_auth: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+};
+
+function showNativeDialog(dialog) {
+  if (!dialog || !dialog.id) return;
+  nativeDialogQueue.push(dialog);
+  syncNativeDialog();
+}
+
+function forgetNativeDialogs(ids) {
+  if (!Array.isArray(ids) || !ids.length) return;
+  const set = new Set(ids);
+  nativeDialogQueue = nativeDialogQueue.filter(item => !set.has(item.id));
+  if (nativeDialogActive && set.has(nativeDialogActive.id)) {
+    clearNativeDialogSensitiveInputs();
+    nativeDialogActive = null;
+  }
+  syncNativeDialog();
+}
+
+function clearNativeDialogSensitiveInputs() {
+  const userEl = document.getElementById('nd-auth-user');
+  const passEl = document.getElementById('nd-auth-pass');
+  const promptEl = document.getElementById('nd-prompt-input');
+  if (userEl) userEl.value = '';
+  if (passEl) passEl.value = '';
+  if (promptEl) promptEl.value = '';
+}
+
+function syncNativeDialogButtons() {
+  const d = nativeDialogActive;
+  if (!d || d.kind !== 'basic_auth') return;
+  const user = (document.getElementById('nd-auth-user')?.value || '');
+  const pass = (document.getElementById('nd-auth-pass')?.value || '');
+  const primary = document.getElementById('nd-btn-primary');
+  if (primary) primary.disabled = (user.length === 0 && pass.length === 0);
+}
+
+function syncNativeDialog() {
+  const panelId = state.app_open && state.app_panel_active ? '__app__:' + state.app_panel_active : null;
+  const next = nativeDialogQueue.find(item => item.tabId === state.active_tab_id || item.tabId === panelId) || null;
+  if (next === nativeDialogActive) {
+    if (next) positionNativeDialog();
+    return;
+  }
+  clearNativeDialogSensitiveInputs();
+  nativeDialogActive = next;
+  const el = document.getElementById('native-dialog');
+  if (!el) return;
+  if (!next) {
+    el.classList.remove('open');
+    clearChromeOverlay('native-dialog');
+    return;
+  }
+
+  const iconEl = document.getElementById('nd-icon');
+  const titleEl = document.getElementById('nd-title');
+  const subEl = document.getElementById('nd-subtitle');
+  const metaEl = document.getElementById('nd-meta');
+  const pillEl = document.getElementById('nd-pill');
+  const warnEl = document.getElementById('nd-warn');
+  const warnTextEl = document.getElementById('nd-warn-text');
+  const bodyEl = document.getElementById('nd-body');
+  const promptWrap = document.getElementById('nd-prompt-wrap');
+  const promptInput = document.getElementById('nd-prompt-input');
+  const authWrap = document.getElementById('nd-auth-wrap');
+  const authUser = document.getElementById('nd-auth-user');
+  const checkWrap = document.getElementById('nd-check-wrap');
+  const checkInput = document.getElementById('nd-check');
+  const checkLabel = document.getElementById('nd-check-label');
+  const btnSec = document.getElementById('nd-btn-secondary');
+  const btnPri = document.getElementById('nd-btn-primary');
+
+  // Reset shared controls
+  iconEl.classList.remove('warn');
+  subEl.style.display = 'none';
+  subEl.textContent = '';
+  metaEl.style.display = 'none';
+  pillEl.textContent = '';
+  warnEl.classList.remove('show');
+  warnTextEl.textContent = '';
+  bodyEl.style.display = '';
+  bodyEl.classList.remove('muted');
+  bodyEl.textContent = '';
+  promptWrap.classList.remove('show');
+  authWrap.classList.remove('show');
+  checkWrap.classList.remove('show');
+  checkInput.checked = false;
+  checkLabel.textContent = '';
+  btnSec.style.display = '';
+  btnSec.disabled = false;
+  btnPri.disabled = false;
+  nativeDialogGuardUntil = 0;
+
+  let focusTarget = btnPri;
+
+  if (next.kind === 'external_protocol') {
+    iconEl.innerHTML = ND_ICONS.external_protocol;
+    const appName = next.appName || next.scheme || 'external application';
+    titleEl.textContent = 'This site is trying to open ' + appName + '.';
+    bodyEl.classList.add('muted');
+    bodyEl.textContent = (next.displayOrigin || 'This site') + ' wants to open this application.';
+    if (next.scheme) {
+      pillEl.textContent = next.scheme + '://';
+      metaEl.style.display = 'flex';
+    }
+    if (next.canRemember && next.origin) {
+      let host = next.origin;
+      try { host = new URL(next.origin).host; } catch (_) {}
+      checkLabel.textContent = 'Always allow ' + host + ' to open links of this type in the associated app';
+      checkWrap.classList.add('show');
+    }
+    // Chromium anti-clickjacking pattern: secondary = Open, primary (default focus) = Cancel.
+    btnSec.textContent = 'Open';
+    btnPri.textContent = 'Cancel';
+    nativeDialogGuardUntil = performance.now() + 260;
+    focusTarget = btnPri;
+  } else if (next.kind === 'script_dialog') {
+    const dk = next.dialogKind || 'alert';
+    if (dk === 'beforeunload') {
+      iconEl.innerHTML = ND_ICONS.beforeunload;
+      titleEl.textContent = 'Leave site?';
+      bodyEl.classList.add('muted');
+      bodyEl.textContent = 'Changes you made may not be saved.';
+      btnSec.textContent = 'Cancel';
+      btnPri.textContent = 'Leave';
+      focusTarget = btnPri;
+    } else {
+      iconEl.innerHTML = ND_ICONS.script_dialog;
+      const originLabel = next.origin || 'This page';
+      titleEl.textContent = originLabel + ' says';
+      bodyEl.textContent = next.message || '';
+      if (!next.message) bodyEl.style.display = 'none';
+      if (dk === 'prompt') {
+        promptInput.value = next.defaultText || '';
+        promptWrap.classList.add('show');
+        btnSec.textContent = 'Cancel';
+        btnPri.textContent = 'OK';
+        focusTarget = promptInput;
+      } else if (dk === 'confirm') {
+        btnSec.textContent = 'Cancel';
+        btnPri.textContent = 'OK';
+        focusTarget = btnPri;
+      } else {
+        btnSec.style.display = 'none';
+        btnPri.textContent = 'OK';
+        focusTarget = btnPri;
+      }
+      if (next.canSuppress) {
+        checkLabel.textContent = 'Prevent this page from creating additional dialogs';
+        checkWrap.classList.add('show');
+      }
+    }
+  } else if (next.kind === 'basic_auth') {
+    iconEl.innerHTML = ND_ICONS.basic_auth;
+    titleEl.textContent = next.isProxy ? 'Proxy sign in' : 'Sign in';
+    const hostLabel = next.origin || next.host || 'This server';
+    subEl.textContent = hostLabel;
+    subEl.style.display = '';
+    if (next.scheme) {
+      pillEl.textContent = next.scheme + (next.realm ? ' \u00B7 ' + next.realm : '');
+      metaEl.style.display = 'flex';
+    } else if (next.realm) {
+      pillEl.textContent = next.realm;
+      metaEl.style.display = 'flex';
+    }
+    const warnings = [];
+    if (next.isHttp) {
+      warnings.push('Your connection to this site is not private. Credentials will be sent unencrypted.');
+    }
+    if (next.isCrossOrigin) {
+      warnings.push(
+        next.isProxy
+          ? 'This request is from a proxy server rather than the current webpage.'
+          : 'This sign-in request comes from a different host than the current page.'
+      );
+    }
+    if (warnings.length) {
+      iconEl.classList.add('warn');
+      warnTextEl.textContent = warnings.join(' ');
+      warnEl.classList.add('show');
+    }
+    bodyEl.style.display = 'none';
+    authWrap.classList.add('show');
+    btnSec.textContent = 'Cancel';
+    btnPri.textContent = 'Sign in';
+    btnPri.disabled = true;
+    focusTarget = authUser;
+  }
+
+  if (el.classList.contains('open')) {
+    el.classList.remove('open');
+    void el.offsetWidth;
+  }
+  el.classList.add('open');
+  positionNativeDialog();
+  requestAnimationFrame(() => {
+    if (!el.classList.contains('open')) return;
+    positionNativeDialog();
+    if (focusTarget && typeof focusTarget.focus === 'function') {
+      focusTarget.focus();
+      if (focusTarget === promptInput) focusTarget.select();
+    }
+  });
+}
+
+function positionNativeDialog() {
+  const el = document.getElementById('native-dialog');
+  if (!el || !el.classList.contains('open')) return;
+  const rootStyle = getComputedStyle(document.documentElement);
+  const topH = parseFloat(rootStyle.getPropertyValue('--top-chrome-h')) || 44;
+  const sideW = parseFloat(rootStyle.getPropertyValue('--sidebar-w')) || 0;
+  const aiW = parseFloat(rootStyle.getPropertyValue('--ai-w')) || 0;
+  const appW = parseFloat(rootStyle.getPropertyValue('--app-w')) || 0;
+  const w = Math.min(420, window.innerWidth - 24);
+  el.style.width = w + 'px';
+  const contentLeft = sideW;
+  const contentRight = Math.max(contentLeft + w + 16, window.innerWidth - aiW - appW);
+  let left = Math.round(contentLeft + (contentRight - contentLeft - w) / 2);
+  if (left + w > window.innerWidth - 12) left = window.innerWidth - w - 12;
+  if (left < 12) left = 12;
+  el.style.left = left + 'px';
+  el.style.top = (Math.round(topH) + 8) + 'px';
+  setChromeOverlayForEl('native-dialog', el);
+}
+
+function popActiveNativeDialog() {
+  const d = nativeDialogActive;
+  if (!d) return null;
+  nativeDialogQueue = nativeDialogQueue.filter(item => item.id !== d.id);
+  nativeDialogActive = null;
+  return d;
+}
+
+function finishNativeDialog() {
+  clearNativeDialogSensitiveInputs();
+  syncNativeDialog();
+}
+
+function cancelNativeDialog() {
+  const d = popActiveNativeDialog();
+  if (!d) return;
+  const suppress = !!(d.kind === 'script_dialog' && d.canSuppress && document.getElementById('nd-check')?.checked);
+  finishNativeDialog();
+  if (d.kind === 'external_protocol') {
+    send('ExternalProtocolDecision', {id: d.id, open: false, always_allow: false});
+  } else if (d.kind === 'script_dialog') {
+    send('ScriptDialogDecision', {id: d.id, accept: false, result_text: '', suppress});
+  } else if (d.kind === 'basic_auth') {
+    send('BasicAuthDecision', {id: d.id, submit: false, username: '', password: ''});
+  }
+}
+
+function onNativeDialogSecondary() {
+  const d = nativeDialogActive;
+  if (!d) return;
+  if (d.kind === 'external_protocol') {
+    if (performance.now() < nativeDialogGuardUntil) return;
+    const alwaysAllow = !!(d.canRemember && document.getElementById('nd-check')?.checked);
+    popActiveNativeDialog();
+    finishNativeDialog();
+    send('ExternalProtocolDecision', {id: d.id, open: true, always_allow: alwaysAllow});
+    return;
+  }
+  cancelNativeDialog();
+}
+
+function onNativeDialogPrimary() {
+  const d = nativeDialogActive;
+  if (!d) return;
+  if (d.kind === 'external_protocol') {
+    cancelNativeDialog();
+    return;
+  }
+  if (d.kind === 'script_dialog') {
+    const resultText = d.dialogKind === 'prompt' ? (document.getElementById('nd-prompt-input')?.value || '') : '';
+    const suppress = !!(d.canSuppress && document.getElementById('nd-check')?.checked);
+    popActiveNativeDialog();
+    finishNativeDialog();
+    send('ScriptDialogDecision', {id: d.id, accept: true, result_text: resultText, suppress});
+    return;
+  }
+  if (d.kind === 'basic_auth') {
+    const username = document.getElementById('nd-auth-user')?.value || '';
+    const password = document.getElementById('nd-auth-pass')?.value || '';
+    if (!username.length && !password.length) return;
+    popActiveNativeDialog();
+    finishNativeDialog();
+    send('BasicAuthDecision', {id: d.id, submit: true, username, password});
+  }
+}
+
+function handleNativeDialogKey(e) {
+  if (!nativeDialogActive) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    cancelNativeDialog();
+    return;
+  }
+  if (e.key === 'Enter') {
+    const tag = e.target && e.target.tagName;
+    if (tag === 'BUTTON' || (tag === 'INPUT' && e.target.type === 'checkbox')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onNativeDialogPrimary();
+  }
+}
 function openPasswordManager() {
   const o = document.getElementById('pwd-manager-overlay');
   if (o) { o.style.display = 'flex'; send('PwdList'); }
@@ -13546,6 +13983,8 @@ function refreshSuggestionOverlayBounds() {
   if (_activeFolderId && folderModal && folderModal.classList.contains('open')) syncFolderModalClip();
   const perm = document.getElementById('perm-prompt');
   if (perm && perm.classList.contains('open')) positionPermPrompt();
+  const nativeDlg = document.getElementById('native-dialog');
+  if (nativeDlg && nativeDlg.classList.contains('open')) positionNativeDialog();
   const updateToast = document.getElementById('update-toast');
   if (updateToast && updateToast.classList.contains('visible')) setChromeOverlayForEl('update-toast', updateToast);
   const zoomToast = document.getElementById('zoom-toast');
@@ -15214,6 +15653,7 @@ const trustRules = [
   ['downloads','Keep Java downloads','Skip the Keep prompt for this file type when the page and download share the same HTTPS origin. Private windows, file replacements and certificate exceptions still require review.'],
   ['auto_open','Open verified Java downloads','First choose a launcher and add a matching Keep rule. Only a file with the exact SHA-256 hash you verify will launch automatically. A JNLP file can fetch additional code.'],
   ['protocols','External protocols','For each listed scheme, only a click from an approved site may ask Windows to open the app. Other schemes keep their existing behavior.'],
+  ['always_allow_protocols','Always-allowed external apps','HTTPS or localhost sites you chose to always allow opening a desktop app from. Remove a rule to ask again next time.'],
   ['certificates','Certificate exceptions','For internal HTTPS sites only. Verify the server certificate’s SHA-256 fingerprint separately with your administrator. WebView2 may cache this decision for the host during the session.'],
   ['edge','Show Edge shortcut','Show an Open in Edge button in the address bar for these sites. You can choose IE mode in Edge if your organization permits it.']
 ];
@@ -15276,7 +15716,7 @@ function initTrustSettings() {
       <form class="trust-row" autocomplete="off">
         <input aria-label="${title} origin" name="site" class="settings-input" placeholder="${sample}" required maxlength="2048">
         ${java?'<select name="ext" aria-label="File type" class="settings-input trust-type"><option value="jnlp">.jnlp</option><option value="jar">.jar</option></select>':''}
-        ${kind==='protocols'?'<input name="scheme" aria-label="Scheme" class="settings-input" placeholder="jnlp" maxlength="40" required>':''}
+        ${(kind==='protocols'||kind==='always_allow_protocols')?'<input name="scheme" aria-label="Scheme" class="settings-input" placeholder="jnlp" maxlength="40" required>':''}
         ${pin?'<input name="digest" aria-label="SHA-256 fingerprint" class="settings-input" placeholder="SHA-256 fingerprint" required maxlength="191">':''}
         <button class="settings-btn" type="submit">Add</button>
       </form><div class="trust-list"></div>`;
@@ -20006,7 +20446,8 @@ document.addEventListener('keydown', e => {
   else if (ctrl && !e.shiftKey && e.key === '-') { e.preventDefault(); zoomOut(); }
   else if (ctrl && e.key === '0') { e.preventDefault(); zoomReset(); }
   else if (e.key === 'Escape') {
-    if (_bmEditId || _folderEditId) closeBmEdit();
+    if (nativeDialogActive) { e.preventDefault(); cancelNativeDialog(); }
+    else if (_bmEditId || _folderEditId) closeBmEdit();
     else if (_bmOverflowOpen) closeBmOverflowPanel();
     else if (_activeFolderId) closeFolderModal();
     else if (tspAiMode) tspExitAiMode();
