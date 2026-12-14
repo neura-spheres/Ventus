@@ -17,6 +17,7 @@ const IPC_PREFIX: &str = "VENTUS_LEGACY ";
 pub(super) struct Host {
     _helper: HelperFile,
     instance: Uuid,
+    owner: isize,
     child: Child,
     stdin: ChildStdin,
     bounds: Option<(i32, i32, u32, u32)>,
@@ -39,6 +40,14 @@ impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // A helper killed while its modal (alert, print, dialog) was open never re-enables
+        // the Ventus window it disabled. New WebViews then fail MoveFocus with E_INVALIDARG.
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+                windows::Win32::Foundation::HWND(self.owner),
+                true,
+            );
+        }
     }
 }
 
@@ -214,6 +223,7 @@ impl Host {
         Ok(Self {
             _helper: helper,
             instance,
+            owner: window.hwnd() as isize,
             child,
             stdin,
             bounds: None,

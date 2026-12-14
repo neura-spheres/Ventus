@@ -2490,6 +2490,10 @@
                     );
 
                     let focus_spotlight = matches!(action, TabAction::FocusSpotlight);
+                    // Retire helpers this event orphaned before any WebView is built: a helper
+                    // modal disables the Ventus window, and WebView2 cannot focus into it.
+                    #[cfg(windows)]
+                    legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
                     match action {
                         TabAction::Legacy(command) => {
                             #[cfg(not(windows))]

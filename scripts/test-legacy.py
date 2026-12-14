@@ -90,11 +90,14 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 def legacy_children(proc):
-    return [
-        p
-        for p in psutil.Process(proc.pid).children()
-        if p.name().lower() == "ventuslegacy.exe"
-    ]
+    found = []
+    for p in psutil.Process(proc.pid).children():
+        try:
+            if p.name().lower() == "ventuslegacy.exe":
+                found.append(p)
+        except psutil.NoSuchProcess:
+            pass  # A helper exiting while it is listed.
+    return found
 
 
 def native_windows(proc):
@@ -279,7 +282,7 @@ def test(page, proc, server, outside, root):
     page.evaluate("send('CloseTab',{id:state.active_tab_id})")
     wait(lambda: legacy_children(proc) == [first])
     page.evaluate("send('NewWorkspace',{name:'Private',is_incognito:true})")
-    page.wait_for_function("privateTrustWorkspace()")
+    page.wait_for_function("isIncognitoWorkspace()")
     navigate()
     page.wait_for_function("state.active_title==='WebView2'", timeout=55000)
     assert page.locator("#more-legacy").is_hidden()

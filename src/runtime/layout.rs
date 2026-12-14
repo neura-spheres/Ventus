@@ -649,6 +649,8 @@ fn build_ubol_probe(
             height: 1,
         })
         .with_visible(false)
+        // A hidden probe never needs focus, and MoveFocus on it can fail with E_INVALIDARG.
+        .with_focused(false)
         .with_devtools(cfg!(debug_assertions))
         .with_initialization_script(&script)
         .with_navigation_handler(move |target| target == allowed)
