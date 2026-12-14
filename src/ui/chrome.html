@@ -7651,11 +7651,18 @@ window.__neura = {
   setState(s) {
     const prevTab = state.active_tab_id;
     const prevUrl = state.active_url;
+    const prevWs = state.active_workspace_id;
+    const prevIncognito = isIncognitoWorkspace();
     const prevZoom = activeZoomLevel();
     state = {...state, ...s};
     updateMoreMenuZoom();
     const tabChanged = Object.prototype.hasOwnProperty.call(s, 'active_tab_id') && s.active_tab_id !== prevTab;
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
+    const wsChanged = state.active_workspace_id !== prevWs || isIncognitoWorkspace() !== prevIncognito;
+    if (wsChanged) {
+      cancelSearchSuggestions();
+      lastTypedOmnibox = '';
+    }
     const mediaOff = state.settings?.downloads?.media_download_button === false;
     if (tabChanged || urlChanged || mediaOff) {
       hideMediaDownload();
@@ -7671,6 +7678,10 @@ window.__neura = {
     if (tabChanged || urlChanged) translateLang = null;
     if (tabChanged || urlChanged) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
     render();
+    const tabSearchModal = document.getElementById('tab-search-modal');
+    if (wsChanged && tabSearchModal && tabSearchModal.classList.contains('open')) {
+      filterTabs((document.getElementById('tab-search-input') || {}).value || '');
+    }
   },
   setActiveZoom(level) {
     setLocalZoom(level);
@@ -13286,13 +13297,17 @@ function matchingSearchSuggestions(q) {
   return searchSuggestions.filter(value => String(value || '').trim().toLowerCase().startsWith(key));
 }
 
+function isIncognitoWorkspace() {
+  return !!(state.workspaces || []).find(w => w.id === state.active_workspace_id)?.is_incognito;
+}
+
 function queueSearchSuggestions(raw) {
   clearTimeout(searchSuggestionTimer);
   searchSuggestionTimer = null;
   searchSuggestionId += 1;
   const q = String(raw || '').trim();
   const engine = getDefaultEngine();
-  if (!searchSuggestionsEnabled() || !q || !engine || engine.id !== 'google') {
+  if (isIncognitoWorkspace() || !searchSuggestionsEnabled() || !q || !engine || engine.id !== 'google') {
     searchSuggestions = [];
     searchSuggestionQuery = '';
     searchSuggestionAt = 0;
@@ -13347,7 +13362,7 @@ function currentSearchSuggestionQuery() {
 }
 
 function applySearchSuggestions(payload) {
-  if (Number(payload.id) !== searchSuggestionId) return;
+  if (isIncognitoWorkspace() || Number(payload.id) !== searchSuggestionId) return;
   const engine = getDefaultEngine();
   if (!engine || engine.id !== 'google') return;
   const q = String(payload.q || '').trim();
@@ -13389,7 +13404,7 @@ function refreshOmnibox() {
 }
 
 function recordOmniboxPick(url) {
-  if (!url) return;
+  if (!url || isIncognitoWorkspace()) return;
   const q = (lastTypedOmnibox || '').trim();
   const shown = (activeSuggestions || []).filter(s => s.predicted && s.url).map(s => s.url);
   if (!q && !shown.length) return;
@@ -13414,7 +13429,7 @@ function currentOmniboxQuery() {
 }
 
 function omniboxSetPref(url, opts) {
-  if (!url) return;
+  if (!url || isIncognitoWorkspace()) return;
   send('OmniboxSetPref', Object.assign({url, q: currentOmniboxQuery()}, opts || {}));
 }
 
@@ -13422,7 +13437,7 @@ function omniboxSetPref(url, opts) {
 function omniboxItemMenu(event, url, pinned, blocked) {
   event.preventDefault();
   event.stopPropagation();
-  if (!url) return;
+  if (!url || isIncognitoWorkspace()) return;
   const items = [
     pinned
       ? { label: 'Unpin from top', action: () => omniboxSetPref(url, {pinned: false}) }
@@ -16460,6 +16475,7 @@ function handleTspInput(e) {
 }
 
 function recordSpotlightPick(url) {
+  if (isIncognitoWorkspace()) return;
   const input = document.getElementById('tsp-input');
   const q = (lastTypedOmnibox || typedInputValue(input)).trim();
   if (!q || !url) return;
@@ -19489,8 +19505,11 @@ function closeTabSearch() {
 function filterTabs(query) {
   const results = document.getElementById('tab-search-results');
   const q = query.toLowerCase();
+  const incog = isIncognitoWorkspace();
+  const wsIncog = new Map((state.workspaces || []).map(w => [w.id, !!w.is_incognito]));
   const filtered = (state.tabs || []).filter(t =>
-    !q || t.title.toLowerCase().includes(q) || t.url.toLowerCase().includes(q)
+    (!!wsIncog.get(t.workspace_id) === incog) &&
+    (!q || t.title.toLowerCase().includes(q) || t.url.toLowerCase().includes(q))
   );
   if (!filtered.length) {
     results.innerHTML = '<div style="padding:12px 16px;color:var(--text-muted);font-size:12px">No tabs found</div>';

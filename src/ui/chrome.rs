@@ -518,4 +518,23 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn incognito_isolates_omnibox_learning_search_suggestions_and_tab_search() {
+        let html = chrome_html();
+        for expected in [
+            "function isIncognitoWorkspace()",
+            "if (isIncognitoWorkspace() || !searchSuggestionsEnabled() || !q || !engine || engine.id !== 'google')",
+            "if (isIncognitoWorkspace() || Number(payload.id) !== searchSuggestionId) return;",
+            "function recordOmniboxPick(url) {\n  if (!url || isIncognitoWorkspace()) return;",
+            "function omniboxSetPref(url, opts) {\n  if (!url || isIncognitoWorkspace()) return;",
+            "function recordSpotlightPick(url) {\n  if (isIncognitoWorkspace()) return;",
+            "(!!wsIncog.get(t.workspace_id) === incog)",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing incognito isolation guard: {expected}"
+            );
+        }
+    }
 }

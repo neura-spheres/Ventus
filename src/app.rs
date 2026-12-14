@@ -1950,11 +1950,12 @@ pub fn handle_chrome_command(
             None
         }
         ChromeCommand::HistoryClear => {
-            let _ = repositories::clear_history(&state.conn);
-            state.cached_history.clear();
+            clear_browsing_history(state);
             let _ = chrome
                 .evaluate_script("window.__neura && window.__neura.showSuccess('History cleared')");
             let _ = chrome.evaluate_script("window.__neura && window.__neura.setHistory([])");
+            let _ = chrome
+                .evaluate_script("window.__neura && window.__neura.setOmnibox({\"items\":[]})");
             None
         }
         ChromeCommand::BrowseDownloadFolder => {
@@ -2344,24 +2345,7 @@ pub fn handle_chrome_command(
             ));
             None
         }
-        ChromeCommand::FetchSearchSuggestions { q, id } => {
-            let q = q.trim().to_string();
-            if !state.settings.search.suggestions_enabled
-                || !crate::browser::omnibox::can_fetch_queries(&q)
-            {
-                return None;
-            }
-            let engine = state.settings.search.default_engine.clone();
-            if engine != "google" {
-                return None;
-            }
-            Some(TabAction::FetchSearchSuggestions {
-                q,
-                id,
-                engine,
-                region: state.settings.region.clone(),
-            })
-        }
+        ChromeCommand::FetchSearchSuggestions { q, id } => search_suggestion_action(state, &q, id),
         ChromeCommand::GetFileIcons { mut keys } => {
             keys.retain(|k| !k.trim().is_empty());
             keys.sort();
@@ -2370,7 +2354,7 @@ pub fn handle_chrome_command(
             (!keys.is_empty()).then_some(TabAction::LoadFileIcons(keys))
         }
         ChromeCommand::OmniboxPick { q, url, shown } => {
-            crate::browser::omnibox::learn(&state.conn, &mut state.omnibox, &q, &url, &shown);
+            record_omnibox_pick(state, &q, &url, &shown);
             None
         }
         ChromeCommand::OmniboxSetPref {
@@ -2379,7 +2363,9 @@ pub fn handle_chrome_command(
             blocked,
             q,
         } => {
-            crate::browser::omnibox::set_pref(&state.conn, &url, pinned, blocked);
+            if !set_omnibox_pref(state, &url, pinned, blocked) {
+                return None;
+            }
             let items =
                 crate::browser::omnibox::suggest(&state.conn, &state.omnibox, &q, &state.trends, 8);
             let payload = serde_json::json!({ "q": q, "items": items }).to_string();
@@ -2391,11 +2377,27 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::RefreshTrends => None,
         ChromeCommand::DeleteHistoryEntry { id } => {
-            let _ = repositories::delete_history_entry(&state.conn, id);
+            delete_browsing_history_entry(state, id);
+            let json = serde_json::to_string(&state.cached_history).unwrap_or_default();
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura && window.__neura.setHistory({})",
+                json
+            ));
+            let _ = chrome.evaluate_script(
+                "window.__neura && window.__neura.refreshOmnibox && window.__neura.refreshOmnibox()",
+            );
             None
         }
         ChromeCommand::DeleteHistoryDay { start, end } => {
-            let _ = repositories::delete_history_range(&state.conn, start, end);
+            delete_browsing_history_range(state, start, end);
+            let json = serde_json::to_string(&state.cached_history).unwrap_or_default();
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura && window.__neura.setHistory({})",
+                json
+            ));
+            let _ = chrome.evaluate_script(
+                "window.__neura && window.__neura.refreshOmnibox && window.__neura.refreshOmnibox()",
+            );
             None
         }
         ChromeCommand::OpenFile { path } => {
@@ -2971,6 +2973,82 @@ fn update_last_history_title(state: &mut AppState, tab_id: &str, clean_url: &str
     if let Some(e) = state.cached_history.iter_mut().find(|e| e.id == saved_id) {
         e.title = title.to_string();
     }
+}
+
+fn record_omnibox_pick(state: &mut AppState, q: &str, url: &str, shown: &[String]) -> bool {
+    if state.active_is_incognito() || state.settings.privacy.disable_history {
+        return false;
+    }
+    crate::browser::omnibox::learn(&state.conn, &mut state.omnibox, q, url, shown);
+    true
+}
+
+fn set_omnibox_pref(
+    state: &AppState,
+    url: &str,
+    pinned: Option<bool>,
+    blocked: Option<bool>,
+) -> bool {
+    if state.active_is_incognito() {
+        return false;
+    }
+    crate::browser::omnibox::set_pref(&state.conn, url, pinned, blocked);
+    true
+}
+
+fn search_suggestion_action(state: &AppState, q: &str, id: u64) -> Option<TabAction> {
+    let q = q.trim().to_string();
+    if state.active_is_incognito()
+        || !state.settings.search.suggestions_enabled
+        || !crate::browser::omnibox::can_fetch_queries(&q)
+    {
+        return None;
+    }
+    let engine = state.settings.search.default_engine.clone();
+    if engine != "google" {
+        return None;
+    }
+    Some(TabAction::FetchSearchSuggestions {
+        q,
+        id,
+        engine,
+        region: state.settings.region.clone(),
+    })
+}
+
+fn clear_browsing_history(state: &mut AppState) {
+    let _ = repositories::clear_history(&state.conn);
+    crate::browser::omnibox::clear_learned(&state.conn);
+    state.cached_history.clear();
+    state.history_last_saved.clear();
+}
+
+fn delete_browsing_history_entry(state: &mut AppState, id: i64) {
+    let deleted = repositories::history_url_by_id(&state.conn, id)
+        .ok()
+        .flatten();
+    let _ = repositories::delete_history_entry(&state.conn, id);
+    if let Some(url) = deleted {
+        crate::browser::omnibox::prune_learned_urls(&state.conn, &[url]);
+    }
+    state
+        .history_last_saved
+        .retain(|_, (_, row_id)| *row_id != id);
+    state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
+}
+
+fn delete_browsing_history_range(state: &mut AppState, start: i64, end: i64) {
+    let deleted = repositories::history_urls_in_range(&state.conn, start, end).unwrap_or_default();
+    let _ = repositories::delete_history_range(&state.conn, start, end);
+    crate::browser::omnibox::prune_learned_urls(&state.conn, &deleted);
+    if !deleted.is_empty() {
+        let deleted_set: std::collections::HashSet<&str> =
+            deleted.iter().map(String::as_str).collect();
+        state
+            .history_last_saved
+            .retain(|_, (url, _)| !deleted_set.contains(url.as_str()));
+    }
+    state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
 }
 
 fn clear_native_nav(state: &mut AppState, tab_id: &str) {
@@ -5499,9 +5577,11 @@ pub fn handle_app_event_inner(
             if let Some(tab) = state.tab_manager.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.favicon = icon.clone();
             }
+            let in_incognito = state.tab_manager.tab_is_incognito(&tab_id);
             let is_bm = state.cached_bookmarks.iter().any(|b| b.url == clean_url);
             if let Some(icon_str) = icon.as_deref() {
-                if is_bm
+                if !in_incognito
+                    && is_bm
                     && state
                         .cached_bookmarks
                         .iter()
@@ -5539,7 +5619,6 @@ pub fn handle_app_event_inner(
             // (ContentNav is #[cfg(not(windows))] and never fires here).  We save a
             // history row on the first metadata event for each navigation and update
             // the title if a better one arrives on a subsequent event for the same URL.
-            let in_incognito = state.tab_manager.tab_is_incognito(&tab_id);
             let mut cache_icon = None;
             if !state.settings.privacy.disable_history
                 && !crate::utils::url::is_chatgpt_sign_in_url(&clean_url)
@@ -6069,6 +6148,9 @@ pub fn handle_app_event_inner(
             None
         }
         AppEvent::SearchSuggestionsLoaded { q, id, items } => {
+            if state.active_is_incognito() {
+                return None;
+            }
             let payload = serde_json::json!({ "q": q, "id": id, "items": items });
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura && window.__neura.setSearchSuggestions({})",
@@ -8241,5 +8323,158 @@ mod held_content_tests {
             assert_eq!(tab.favicon.as_deref(), Some(icon));
             assert!(tab.back_stack.is_empty());
         }
+    }
+
+    #[test]
+    fn incognito_omnibox_pick_does_not_leak_to_normal_suggestions() {
+        let mut state = test_state();
+        let normal_ws = state.tab_manager.active_workspace_id.clone();
+        let incog_ws = state
+            .tab_manager
+            .add_workspace("Incognito", true, None)
+            .id
+            .clone();
+        state.tab_manager.switch_workspace(&incog_ws);
+        assert!(state.active_is_incognito());
+
+        assert!(!super::record_omnibox_pick(
+            &mut state,
+            "pr",
+            "https://private-example.test/",
+            &[],
+        ));
+        assert!(!super::record_omnibox_pick(
+            &mut state,
+            "p",
+            "https://private-example.test/",
+            &[],
+        ));
+
+        state.tab_manager.switch_workspace(&normal_ws);
+        assert!(!state.active_is_incognito());
+        let learned_count: i64 = state
+            .conn
+            .query_row("SELECT COUNT(*) FROM omnibox_learn", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(learned_count, 0);
+
+        for q in ["p", "pr", "private"] {
+            let items = crate::browser::omnibox::suggest(&state.conn, &state.omnibox, q, &[], 8);
+            assert!(
+                !items
+                    .iter()
+                    .any(|item| item.url.contains("private-example.test")),
+                "incognito pick leaked into normal suggestions for query {q:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn disable_history_prevents_omnibox_learning() {
+        let mut state = test_state();
+        state.settings.privacy.disable_history = true;
+
+        assert!(!super::record_omnibox_pick(
+            &mut state,
+            "ex",
+            "https://example.org/",
+            &[],
+        ));
+        let learned_count: i64 = state
+            .conn
+            .query_row("SELECT COUNT(*) FROM omnibox_learn", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(learned_count, 0);
+    }
+
+    #[test]
+    fn incognito_blocks_omnibox_prefs_and_remote_search_suggestions() {
+        let mut state = test_state();
+        state.settings.search.suggestions_enabled = true;
+        state.settings.search.default_engine = "google".to_string();
+
+        assert!(super::search_suggestion_action(&state, "rust browser", 1).is_some());
+        assert!(super::set_omnibox_pref(
+            &state,
+            "https://normal.example/",
+            Some(true),
+            None,
+        ));
+
+        let incog_ws = state
+            .tab_manager
+            .add_workspace("Incognito", true, None)
+            .id
+            .clone();
+        state.tab_manager.switch_workspace(&incog_ws);
+
+        assert!(super::search_suggestion_action(&state, "rust browser", 2).is_none());
+        assert!(!super::set_omnibox_pref(
+            &state,
+            "https://secret.example/",
+            Some(true),
+            None,
+        ));
+
+        let secret_pref: i64 = state
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM omnibox_prefs WHERE site = 'secret.example'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(secret_pref, 0);
+    }
+
+    #[test]
+    fn history_delete_and_clear_prune_learned_omnibox_entries() {
+        let mut state = test_state();
+        let alpha_id = crate::storage::repositories::add_history(
+            &state.conn,
+            "https://alpha.example/page",
+            "Alpha",
+            None,
+        )
+        .unwrap();
+        let _beta_id = crate::storage::repositories::add_history(
+            &state.conn,
+            "https://beta.example/page",
+            "Beta",
+            None,
+        )
+        .unwrap();
+        assert!(super::record_omnibox_pick(
+            &mut state,
+            "al",
+            "https://alpha.example/",
+            &[],
+        ));
+        assert!(super::record_omnibox_pick(
+            &mut state,
+            "be",
+            "https://beta.example/",
+            &[],
+        ));
+
+        super::delete_browsing_history_entry(&mut state, alpha_id);
+        let alpha_items =
+            crate::browser::omnibox::suggest(&state.conn, &state.omnibox, "al", &[], 8);
+        assert!(!alpha_items.iter().any(|i| i.url.contains("alpha.example")));
+        let beta_items =
+            crate::browser::omnibox::suggest(&state.conn, &state.omnibox, "be", &[], 8);
+        assert!(beta_items.iter().any(|i| i.url.contains("beta.example")));
+
+        super::clear_browsing_history(&mut state);
+        let remaining_learned: i64 = state
+            .conn
+            .query_row("SELECT COUNT(*) FROM omnibox_learn", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining_learned, 0);
+        let beta_after_clear =
+            crate::browser::omnibox::suggest(&state.conn, &state.omnibox, "be", &[], 8);
+        assert!(!beta_after_clear
+            .iter()
+            .any(|i| i.url.contains("beta.example")));
     }
 }
