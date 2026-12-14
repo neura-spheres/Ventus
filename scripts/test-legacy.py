@@ -100,6 +100,20 @@ def legacy_children(proc):
     return found
 
 
+def keep_on_top(proc):
+    # WebView2 stops rendering a covered window, which stalls Playwright waits and
+    # clicks. Windows may open the test window behind the active app.
+    @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def top(hwnd, _):
+        pid = w.DWORD()
+        user.GetWindowThreadProcessId(hwnd, c.byref(pid))
+        if pid.value == proc.pid and user.IsWindowVisible(hwnd):
+            user.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13)  # TOPMOST, no move/size/activate
+        return True
+
+    user.EnumWindows(top, 0)
+
+
 def native_windows(proc):
     found = []
 
@@ -358,6 +372,7 @@ def run(pw, root, server, outside):
         else:
             raise AssertionError("Debug WebView2 unavailable")
         page = browser.contexts[0].pages[0]
+        keep_on_top(proc)
         page.on("pageerror", lambda err: print(str(err)[:200]))
         try:
             test(page, proc, server, outside, root)
