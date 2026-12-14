@@ -936,77 +936,64 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .perm-prompt-btn.primary{background:var(--primary-btn-bg);color:var(--primary-btn-text);border-color:var(--primary-btn-border)}
 .perm-prompt-btn.primary:hover{background:var(--primary-btn-bg-hover);border-color:var(--primary-btn-border)}
 #native-dialog{
-  position:fixed;display:none;flex-direction:column;gap:12px;
-  top:calc(var(--top-chrome-h, 44px) + 8px);
-  width:min(420px,calc(100vw - 24px));
-  left:clamp(12px,calc(var(--sidebar-w, 0px) + (100vw - var(--sidebar-w, 0px) - var(--ai-w, 0px) - var(--app-w, 0px) - min(420px,calc(100vw - 24px))) / 2),calc(100vw - min(420px,calc(100vw - 24px)) - 12px));
+  position:fixed;display:none;flex-direction:column;gap:14px;
+  top:calc(var(--top-chrome-h, 44px) + 10px);
+  width:min(468px,calc(100vw - 24px));
+  left:clamp(12px,calc(var(--sidebar-w, 0px) + (100vw - var(--sidebar-w, 0px) - var(--ai-w, 0px) - var(--app-w, 0px) - min(468px,calc(100vw - 24px))) / 2),calc(100vw - min(468px,calc(100vw - 24px)) - 12px));
   background:var(--bg-elevated);
   border:1px solid var(--border);
-  border-radius:12px;
+  border-radius:14px;
   box-shadow:var(--popover-shadow);
-  z-index:298;padding:16px 18px 15px;color:var(--text);
+  z-index:298;padding:20px 22px 18px;color:var(--text);
   transform-origin:top center;
 }
-#native-dialog.open{display:flex;animation:dlPanelIn .18s cubic-bezier(.16,1,.3,1)}
+#native-dialog.open{display:flex;animation:dlPanelIn .2s cubic-bezier(.16,1,.3,1)}
 .nd-head{display:flex;align-items:flex-start;gap:10px}
-.nd-icon{
-  width:28px;height:28px;border-radius:8px;flex-shrink:0;
-  display:grid;place-items:center;
-  background:var(--accent-dim);color:var(--accent);margin-top:1px;
-}
-.nd-icon.warn{background:color-mix(in srgb,var(--warning) 16%,transparent);color:var(--warning)}
 .nd-title-wrap{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
-.nd-title{font-size:14px;font-weight:650;letter-spacing:-0.015em;line-height:1.3;color:var(--text);word-break:break-word}
-.nd-subtitle{font-size:12px;color:var(--text-muted);line-height:1.35;word-break:break-word}
+.nd-title{font-size:15px;font-weight:650;letter-spacing:-0.015em;line-height:1.32;color:var(--text);word-break:break-word}
+.nd-subtitle{font-size:12.5px;color:var(--text-muted);line-height:1.35;word-break:break-word}
 .nd-close{
-  margin-left:auto;display:grid;place-items:center;width:28px;height:28px;
+  margin-left:auto;display:grid;place-items:center;width:30px;height:30px;
   flex-shrink:0;border:0;border-radius:var(--radius-sm);background:transparent;
-  color:var(--text-muted);cursor:pointer;font-size:20px;line-height:1;
+  color:var(--text-muted);cursor:pointer;font-size:21px;line-height:1;
 }
 .nd-close:hover{background:var(--bg-hover);color:var(--text)}
-.nd-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.nd-pill{
-  display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;
-  font-size:11px;font-weight:550;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
-  background:var(--bg-hover);color:var(--text-muted);border:1px solid var(--border-subtle);
-  max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-}
 .nd-body{
-  font-size:12.5px;color:var(--text);line-height:1.48;
+  font-size:13.5px;color:var(--text);line-height:1.5;
   white-space:pre-wrap;word-break:break-word;
-  max-height:210px;overflow-y:auto;
+  max-height:220px;overflow-y:auto;
 }
 .nd-body.muted{color:var(--text-muted)}
 .nd-warn{
-  display:none;align-items:flex-start;gap:8px;padding:9px 11px;border-radius:8px;
-  font-size:12px;line-height:1.4;color:var(--warning);
+  display:none;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:9px;
+  font-size:12.5px;line-height:1.42;color:var(--warning);
   background:color-mix(in srgb,var(--warning) 11%,transparent);
   border:1px solid color-mix(in srgb,var(--warning) 32%,transparent);
 }
 .nd-warn.show{display:flex}
-.nd-warn svg{flex-shrink:0;margin-top:1px}
-.nd-field-wrap{display:none;flex-direction:column;gap:8px}
+.nd-warn svg{flex-shrink:0;margin-top:2px}
+.nd-field-wrap{display:none;flex-direction:column;gap:10px}
 .nd-field-wrap.show{display:flex}
-.nd-field{display:flex;flex-direction:column;gap:4px}
-.nd-field label{font-size:11.5px;font-weight:550;color:var(--text-muted)}
+.nd-field{display:flex;flex-direction:column;gap:5px}
+.nd-field label{font-size:12px;font-weight:550;color:var(--text-muted)}
 .nd-input{
-  width:100%;height:34px;padding:0 11px;border-radius:8px;
+  width:100%;height:38px;padding:0 12px;border-radius:8px;
   border:1px solid var(--border);background:var(--bg-card);color:var(--text);
-  font-size:13px;font-family:var(--font);outline:none;
+  font-size:13.5px;font-family:var(--font);outline:none;
   transition:border-color .14s ease,box-shadow .14s ease;
 }
 .nd-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim)}
 .nd-check-wrap{
-  display:none;align-items:flex-start;gap:8px;font-size:12px;line-height:1.4;
+  display:none;align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.42;
   color:var(--text-muted);cursor:pointer;user-select:none;
 }
 .nd-check-wrap.show{display:flex}
 .nd-check-wrap input[type="checkbox"]{
-  margin-top:2px;width:14px;height:14px;accent-color:var(--accent);flex-shrink:0;cursor:pointer;
+  margin-top:2px;width:15px;height:15px;accent-color:var(--accent);flex-shrink:0;cursor:pointer;
 }
 .nd-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:2px}
 .native-dialog-btn{
-  height:32px;padding:0 15px;border-radius:var(--radius-sm);font-size:12.5px;
+  height:35px;padding:0 17px;border-radius:var(--radius-sm);font-size:13px;
   font-weight:550;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
 }
 .native-dialog-btn:disabled{opacity:.48;cursor:not-allowed}
@@ -5007,15 +4994,11 @@ svg{display:block;flex-shrink:0}
 </div>
 <div id="native-dialog" role="dialog" aria-modal="true" aria-labelledby="nd-title" aria-describedby="nd-body" onkeydown="handleNativeDialogKey(event)">
   <div class="nd-head">
-    <div class="nd-icon" id="nd-icon" aria-hidden="true"></div>
     <div class="nd-title-wrap">
       <div class="nd-title" id="nd-title"></div>
       <div class="nd-subtitle" id="nd-subtitle" style="display:none"></div>
     </div>
     <button type="button" class="nd-close" id="nd-close-btn" aria-label="Close dialog" onclick="cancelNativeDialog()">&times;</button>
-  </div>
-  <div class="nd-meta" id="nd-meta" style="display:none">
-    <span class="nd-pill" id="nd-pill"></span>
   </div>
   <div class="nd-warn" id="nd-warn" role="alert">
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -11660,13 +11643,6 @@ let nativeDialogQueue = [];
 let nativeDialogActive = null;
 let nativeDialogGuardUntil = 0;
 
-const ND_ICONS = {
-  external_protocol: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
-  script_dialog: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
-  beforeunload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
-  basic_auth: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
-};
-
 function showNativeDialog(dialog) {
   if (!dialog || !dialog.id) return;
   nativeDialogQueue.push(dialog);
@@ -11677,10 +11653,6 @@ function forgetNativeDialogs(ids) {
   if (!Array.isArray(ids) || !ids.length) return;
   const set = new Set(ids);
   nativeDialogQueue = nativeDialogQueue.filter(item => !set.has(item.id));
-  if (nativeDialogActive && set.has(nativeDialogActive.id)) {
-    clearNativeDialogSensitiveInputs();
-    nativeDialogActive = null;
-  }
   syncNativeDialog();
 }
 
@@ -11703,25 +11675,24 @@ function syncNativeDialogButtons() {
 function syncNativeDialog() {
   const panelId = state.app_open && state.app_panel_active ? '__app__:' + state.app_panel_active : null;
   const next = nativeDialogQueue.find(item => item.tabId === state.active_tab_id || item.tabId === panelId) || null;
-  if (next === nativeDialogActive) {
-    if (next) positionNativeDialog();
-    return;
-  }
-  clearNativeDialogSensitiveInputs();
-  nativeDialogActive = next;
   const el = document.getElementById('native-dialog');
   if (!el) return;
   if (!next) {
+    clearNativeDialogSensitiveInputs();
+    nativeDialogActive = null;
     el.classList.remove('open');
     clearChromeOverlay('native-dialog');
     return;
   }
+  if (next === nativeDialogActive) {
+    positionNativeDialog();
+    return;
+  }
+  clearNativeDialogSensitiveInputs();
+  nativeDialogActive = next;
 
-  const iconEl = document.getElementById('nd-icon');
   const titleEl = document.getElementById('nd-title');
   const subEl = document.getElementById('nd-subtitle');
-  const metaEl = document.getElementById('nd-meta');
-  const pillEl = document.getElementById('nd-pill');
   const warnEl = document.getElementById('nd-warn');
   const warnTextEl = document.getElementById('nd-warn-text');
   const bodyEl = document.getElementById('nd-body');
@@ -11736,11 +11707,8 @@ function syncNativeDialog() {
   const btnPri = document.getElementById('nd-btn-primary');
 
   // Reset shared controls
-  iconEl.classList.remove('warn');
   subEl.style.display = 'none';
   subEl.textContent = '';
-  metaEl.style.display = 'none';
-  pillEl.textContent = '';
   warnEl.classList.remove('show');
   warnTextEl.textContent = '';
   bodyEl.style.display = '';
@@ -11759,15 +11727,10 @@ function syncNativeDialog() {
   let focusTarget = btnPri;
 
   if (next.kind === 'external_protocol') {
-    iconEl.innerHTML = ND_ICONS.external_protocol;
     const appName = next.appName || next.scheme || 'external application';
     titleEl.textContent = 'This site is trying to open ' + appName + '.';
     bodyEl.classList.add('muted');
     bodyEl.textContent = (next.displayOrigin || 'This site') + ' wants to open this application.';
-    if (next.scheme) {
-      pillEl.textContent = next.scheme + '://';
-      metaEl.style.display = 'flex';
-    }
     if (next.canRemember && next.origin) {
       let host = next.origin;
       try { host = new URL(next.origin).host; } catch (_) {}
@@ -11782,7 +11745,6 @@ function syncNativeDialog() {
   } else if (next.kind === 'script_dialog') {
     const dk = next.dialogKind || 'alert';
     if (dk === 'beforeunload') {
-      iconEl.innerHTML = ND_ICONS.beforeunload;
       titleEl.textContent = 'Leave site?';
       bodyEl.classList.add('muted');
       bodyEl.textContent = 'Changes you made may not be saved.';
@@ -11790,7 +11752,6 @@ function syncNativeDialog() {
       btnPri.textContent = 'Leave';
       focusTarget = btnPri;
     } else {
-      iconEl.innerHTML = ND_ICONS.script_dialog;
       const originLabel = next.origin || 'This page';
       titleEl.textContent = originLabel + ' says';
       bodyEl.textContent = next.message || '';
@@ -11810,15 +11771,9 @@ function syncNativeDialog() {
       }
     }
   } else if (next.kind === 'basic_auth') {
-    iconEl.innerHTML = ND_ICONS.basic_auth;
     titleEl.textContent = 'Sign in';
     subEl.textContent = next.origin || 'This server';
     subEl.style.display = '';
-    const meta = [next.scheme, next.realm].filter(Boolean).join(' \u00B7 ');
-    if (meta) {
-      pillEl.textContent = meta;
-      metaEl.style.display = 'flex';
-    }
     const warnings = [];
     if (next.isHttp) {
       warnings.push('Your connection to this site is not private. Credentials will be sent unencrypted.');
@@ -11827,7 +11782,6 @@ function syncNativeDialog() {
       warnings.push('This sign-in request comes from a different host than the current page.');
     }
     if (warnings.length) {
-      iconEl.classList.add('warn');
       warnTextEl.textContent = warnings.join(' ');
       warnEl.classList.add('show');
     }
@@ -11865,8 +11819,6 @@ function closeNativeDialog() {
   const d = nativeDialogActive;
   if (!d) return null;
   nativeDialogQueue = nativeDialogQueue.filter(item => item.id !== d.id);
-  nativeDialogActive = null;
-  clearNativeDialogSensitiveInputs();
   syncNativeDialog();
   return d;
 }

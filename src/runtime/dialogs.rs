@@ -6,7 +6,6 @@
 const MAX_DIALOG_MESSAGE_CHARS: usize = 2000;
 const MAX_DIALOG_DEFAULT_CHARS: usize = 1000;
 const MAX_DIALOG_LABEL_CHARS: usize = 200;
-const MAX_DIALOG_REALM_CHARS: usize = 160;
 const MAX_EXTERNAL_URI_BYTES: usize = 4096;
 
 fn is_bidi_control(c: char) -> bool {
@@ -143,58 +142,6 @@ fn validate_external_uri(raw: &str) -> Option<(String, String)> {
         return None;
     }
     Some((scheme, escaped))
-}
-
-/// Parses an RFC 7235 `WWW-Authenticate` / `Proxy-Authenticate` challenge string into
-/// `(auth_scheme, sanitized_realm)`.
-fn parse_auth_challenge(raw: &str) -> (String, String) {
-    let trimmed = raw.trim();
-    let scheme = trimmed
-        .split_whitespace()
-        .next()
-        .map(|s| sanitize_dialog_text(s, false, 32))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Basic".to_owned());
-
-    let lower = trimmed.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut search_from = 0usize;
-    let mut realm = String::new();
-    while let Some(rel) = lower[search_from..].find("realm=") {
-        let idx = search_from + rel;
-        let boundary_ok = idx == 0 || matches!(bytes[idx - 1], b' ' | b'\t' | b',' | b';');
-        if boundary_ok {
-            let value_part = &trimmed[idx + "realm=".len()..];
-            let mut chars = value_part.chars();
-            if chars.next() == Some('"') {
-                let mut escaped = false;
-                for c in chars {
-                    if escaped {
-                        realm.push(c);
-                        escaped = false;
-                    } else if c == '\\' {
-                        escaped = true;
-                    } else if c == '"' {
-                        break;
-                    } else {
-                        realm.push(c);
-                    }
-                }
-            } else {
-                realm.extend(
-                    value_part
-                        .chars()
-                        .take_while(|c| !matches!(c, ',' | ';') && !c.is_whitespace()),
-                );
-            }
-            break;
-        }
-        search_from = idx + 1;
-    }
-    (
-        scheme,
-        sanitize_dialog_text(&realm, false, MAX_DIALOG_REALM_CHARS),
-    )
 }
 
 /// Formats an origin for dialog UI labels. Uses `trust::display_origin` (which strips
@@ -708,8 +655,6 @@ fn attach_native_dialog_handlers(
                         return Ok(());
                     };
                     let raw_uri = read_pwstr(|p| args.Uri(p));
-                    let raw_challenge = read_pwstr(|p| args.Challenge(p));
-                    let (scheme, realm) = parse_auth_challenge(&raw_challenge);
                     let is_http = url::Url::parse(&raw_uri)
                         .is_ok_and(|u| u.scheme().eq_ignore_ascii_case("http"));
                     let auth_origin = crate::browser::trust::display_origin(&raw_uri);
@@ -733,8 +678,6 @@ fn attach_native_dialog_handlers(
                         "id": id,
                         "tabId": tab_auth,
                         "origin": origin,
-                        "realm": realm,
-                        "scheme": scheme,
                         "isHttp": is_http,
                     });
                     if proxy_auth
@@ -1057,31 +1000,6 @@ mod dialog_tests {
         assert!(formatted.starts_with("https://…"), "got {formatted}");
         assert!(formatted.ends_with(".evil.com:8443"), "got {formatted}");
         assert!(formatted.chars().count() <= MAX_DIALOG_LABEL_CHARS);
-    }
-
-    #[test]
-    fn auth_challenge_parser_extracts_scheme_and_realm_safely() {
-        assert_eq!(
-            parse_auth_challenge(r#"Basic realm="Corporate Intranet", charset="UTF-8""#),
-            ("Basic".to_owned(), "Corporate Intranet".to_owned())
-        );
-        assert_eq!(
-            parse_auth_challenge(r#"Digest realm="Area \"51\"", qop="auth""#),
-            ("Digest".to_owned(), r#"Area "51""#.to_owned())
-        );
-        assert_eq!(
-            parse_auth_challenge("NTLM"),
-            ("NTLM".to_owned(), String::new())
-        );
-        assert_eq!(
-            parse_auth_challenge("Basic realm=SimpleToken, charset=UTF-8"),
-            ("Basic".to_owned(), "SimpleToken".to_owned())
-        );
-        // Strips bidi override and control characters from hostile realms.
-        assert_eq!(
-            parse_auth_challenge("Basic realm=\"Admin\u{202E}Spoof\x07\""),
-            ("Basic".to_owned(), "AdminSpoof".to_owned())
-        );
     }
 
     #[test]

@@ -563,5 +563,13 @@ mod tests {
             !html.contains("privateTrustWorkspace"),
             "duplicate incognito helper should stay consolidated into isIncognitoWorkspace"
         );
+        // Ensure syncNativeDialog handles empty queue before same-reference short-circuit
+        // so closing or forgetting the last dialog always removes `.open` and clears the overlay.
+        assert!(
+            html.contains(
+                "if (!next) {\n    clearNativeDialogSensitiveInputs();\n    nativeDialogActive = null;\n    el.classList.remove('open');\n    clearChromeOverlay('native-dialog');\n    return;\n  }"
+            ),
+            "syncNativeDialog must close #native-dialog when queue becomes empty"
+        );
     }
 }
