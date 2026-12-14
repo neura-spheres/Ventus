@@ -997,40 +997,16 @@ pub enum AppEvent {
         origin: String,
         key: String,
     },
-    /// A content tab or app panel requested launching an external OS URI scheme.
-    /// The authoritative URI is held in Rust under `id`; chrome only renders display
-    /// metadata and sends back `ExternalProtocolDecision`.
-    ExternalProtocolPrompt {
+    /// A content tab or app panel triggered a custom Ventus chrome dialog (external
+    /// protocol, JS alert/confirm/prompt/beforeunload, or HTTP auth). Authoritative
+    /// URIs and WebView2 deferrals stay in Rust under `id`; `payload` carries display
+    /// metadata forwarded to `window.__neura.showNativeDialog`.
+    NativeDialogPrompt {
         id: String,
         tab_id: String,
-        origin: String,
-        display_origin: String,
-        scheme: String,
-        app_name: String,
-        can_remember: bool,
-    },
-    /// A page triggered a JavaScript dialog (`alert`, `confirm`, `prompt`, `beforeunload`).
-    /// Its WebView2 deferral is held in Rust under `id`.
-    ScriptDialogPrompt {
-        id: String,
-        tab_id: String,
-        kind: String,
-        origin: String,
-        message: String,
-        default_text: String,
-        can_suppress: bool,
-    },
-    /// WebView2 requested HTTP Basic / Digest / NTLM / Proxy authentication.
-    /// Its deferral is held in Rust under `id`; credentials are never logged or persisted in AppState.
-    BasicAuthPrompt {
-        id: String,
-        tab_id: String,
-        origin: String,
-        host: String,
-        realm: String,
-        scheme: String,
-        is_http: bool,
-        is_proxy: bool,
+        /// Canonical `scheme://host[:port]` origin for `basic_auth` cross-origin checks.
+        auth_origin: Option<String>,
+        payload: serde_json::Value,
     },
     PwdFillRequest {
         tab_id: String,
@@ -1398,9 +1374,7 @@ impl AppEvent {
             AppEvent::TranslateAvailable { .. } => "translate_available",
             AppEvent::PermissionRequested { .. } => "permission_requested",
             AppEvent::PermissionPrompt { .. } => "permission_prompt",
-            AppEvent::ExternalProtocolPrompt { .. } => "external_protocol_prompt",
-            AppEvent::ScriptDialogPrompt { .. } => "script_dialog_prompt",
-            AppEvent::BasicAuthPrompt { .. } => "basic_auth_prompt",
+            AppEvent::NativeDialogPrompt { .. } => "native_dialog_prompt",
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",

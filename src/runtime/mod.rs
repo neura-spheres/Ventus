@@ -1154,7 +1154,7 @@ pub fn run() {
         .ok();
     let mut search_suggestion_task: Option<tokio::task::JoinHandle<()>> = None;
     #[cfg(windows)]
-    sync_active_dialog_context(&state);
+    sync_active_dialog_context(&state, &chrome);
     event_loop.run(move |event, elwt, control_flow| include!("event_loop.rs"));
 }
 

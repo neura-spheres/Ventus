@@ -537,4 +537,31 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn native_dialog_wiring_and_security_invariants() {
+        let html = chrome_html();
+        for expected in [
+            "setChromeOverlayForEl('native-dialog', el)",
+            "clearChromeOverlay('native-dialog')",
+            "function clearNativeDialogSensitiveInputs()",
+            "send('ExternalProtocolDecision'",
+            "send('ScriptDialogDecision'",
+            "send('BasicAuthDecision'",
+            "positionNativeDialog();",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing native dialog contract hook: {expected}"
+            );
+        }
+        assert!(
+            !html.contains("Proxy sign in"),
+            "untrusted proxy title heuristic should not exist in chrome.html"
+        );
+        assert!(
+            !html.contains("privateTrustWorkspace"),
+            "duplicate incognito helper should stay consolidated into isIncognitoWorkspace"
+        );
+    }
 }

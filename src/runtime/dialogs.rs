@@ -1,7 +1,7 @@
 // Custom Ventus handling for native WebView2 dialogs:
 // - External protocol launch (`ICoreWebView2_18::LaunchingExternalUriScheme`)
 // - JavaScript dialogs (`ICoreWebView2::ScriptDialogOpening`)
-// - HTTP Basic / Digest / NTLM / Proxy authentication (`ICoreWebView2_10::BasicAuthenticationRequested`)
+// - HTTP Basic / Digest / NTLM authentication (`ICoreWebView2_10::BasicAuthenticationRequested`)
 
 const MAX_DIALOG_MESSAGE_CHARS: usize = 2000;
 const MAX_DIALOG_DEFAULT_CHARS: usize = 1000;
@@ -26,28 +26,16 @@ fn sanitize_dialog_text(raw: &str, allow_newlines: bool, max_chars: usize) -> St
     let mut truncated = false;
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
-        if is_bidi_control(c) {
-            continue;
-        }
-        let mapped = if c == '\r' {
-            if allow_newlines {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
+        let mapped = match c {
+            c if is_bidi_control(c) => continue,
+            '\r' if allow_newlines => {
+                chars.next_if_eq(&'\n');
                 '\n'
-            } else {
-                ' '
             }
-        } else if c == '\n' || c == '\t' {
-            if allow_newlines {
-                c
-            } else {
-                ' '
-            }
-        } else if c.is_control() {
-            continue;
-        } else {
-            c
+            '\r' | '\n' | '\t' if !allow_newlines => ' ',
+            '\n' | '\t' => c,
+            c if c.is_control() => continue,
+            c => c,
         };
         if count >= max_chars {
             truncated = true;
@@ -68,8 +56,65 @@ fn sanitize_dialog_text(raw: &str, allow_newlines: bool, max_chars: usize) -> St
     }
 }
 
-/// Validates an external URI before prompting or handing it to Windows `ShellExecuteExW`.
-/// Returns `(lowercase_scheme, trimmed_uri)` when safe and syntactically valid.
+/// Chromium-equivalent `net::EscapeExternalHandlerValue`: idempotently percent-encodes
+/// every byte outside `[A-Za-z0-9\-_.!~*'();/?:@&=+$,#\[\]]` while preserving valid
+/// `%XX` hex escapes. Ensures `"` and whitespace cannot break out of Windows `"%1"`
+/// protocol handler templates passed to `ShellExecuteExW`.
+fn escape_external_handler_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            out.push('%');
+            out.push(bytes[i + 1] as char);
+            out.push(bytes[i + 2] as char);
+            i += 3;
+            continue;
+        }
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'_'
+                    | b'.'
+                    | b'!'
+                    | b'~'
+                    | b'*'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b';'
+                    | b'/'
+                    | b'?'
+                    | b':'
+                    | b'@'
+                    | b'&'
+                    | b'='
+                    | b'+'
+                    | b'$'
+                    | b','
+                    | b'#'
+                    | b'['
+                    | b']'
+            )
+        {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Validates and escapes an external URI before prompting or handing it to Windows `ShellExecuteExW`.
+/// Returns `(lowercase_scheme, escaped_uri)` when safe and syntactically valid.
 fn validate_external_uri(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -85,16 +130,25 @@ fn validate_external_uri(raw: &str) -> Option<(String, String)> {
     if crate::browser::trust::protocol_scheme_denied(&scheme) {
         return None;
     }
-    Some((scheme, trimmed.to_owned()))
+    let escaped = escape_external_handler_value(trimmed);
+    if escaped.len() > MAX_EXTERNAL_URI_BYTES
+        || escaped
+            .bytes()
+            .any(|b| b == b'"' || b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let reparsed = url::Url::parse(&escaped).ok()?;
+    if !reparsed.scheme().eq_ignore_ascii_case(&scheme) {
+        return None;
+    }
+    Some((scheme, escaped))
 }
 
 /// Parses an RFC 7235 `WWW-Authenticate` / `Proxy-Authenticate` challenge string into
 /// `(auth_scheme, sanitized_realm)`.
 fn parse_auth_challenge(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return ("Basic".to_owned(), String::new());
-    }
     let scheme = trimmed
         .split_whitespace()
         .next()
@@ -127,12 +181,11 @@ fn parse_auth_challenge(raw: &str) -> (String, String) {
                     }
                 }
             } else {
-                for c in value_part.chars() {
-                    if c == ',' || c == ';' || c.is_whitespace() {
-                        break;
-                    }
-                    realm.push(c);
-                }
+                realm.extend(
+                    value_part
+                        .chars()
+                        .take_while(|c| !matches!(c, ',' | ';') && !c.is_whitespace()),
+                );
             }
             break;
         }
@@ -144,9 +197,23 @@ fn parse_auth_challenge(raw: &str) -> (String, String) {
     )
 }
 
+/// Formats an origin for dialog UI labels. Uses `trust::display_origin` (which strips
+/// userinfo/path/query for HTTP(S)) and **left-elides** overlong hostnames so the
+/// rightmost registrable domain (eTLD+1) and port are never truncated off.
 fn format_dialog_origin(raw: &str) -> String {
-    if let Some(origin) = crate::browser::trust::origin(raw) {
-        return sanitize_dialog_text(&origin, false, MAX_DIALOG_LABEL_CHARS);
+    if let Some(origin) = crate::browser::trust::display_origin(raw) {
+        if origin.chars().count() <= MAX_DIALOG_LABEL_CHARS {
+            return origin;
+        }
+        if let Some(pos) = origin.find("://") {
+            let prefix = &origin[..pos + 3];
+            let host_port = &origin[pos + 3..];
+            let keep = MAX_DIALOG_LABEL_CHARS.saturating_sub(prefix.len() + 1);
+            let skip = host_port.chars().count().saturating_sub(keep);
+            let tail: String = host_port.chars().skip(skip).collect();
+            return format!("{prefix}…{tail}");
+        }
+        return origin;
     }
     let trimmed = sanitize_dialog_text(raw, false, MAX_DIALOG_LABEL_CHARS);
     if trimmed.is_empty() || trimmed == "null" || trimmed.eq_ignore_ascii_case("about:blank") {
@@ -156,11 +223,16 @@ fn format_dialog_origin(raw: &str) -> String {
     }
 }
 
-fn format_host_port(url: &url::Url) -> String {
-    let host = url.host_str().unwrap_or_default();
-    match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
+#[derive(Default)]
+struct JsDialogTabState {
+    count: u32,
+    suppressed: bool,
+}
+
+impl JsDialogTabState {
+    fn record_opening(&mut self) -> bool {
+        self.count = self.count.saturating_add(1);
+        self.count >= 2
     }
 }
 
@@ -180,13 +252,6 @@ thread_local! {
 
     static PENDING_BASIC_AUTH: std::cell::RefCell<HashMap<String, PendingBasicAuth>> =
         std::cell::RefCell::new(HashMap::new());
-}
-
-#[cfg(windows)]
-#[derive(Default)]
-struct JsDialogTabState {
-    count: u32,
-    suppressed: bool,
 }
 
 #[cfg(windows)]
@@ -210,21 +275,34 @@ struct PendingScriptDialog {
 #[cfg(windows)]
 struct PendingBasicAuth {
     tab_id: String,
+    /// Tab's `native_nav_ids` value when the prompt reached the main event loop.
+    /// If a newer navigation starts before submission, credentials are canceled.
+    nav_id: Option<u64>,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
     args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2BasicAuthenticationRequestedEventArgs,
 }
 
 #[cfg(windows)]
-fn sync_active_dialog_context(state: &AppState) {
-    let active_tab = state.tab_manager.active_tab_id.clone();
-    let active_panel = if state.app_sidebar_open {
-        state.app_panel_active.as_deref().map(app_panel_id)
-    } else {
-        None
-    };
-    ACTIVE_DIALOG_CONTEXT.with(|ctx| {
-        *ctx.borrow_mut() = (active_tab, active_panel);
-    });
+fn sync_active_dialog_context(state: &AppState, chrome: &WebView) {
+    let next = (
+        state.tab_manager.active_tab_id.clone(),
+        state
+            .app_sidebar_open
+            .then(|| state.app_panel_active.as_deref().map(app_panel_id))
+            .flatten(),
+    );
+    let (prev_tab, prev_panel) = ACTIVE_DIALOG_CONTEXT
+        .with(|ctx| std::mem::replace(&mut *ctx.borrow_mut(), next.clone()));
+    if let Some(prev) = prev_tab.as_deref() {
+        if next.0.as_deref() != Some(prev) {
+            dismiss_tab_js_dialogs_on_switch(prev, chrome);
+        }
+    }
+    if let Some(prev) = prev_panel.as_deref() {
+        if next.1.as_deref() != Some(prev) {
+            dismiss_tab_js_dialogs_on_switch(prev, chrome);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -233,6 +311,39 @@ fn is_tab_active_for_dialog(tab_id: &str) -> bool {
         let (tab, panel) = &*ctx.borrow();
         tab.as_deref() == Some(tab_id) || panel.as_deref() == Some(tab_id)
     })
+}
+
+#[cfg(windows)]
+fn is_native_dialog_pending(id: &str) -> bool {
+    PENDING_EXTERNAL_PROTOCOLS.with(|m| m.borrow().contains_key(id))
+        || PENDING_SCRIPT_DIALOGS.with(|m| m.borrow().contains_key(id))
+        || PENDING_BASIC_AUTH.with(|m| m.borrow().contains_key(id))
+}
+
+#[cfg(windows)]
+fn bind_basic_auth_nav_context(id: &str, state: &AppState) {
+    PENDING_BASIC_AUTH.with(|map| {
+        if let Some(pending) = map.borrow_mut().get_mut(id) {
+            pending.nav_id = state.native_nav_ids.get(&pending.tab_id).copied();
+        }
+    });
+}
+
+#[cfg(windows)]
+fn cancel_native_dialog_by_id(id: &str) {
+    if PENDING_EXTERNAL_PROTOCOLS
+        .with(|m| m.borrow_mut().remove(id))
+        .is_some()
+    {
+        return;
+    }
+    if PENDING_SCRIPT_DIALOGS.with(|m| m.borrow().contains_key(id)) {
+        resolve_script_dialog(id, false, "", false);
+        return;
+    }
+    if PENDING_BASIC_AUTH.with(|m| m.borrow().contains_key(id)) {
+        resolve_basic_auth(id, false, "", "", None);
+    }
 }
 
 #[cfg(windows)]
@@ -352,10 +463,8 @@ fn handle_external_protocol_for_tab(
     tab_id: &str,
     private: bool,
 ) -> wv2core::Result<()> {
-    use wv2core::PWSTR;
-
     unsafe {
-        let mut ptr = PWSTR::null();
+        let mut ptr = wv2core::PWSTR::null();
         if args.Uri(&mut ptr).is_err() {
             return args.SetCancel(true);
         }
@@ -364,12 +473,7 @@ fn handle_external_protocol_for_tab(
             return args.SetCancel(true);
         };
 
-        let mut origin_ptr = PWSTR::null();
-        let from = if args.InitiatingOrigin(&mut origin_ptr).is_ok() {
-            take_pwstr(origin_ptr)
-        } else {
-            String::new()
-        };
+        let from = read_pwstr(|p| args.InitiatingOrigin(p));
         let mut gesture = Default::default();
         let _ = args.IsUserInitiated(&mut gesture);
         let user_initiated = gesture.as_bool();
@@ -431,15 +535,22 @@ fn handle_external_protocol_for_tab(
             );
         });
 
+        let payload = serde_json::json!({
+            "kind": "external_protocol",
+            "id": id,
+            "tabId": tab_id,
+            "origin": trustworthy_origin.unwrap_or_default(),
+            "displayOrigin": display_origin,
+            "scheme": scheme,
+            "appName": app_name,
+            "canRemember": can_remember,
+        });
         if proxy
-            .send_event(AppEvent::ExternalProtocolPrompt {
+            .send_event(AppEvent::NativeDialogPrompt {
                 id: id.clone(),
                 tab_id: tab_id.to_owned(),
-                origin: trustworthy_origin.unwrap_or_default(),
-                display_origin,
-                scheme,
-                app_name,
-                can_remember,
+                auth_origin: None,
+                payload,
             })
             .is_err()
         {
@@ -460,13 +571,12 @@ fn attach_native_dialog_handlers(
     use webview2_com::{
         BasicAuthenticationRequestedEventHandler,
         Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2_10, COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT,
-            COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD, COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM,
-            COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT,
+            ICoreWebView2_10, COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD,
+            COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM, COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT,
         },
         ScriptDialogOpeningEventHandler,
     };
-    use wv2core::{Interface, PWSTR};
+    use wv2core::Interface;
 
     let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
         return;
@@ -486,16 +596,11 @@ fn attach_native_dialog_handlers(
             unsafe {
                 let mut kind_raw = Default::default();
                 args.Kind(&mut kind_raw)?;
-                let kind = if kind_raw == COREWEBVIEW2_SCRIPT_DIALOG_KIND_ALERT {
-                    "alert"
-                } else if kind_raw == COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM {
-                    "confirm"
-                } else if kind_raw == COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT {
-                    "prompt"
-                } else if kind_raw == COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD {
-                    "beforeunload"
-                } else {
-                    "alert"
+                let kind = match kind_raw {
+                    COREWEBVIEW2_SCRIPT_DIALOG_KIND_CONFIRM => "confirm",
+                    COREWEBVIEW2_SCRIPT_DIALOG_KIND_PROMPT => "prompt",
+                    COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD => "beforeunload",
+                    _ => "alert",
                 };
                 let is_beforeunload = kind == "beforeunload";
 
@@ -513,46 +618,35 @@ fn attach_native_dialog_handlers(
                     return Ok(());
                 };
 
-                let can_suppress = if is_beforeunload {
-                    false
-                } else {
-                    JS_DIALOG_STATES.with(|states| {
-                        let mut map = states.borrow_mut();
-                        let entry = map.entry(tab_js.clone()).or_default();
-                        entry.count = entry.count.saturating_add(1);
-                        entry.count >= 2
-                    })
-                };
+                let can_suppress = !is_beforeunload
+                    && JS_DIALOG_STATES.with(|states| {
+                        states
+                            .borrow_mut()
+                            .entry(tab_js.clone())
+                            .or_default()
+                            .record_opening()
+                    });
 
-                let mut uri_ptr = PWSTR::null();
-                let raw_uri = if args.Uri(&mut uri_ptr).is_ok() {
-                    take_pwstr(uri_ptr)
-                } else {
-                    String::new()
-                };
+                let raw_uri = read_pwstr(|p| args.Uri(p));
                 let origin = format_dialog_origin(&raw_uri);
 
                 // Chromium ignores custom beforeunload text to prevent scam retention dialogs.
                 let message = if is_beforeunload {
                     String::new()
                 } else {
-                    let mut msg_ptr = PWSTR::null();
-                    let raw_msg = if args.Message(&mut msg_ptr).is_ok() {
-                        take_pwstr(msg_ptr)
-                    } else {
-                        String::new()
-                    };
-                    sanitize_dialog_text(&raw_msg, true, MAX_DIALOG_MESSAGE_CHARS)
+                    sanitize_dialog_text(
+                        &read_pwstr(|p| args.Message(p)),
+                        true,
+                        MAX_DIALOG_MESSAGE_CHARS,
+                    )
                 };
 
                 let default_text = if kind == "prompt" {
-                    let mut def_ptr = PWSTR::null();
-                    let raw_def = if args.DefaultText(&mut def_ptr).is_ok() {
-                        take_pwstr(def_ptr)
-                    } else {
-                        String::new()
-                    };
-                    sanitize_dialog_text(&raw_def, false, MAX_DIALOG_DEFAULT_CHARS)
+                    sanitize_dialog_text(
+                        &read_pwstr(|p| args.DefaultText(p)),
+                        false,
+                        MAX_DIALOG_DEFAULT_CHARS,
+                    )
                 } else {
                     String::new()
                 };
@@ -571,15 +665,22 @@ fn attach_native_dialog_handlers(
                     );
                 });
 
+                let payload = serde_json::json!({
+                    "kind": "script_dialog",
+                    "id": id,
+                    "tabId": tab_js,
+                    "dialogKind": kind,
+                    "origin": origin,
+                    "message": message,
+                    "defaultText": default_text,
+                    "canSuppress": can_suppress,
+                });
                 if proxy_js
-                    .send_event(AppEvent::ScriptDialogPrompt {
+                    .send_event(AppEvent::NativeDialogPrompt {
                         id: id.clone(),
                         tab_id: tab_js.clone(),
-                        kind: kind.to_owned(),
-                        origin,
-                        message,
-                        default_text,
-                        can_suppress,
+                        auth_origin: None,
+                        payload,
                     })
                     .is_err()
                 {
@@ -594,7 +695,7 @@ fn attach_native_dialog_handlers(
         }
     }
 
-    // 2. HTTP Basic / Digest / NTLM / Proxy Authentication
+    // 2. HTTP Basic / Digest / NTLM Authentication
     if let Ok(core10) = core.cast::<ICoreWebView2_10>() {
         let proxy_auth = proxy;
         let tab_auth = tab_id;
@@ -606,34 +707,13 @@ fn attach_native_dialog_handlers(
                         let _ = args.SetCancel(true);
                         return Ok(());
                     };
-                    let mut uri_ptr = PWSTR::null();
-                    let raw_uri = if args.Uri(&mut uri_ptr).is_ok() {
-                        take_pwstr(uri_ptr)
-                    } else {
-                        String::new()
-                    };
-                    let mut challenge_ptr = PWSTR::null();
-                    let raw_challenge = if args.Challenge(&mut challenge_ptr).is_ok() {
-                        take_pwstr(challenge_ptr)
-                    } else {
-                        String::new()
-                    };
+                    let raw_uri = read_pwstr(|p| args.Uri(p));
+                    let raw_challenge = read_pwstr(|p| args.Challenge(p));
                     let (scheme, realm) = parse_auth_challenge(&raw_challenge);
-                    let parsed = url::Url::parse(&raw_uri).ok();
-                    let is_http = parsed
-                        .as_ref()
-                        .is_some_and(|u| u.scheme().eq_ignore_ascii_case("http"));
-                    let origin = parsed
-                        .as_ref()
-                        .and_then(|u| crate::browser::trust::origin(u.as_str()))
-                        .unwrap_or_else(|| format_dialog_origin(&raw_uri));
-                    let host = parsed
-                        .as_ref()
-                        .map(format_host_port)
-                        .filter(|h| !h.is_empty())
-                        .map(|h| sanitize_dialog_text(&h, false, MAX_DIALOG_LABEL_CHARS))
-                        .unwrap_or_else(|| origin.clone());
-                    let is_proxy = raw_challenge.to_ascii_lowercase().contains("proxy");
+                    let is_http = url::Url::parse(&raw_uri)
+                        .is_ok_and(|u| u.scheme().eq_ignore_ascii_case("http"));
+                    let auth_origin = crate::browser::trust::display_origin(&raw_uri);
+                    let origin = format_dialog_origin(&raw_uri);
 
                     let id = uuid::Uuid::new_v4().to_string();
                     PENDING_BASIC_AUTH.with(|pending| {
@@ -641,26 +721,32 @@ fn attach_native_dialog_handlers(
                             id.clone(),
                             PendingBasicAuth {
                                 tab_id: tab_auth.clone(),
+                                nav_id: None,
                                 deferral,
                                 args: args.clone(),
                             },
                         );
                     });
 
+                    let payload = serde_json::json!({
+                        "kind": "basic_auth",
+                        "id": id,
+                        "tabId": tab_auth,
+                        "origin": origin,
+                        "realm": realm,
+                        "scheme": scheme,
+                        "isHttp": is_http,
+                    });
                     if proxy_auth
-                        .send_event(AppEvent::BasicAuthPrompt {
+                        .send_event(AppEvent::NativeDialogPrompt {
                             id: id.clone(),
                             tab_id: tab_auth.clone(),
-                            origin,
-                            host,
-                            realm,
-                            scheme,
-                            is_http,
-                            is_proxy,
+                            auth_origin,
+                            payload,
                         })
                         .is_err()
                     {
-                        resolve_basic_auth(&id, false, "", "");
+                        resolve_basic_auth(&id, false, "", "", None);
                     }
                 }
                 Ok(())
@@ -671,6 +757,30 @@ fn attach_native_dialog_handlers(
         {
             tracing::warn!(target: "ventus::dialogs", error = %e, "could not attach BasicAuthenticationRequested handler");
         }
+    }
+}
+
+#[cfg(windows)]
+fn resolve_native_dialog(cmd: ChromeCommand, state: &mut AppState, chrome: &WebView) {
+    match cmd {
+        ChromeCommand::ExternalProtocolDecision {
+            id,
+            open,
+            always_allow,
+        } => resolve_external_protocol(&id, open, always_allow, state, chrome),
+        ChromeCommand::ScriptDialogDecision {
+            id,
+            accept,
+            result_text,
+            suppress,
+        } => resolve_script_dialog(&id, accept, &result_text, suppress),
+        ChromeCommand::BasicAuthDecision {
+            id,
+            submit,
+            username,
+            password,
+        } => resolve_basic_auth(&id, submit, &username, &password, Some(state)),
+        _ => {}
     }
 }
 
@@ -692,8 +802,11 @@ fn resolve_external_protocol(
     {
         if let Some(origin) = pending.origin.as_deref() {
             let rule = format!("{origin} {}", pending.scheme);
-            if let Err(err) = state.remember_always_allow_protocol(&rule, chrome) {
-                tracing::warn!(target: "ventus::dialogs", error = %err, "could not persist always-allow protocol rule");
+            match crate::app::edit_trust(state, "always_allow_protocols", &rule, false) {
+                Ok(()) => state.push_state_to_chrome(chrome),
+                Err(err) => {
+                    tracing::warn!(target: "ventus::dialogs", error = %err, "could not persist always-allow protocol rule");
+                }
             }
         }
     }
@@ -727,15 +840,29 @@ fn resolve_script_dialog(id: &str, accept: bool, result_text: &str, suppress: bo
 }
 
 #[cfg(windows)]
-fn resolve_basic_auth(id: &str, submit: bool, username: &str, password: &str) {
+fn resolve_basic_auth(
+    id: &str,
+    submit: bool,
+    username: &str,
+    password: &str,
+    state: Option<&AppState>,
+) {
     let Some(pending) = PENDING_BASIC_AUTH.with(|map| map.borrow_mut().remove(id)) else {
         return;
     };
+    let stale_nav = state.is_some_and(|st| {
+        if pending.tab_id.starts_with("__app__:") {
+            false
+        } else {
+            st.tab_manager.get_tab(&pending.tab_id).is_none()
+                || st.native_nav_ids.get(&pending.tab_id).copied() != pending.nav_id
+        }
+    });
     unsafe {
         // Per WebView2 docs: leaving Cancel=false with both UserName and Password empty causes
         // WebView2 to fall back to its built-in authentication dialog. Always SetCancel(true)
-        // when canceling or when both fields are empty.
-        if !submit || (username.is_empty() && password.is_empty()) {
+        // when canceling, when navigation changed, or when both fields are empty.
+        if !submit || stale_nav || (username.is_empty() && password.is_empty()) {
             let _ = pending.args.SetCancel(true);
         } else if let Ok(resp) = pending.args.Response() {
             let (user_ptr, _user_buf) = pcwstr(username);
@@ -755,21 +882,18 @@ fn dismiss_tab_native_dialogs(
     chrome: &WebView,
     include_beforeunload: bool,
     include_basic_auth: bool,
-    reset_js_suppress: bool,
 ) {
     let mut dismissed_ids: Vec<String> = Vec::new();
 
     PENDING_EXTERNAL_PROTOCOLS.with(|map| {
-        let mut map = map.borrow_mut();
-        let ids: Vec<_> = map
-            .iter()
-            .filter(|(_, p)| p.tab_id == tab_id)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in ids {
-            map.remove(&id);
-            dismissed_ids.push(id);
-        }
+        map.borrow_mut().retain(|id, p| {
+            if p.tab_id == tab_id {
+                dismissed_ids.push(id.clone());
+                false
+            } else {
+                true
+            }
+        });
     });
 
     let js_ids: Vec<String> = PENDING_SCRIPT_DIALOGS.with(|map| {
@@ -793,16 +917,46 @@ fn dismiss_tab_native_dialogs(
                 .collect()
         });
         for id in auth_ids {
-            resolve_basic_auth(&id, false, "", "");
+            resolve_basic_auth(&id, false, "", "", None);
             dismissed_ids.push(id);
         }
     }
 
-    if reset_js_suppress {
-        JS_DIALOG_STATES.with(|states| {
-            states.borrow_mut().remove(tab_id);
-        });
+    JS_DIALOG_STATES.with(|states| {
+        states.borrow_mut().remove(tab_id);
+    });
+
+    if !dismissed_ids.is_empty() {
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura?.forgetNativeDialogs({})",
+            serde_json::json!(dismissed_ids)
+        ));
     }
+}
+
+#[cfg(windows)]
+fn dismiss_all_native_dialogs(chrome: &WebView) {
+    let mut dismissed_ids: Vec<String> = Vec::new();
+
+    PENDING_EXTERNAL_PROTOCOLS.with(|map| {
+        dismissed_ids.extend(map.borrow_mut().drain().map(|(id, _)| id));
+    });
+
+    let js_ids: Vec<String> = PENDING_SCRIPT_DIALOGS.with(|map| map.borrow().keys().cloned().collect());
+    for id in js_ids {
+        resolve_script_dialog(&id, false, "", false);
+        dismissed_ids.push(id);
+    }
+
+    let auth_ids: Vec<String> = PENDING_BASIC_AUTH.with(|map| map.borrow().keys().cloned().collect());
+    for id in auth_ids {
+        resolve_basic_auth(&id, false, "", "", None);
+        dismissed_ids.push(id);
+    }
+
+    JS_DIALOG_STATES.with(|states| {
+        states.borrow_mut().clear();
+    });
 
     if !dismissed_ids.is_empty() {
         let _ = chrome.evaluate_script(&format!(
@@ -838,7 +992,7 @@ mod dialog_tests {
     use super::*;
 
     #[test]
-    fn external_uri_validation_blocks_dangerous_and_malformed_uris() {
+    fn external_uri_validation_blocks_dangerous_and_escapes_unsafe_chars() {
         assert_eq!(
             validate_external_uri("antigravity://oauth/callback?code=123"),
             Some((
@@ -849,6 +1003,19 @@ mod dialog_tests {
         assert_eq!(
             validate_external_uri("mailto:hello@example.com"),
             Some(("mailto".to_owned(), "mailto:hello@example.com".to_owned()))
+        );
+        // Preserves existing %XX escapes idempotently while percent-encoding quotes/spaces
+        // in opaque paths so Windows ShellExecuteExW cannot inject CLI arguments via "%1".
+        assert_eq!(
+            validate_external_uri(r#"myproto:open" --gpu-launcher="calc.exe" %20"#),
+            Some((
+                "myproto".to_owned(),
+                "myproto:open%22%20--gpu-launcher=%22calc.exe%22%20%20".to_owned()
+            ))
+        );
+        assert_eq!(
+            validate_external_uri("mailto:a\" --arg=<x>\\y"),
+            Some(("mailto".to_owned(), "mailto:a%22%20--arg=%3Cx%3E%5Cy".to_owned()))
         );
         for bad in [
             "",
@@ -872,6 +1039,27 @@ mod dialog_tests {
     }
 
     #[test]
+    fn format_dialog_origin_strips_userinfo_and_left_elides_long_hosts() {
+        assert_eq!(
+            format_dialog_origin("https://accounts.google.com:secret@evil.com/login?x=1"),
+            "https://evil.com"
+        );
+        assert_eq!(format_dialog_origin("about:blank"), "This page");
+        assert_eq!(format_dialog_origin(""), "This page");
+
+        let long_host = format!(
+            "https://accounts.google.com.{}.{}.{}.evil.com:8443/path",
+            "a".repeat(60),
+            "b".repeat(60),
+            "c".repeat(60),
+        );
+        let formatted = format_dialog_origin(&long_host);
+        assert!(formatted.starts_with("https://…"), "got {formatted}");
+        assert!(formatted.ends_with(".evil.com:8443"), "got {formatted}");
+        assert!(formatted.chars().count() <= MAX_DIALOG_LABEL_CHARS);
+    }
+
+    #[test]
     fn auth_challenge_parser_extracts_scheme_and_realm_safely() {
         assert_eq!(
             parse_auth_challenge(r#"Basic realm="Corporate Intranet", charset="UTF-8""#),
@@ -884,6 +1072,10 @@ mod dialog_tests {
         assert_eq!(
             parse_auth_challenge("NTLM"),
             ("NTLM".to_owned(), String::new())
+        );
+        assert_eq!(
+            parse_auth_challenge("Basic realm=SimpleToken, charset=UTF-8"),
+            ("Basic".to_owned(), "SimpleToken".to_owned())
         );
         // Strips bidi override and control characters from hostile realms.
         assert_eq!(
@@ -898,5 +1090,35 @@ mod dialog_tests {
         assert_eq!(clean, "Hello\nWorld!");
         let clamped = sanitize_dialog_text("abcdef", false, 4);
         assert_eq!(clamped, "abcd…");
+    }
+
+    #[test]
+    fn js_dialog_state_enables_suppress_from_second_dialog() {
+        let mut st = JsDialogTabState::default();
+        assert!(!st.record_opening());
+        assert!(st.record_opening());
+        assert!(st.record_opening());
+        assert!(!st.suppressed);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_external_protocol_tracks_and_cancels_cleanly() {
+        let id = "test-ext-proto-1".to_owned();
+        PENDING_EXTERNAL_PROTOCOLS.with(|map| {
+            map.borrow_mut().insert(
+                id.clone(),
+                PendingExternalProtocol {
+                    tab_id: "tab-test".to_owned(),
+                    uri: "mailto:hello@example.com".to_owned(),
+                    origin: Some("https://example.com".to_owned()),
+                    scheme: "mailto".to_owned(),
+                    can_remember: true,
+                },
+            );
+        });
+        assert!(is_native_dialog_pending(&id));
+        cancel_native_dialog_by_id(&id);
+        assert!(!is_native_dialog_pending(&id));
     }
 }

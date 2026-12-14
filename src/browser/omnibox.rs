@@ -695,60 +695,62 @@ pub fn prune_learned_urls(conn: &Connection, deleted_urls: &[String]) {
         return;
     }
     let mut orphaned_urls: HashSet<String> = HashSet::new();
+    let mut host_candidates_cache: HashMap<String, Vec<repositories::HistoryCandidate>> =
+        HashMap::new();
     let mut checked_sites: HashSet<String> = HashSet::new();
     let mut orphaned_sites: HashSet<String> = HashSet::new();
     for raw in deleted_urls {
-        let still_has_url = conn
-            .query_row(
-                "SELECT 1 FROM history WHERE url = ?1 LIMIT 1",
-                params![raw],
-                |_| Ok(()),
-            )
-            .is_ok();
-        if !still_has_url {
-            orphaned_urls.insert(url_key(raw));
-        }
-        let Some((key, _, host)) = site_parts(raw) else {
-            continue;
-        };
-        if !checked_sites.insert(key.clone()) {
-            continue;
-        }
-        let still_has_site = repositories::history_candidates_for_host(conn, &host, 300)
-            .unwrap_or_default()
-            .into_iter()
-            .any(|h| site_parts(&h.url).map(|p| p.0 == key).unwrap_or(false));
-        if !still_has_site {
-            orphaned_sites.insert(key);
+        let key_url = url_key(raw);
+        if let Some((site_k, _, host)) = site_parts(raw) {
+            let cands = host_candidates_cache
+                .entry(host.clone())
+                .or_insert_with(|| {
+                    repositories::history_candidates_for_host(conn, &host, 300).unwrap_or_default()
+                });
+            let still_has_url = cands.iter().any(|h| url_key(&h.url) == key_url);
+            if !still_has_url {
+                orphaned_urls.insert(key_url);
+            }
+            if checked_sites.insert(site_k.clone())
+                && !cands
+                    .iter()
+                    .any(|h| site_parts(&h.url).map(|p| p.0 == site_k).unwrap_or(false))
+            {
+                orphaned_sites.insert(site_k);
+            }
+        } else {
+            let still_has_url = conn
+                .query_row(
+                    "SELECT 1 FROM history WHERE url = ?1 LIMIT 1",
+                    params![raw],
+                    |_| Ok(()),
+                )
+                .is_ok();
+            if !still_has_url {
+                orphaned_urls.insert(key_url);
+            }
         }
     }
     if orphaned_urls.is_empty() && orphaned_sites.is_empty() {
         return;
     }
 
-    let assoc = load_assoc(conn);
-    let to_remove: Vec<(String, String)> = assoc
+    let urls_to_delete: HashSet<String> = load_assoc(conn)
         .into_iter()
         .filter(|a| {
-            let matches_url = orphaned_urls.contains(&url_key(&a.url));
-            let matches_site = site_key(&a.url)
-                .map(|k| orphaned_sites.contains(&k))
-                .unwrap_or(false);
-            matches_url || matches_site
+            orphaned_urls.contains(&url_key(&a.url))
+                || site_key(&a.url).is_some_and(|k| orphaned_sites.contains(&k))
         })
-        .map(|a| (a.prefix, a.url))
+        .map(|a| a.url)
         .collect();
-    if to_remove.is_empty() {
+    if urls_to_delete.is_empty() {
         return;
     }
     let Ok(tx) = conn.unchecked_transaction() else {
         return;
     };
-    for (prefix, url) in to_remove {
-        let _ = tx.execute(
-            "DELETE FROM omnibox_learn WHERE prefix = ?1 AND url = ?2",
-            params![prefix, url],
-        );
+    for url in urls_to_delete {
+        let _ = tx.execute("DELETE FROM omnibox_learn WHERE url = ?1", params![url]);
     }
     let _ = tx.commit();
 }

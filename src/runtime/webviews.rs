@@ -1266,6 +1266,7 @@ struct TabTrim {
 }
 
 fn trim_tab_memory(
+    chrome: &WebView,
     content_views: &mut HashMap<String, WebView>,
     content_hwnds: &mut HashMap<String, isize>,
     suspended_tabs: &mut HashSet<String>,
@@ -1477,6 +1478,7 @@ fn trim_tab_memory(
     for id in to_discard {
         discard_content_view(
             &id,
+            chrome,
             content_views,
             content_hwnds,
             suspended_tabs,
@@ -1507,12 +1509,20 @@ fn trim_tab_memory(
 
 fn discard_content_view(
     id: &str,
+    chrome: &WebView,
     content_views: &mut HashMap<String, WebView>,
     content_hwnds: &mut HashMap<String, isize>,
     suspended_tabs: &mut HashSet<String>,
     load_watches: &mut HashMap<String, u64>,
     state: &mut AppState,
 ) {
+    #[cfg(windows)]
+    {
+        dismiss_tab_permissions(id, chrome);
+        dismiss_tab_native_dialogs(id, chrome, true, true);
+    }
+    #[cfg(not(windows))]
+    let _ = chrome;
     if let Some(tab) = state.tab_manager.get_tab(id) {
         let now_ms = chrono::Utc::now().timestamp_millis();
         tracing::info!(
@@ -1599,6 +1609,7 @@ fn clear_media_controls(media_controls: &mut Option<crate::smtc::MediaControls>)
 
 fn teardown_content_view(
     id: &str,
+    chrome: &WebView,
     content_views: &mut HashMap<String, WebView>,
     content_hwnds: &mut HashMap<String, isize>,
     suspended_tabs: &mut HashSet<String>,
@@ -1608,6 +1619,13 @@ fn teardown_content_view(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
+    #[cfg(windows)]
+    {
+        dismiss_tab_permissions(id, chrome);
+        dismiss_tab_native_dialogs(id, chrome, true, true);
+    }
+    #[cfg(not(windows))]
+    let _ = chrome;
     if let Some(mc) = media_controls.as_mut() {
         let req = mc.clear_tab(id);
         spawn_smtc_artwork(rt, proxy, state.settings.privacy.https_only, req);

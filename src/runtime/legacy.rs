@@ -293,9 +293,7 @@ pub(super) fn stale(event: &AppEvent, state: &AppState) -> bool {
         | AppEvent::ContentAudioPlaying { tab_id, .. }
         | AppEvent::ContentContextMenu { tab_id, .. }
         | AppEvent::PermissionPrompt { tab_id, .. }
-        | AppEvent::ExternalProtocolPrompt { tab_id, .. }
-        | AppEvent::ScriptDialogPrompt { tab_id, .. }
-        | AppEvent::BasicAuthPrompt { tab_id, .. }
+        | AppEvent::NativeDialogPrompt { tab_id, .. }
         | AppEvent::MediaHover { tab_id, .. }
         | AppEvent::PwdFillRequest { tab_id, .. }
         | AppEvent::PwdCapture { tab_id, .. }
@@ -380,33 +378,16 @@ mod tests {
                 origin: "https://example.com".into(),
                 key: "notifications".into(),
             },
-            AppEvent::ExternalProtocolPrompt {
+            AppEvent::NativeDialogPrompt {
                 id: "2".into(),
                 tab_id: tab_id.clone(),
-                origin: "https://example.com".into(),
-                display_origin: "https://example.com".into(),
-                scheme: "antigravity".into(),
-                app_name: "Antigravity".into(),
-                can_remember: true,
-            },
-            AppEvent::ScriptDialogPrompt {
-                id: "3".into(),
-                tab_id: tab_id.clone(),
-                kind: "alert".into(),
-                origin: "https://example.com".into(),
-                message: "hello".into(),
-                default_text: String::new(),
-                can_suppress: false,
-            },
-            AppEvent::BasicAuthPrompt {
-                id: "4".into(),
-                tab_id: tab_id.clone(),
-                origin: "https://example.com".into(),
-                host: "example.com".into(),
-                realm: "Test".into(),
-                scheme: "Basic".into(),
-                is_http: false,
-                is_proxy: false,
+                auth_origin: Some("https://example.com".into()),
+                payload: serde_json::json!({
+                    "kind": "basic_auth",
+                    "id": "2",
+                    "tabId": tab_id,
+                    "origin": "https://example.com",
+                }),
             },
             AppEvent::PwdFillRequest {
                 tab_id: tab_id.clone(),

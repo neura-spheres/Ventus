@@ -937,7 +937,9 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .perm-prompt-btn.primary:hover{background:var(--primary-btn-bg-hover);border-color:var(--primary-btn-border)}
 #native-dialog{
   position:fixed;display:none;flex-direction:column;gap:12px;
-  width:420px;max-width:calc(100vw - 24px);
+  top:calc(var(--top-chrome-h, 44px) + 8px);
+  width:min(420px,calc(100vw - 24px));
+  left:clamp(12px,calc(var(--sidebar-w, 0px) + (100vw - var(--sidebar-w, 0px) - var(--ai-w, 0px) - var(--app-w, 0px) - min(420px,calc(100vw - 24px))) / 2),calc(100vw - min(420px,calc(100vw - 24px)) - 12px));
   background:var(--bg-elevated);
   border:1px solid var(--border);
   border-radius:12px;
@@ -7791,6 +7793,12 @@ window.__neura = {
     if (findOpen && (tabChanged || urlChanged)) closeFindBar(true, prevTab || findLastTabId);
     if (tabChanged || urlChanged) translateLang = null;
     if (tabChanged || urlChanged) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
+    if (urlChanged && nativeDialogActive && nativeDialogActive.kind === 'basic_auth' && nativeDialogActive.tabId === state.active_tab_id) {
+      let prevOrigin = '', nextOrigin = '';
+      try { prevOrigin = new URL(prevUrl).origin; } catch (_) {}
+      try { nextOrigin = new URL(state.active_url).origin; } catch (_) {}
+      if (!nextOrigin || prevOrigin !== nextOrigin) cancelNativeDialog();
+    }
     render();
     const tabSearchModal = document.getElementById('tab-search-modal');
     if (wsChanged && tabSearchModal && tabSearchModal.classList.contains('open')) {
@@ -7826,6 +7834,7 @@ window.__neura = {
     // The chrome grid spans the sidebar. Only the content WebView moves.
     mediaContentLeft = sidebarW;
     positionMediaDownload();
+    positionNativeDialog();
   },
   setWindowMaximized(v) { setWindowMaximized(!!v); },
   focusSpotlight() { focusSpotlightSoon(); },
@@ -7907,12 +7916,12 @@ window.__neura = {
   },
   trustValidated(kind,value,preview) {
     const form=document.querySelector('#trust-'+kind+' form');
-    if(!form || trustFormValue(form)!==value || privateTrustWorkspace()) return;
+    if(!form || trustFormValue(form)!==value || isIncognitoWorkspace()) return;
     if(!preview){form.reset();return;}
     if(!document.getElementById('section-trust').classList.contains('active')) return;
     const [,title,description]=trustRules.find(row=>row[0]===kind);
     devConfirm({title:title+'?',body:value+' '+description,ok:'Add rule',danger:true},()=>{
-      if(!privateTrustWorkspace()) send('EditTrust',{kind,value});
+      if(!isIncognitoWorkspace()) send('EditTrust',{kind,value});
     });
   },
   showError(msg) { toast(msg, 'error'); },
@@ -11676,12 +11685,10 @@ function forgetNativeDialogs(ids) {
 }
 
 function clearNativeDialogSensitiveInputs() {
-  const userEl = document.getElementById('nd-auth-user');
-  const passEl = document.getElementById('nd-auth-pass');
-  const promptEl = document.getElementById('nd-prompt-input');
-  if (userEl) userEl.value = '';
-  if (passEl) passEl.value = '';
-  if (promptEl) promptEl.value = '';
+  ['nd-auth-user', 'nd-auth-pass', 'nd-prompt-input'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
 }
 
 function syncNativeDialogButtons() {
@@ -11788,20 +11795,14 @@ function syncNativeDialog() {
       titleEl.textContent = originLabel + ' says';
       bodyEl.textContent = next.message || '';
       if (!next.message) bodyEl.style.display = 'none';
+      btnSec.textContent = 'Cancel';
+      btnPri.textContent = 'OK';
       if (dk === 'prompt') {
         promptInput.value = next.defaultText || '';
         promptWrap.classList.add('show');
-        btnSec.textContent = 'Cancel';
-        btnPri.textContent = 'OK';
         focusTarget = promptInput;
-      } else if (dk === 'confirm') {
-        btnSec.textContent = 'Cancel';
-        btnPri.textContent = 'OK';
-        focusTarget = btnPri;
-      } else {
+      } else if (dk !== 'confirm') {
         btnSec.style.display = 'none';
-        btnPri.textContent = 'OK';
-        focusTarget = btnPri;
       }
       if (next.canSuppress) {
         checkLabel.textContent = 'Prevent this page from creating additional dialogs';
@@ -11810,15 +11811,12 @@ function syncNativeDialog() {
     }
   } else if (next.kind === 'basic_auth') {
     iconEl.innerHTML = ND_ICONS.basic_auth;
-    titleEl.textContent = next.isProxy ? 'Proxy sign in' : 'Sign in';
-    const hostLabel = next.origin || next.host || 'This server';
-    subEl.textContent = hostLabel;
+    titleEl.textContent = 'Sign in';
+    subEl.textContent = next.origin || 'This server';
     subEl.style.display = '';
-    if (next.scheme) {
-      pillEl.textContent = next.scheme + (next.realm ? ' \u00B7 ' + next.realm : '');
-      metaEl.style.display = 'flex';
-    } else if (next.realm) {
-      pillEl.textContent = next.realm;
+    const meta = [next.scheme, next.realm].filter(Boolean).join(' \u00B7 ');
+    if (meta) {
+      pillEl.textContent = meta;
       metaEl.style.display = 'flex';
     }
     const warnings = [];
@@ -11826,11 +11824,7 @@ function syncNativeDialog() {
       warnings.push('Your connection to this site is not private. Credentials will be sent unencrypted.');
     }
     if (next.isCrossOrigin) {
-      warnings.push(
-        next.isProxy
-          ? 'This request is from a proxy server rather than the current webpage.'
-          : 'This sign-in request comes from a different host than the current page.'
-      );
+      warnings.push('This sign-in request comes from a different host than the current page.');
     }
     if (warnings.length) {
       iconEl.classList.add('warn');
@@ -11864,41 +11858,24 @@ function syncNativeDialog() {
 function positionNativeDialog() {
   const el = document.getElementById('native-dialog');
   if (!el || !el.classList.contains('open')) return;
-  const rootStyle = getComputedStyle(document.documentElement);
-  const topH = parseFloat(rootStyle.getPropertyValue('--top-chrome-h')) || 44;
-  const sideW = parseFloat(rootStyle.getPropertyValue('--sidebar-w')) || 0;
-  const aiW = parseFloat(rootStyle.getPropertyValue('--ai-w')) || 0;
-  const appW = parseFloat(rootStyle.getPropertyValue('--app-w')) || 0;
-  const w = Math.min(420, window.innerWidth - 24);
-  el.style.width = w + 'px';
-  const contentLeft = sideW;
-  const contentRight = Math.max(contentLeft + w + 16, window.innerWidth - aiW - appW);
-  let left = Math.round(contentLeft + (contentRight - contentLeft - w) / 2);
-  if (left + w > window.innerWidth - 12) left = window.innerWidth - w - 12;
-  if (left < 12) left = 12;
-  el.style.left = left + 'px';
-  el.style.top = (Math.round(topH) + 8) + 'px';
   setChromeOverlayForEl('native-dialog', el);
 }
 
-function popActiveNativeDialog() {
+function closeNativeDialog() {
   const d = nativeDialogActive;
   if (!d) return null;
   nativeDialogQueue = nativeDialogQueue.filter(item => item.id !== d.id);
   nativeDialogActive = null;
+  clearNativeDialogSensitiveInputs();
+  syncNativeDialog();
   return d;
 }
 
-function finishNativeDialog() {
-  clearNativeDialogSensitiveInputs();
-  syncNativeDialog();
-}
-
 function cancelNativeDialog() {
-  const d = popActiveNativeDialog();
-  if (!d) return;
-  const suppress = !!(d.kind === 'script_dialog' && d.canSuppress && document.getElementById('nd-check')?.checked);
-  finishNativeDialog();
+  const active = nativeDialogActive;
+  if (!active) return;
+  const suppress = !!(active.kind === 'script_dialog' && active.canSuppress && document.getElementById('nd-check')?.checked);
+  const d = closeNativeDialog();
   if (d.kind === 'external_protocol') {
     send('ExternalProtocolDecision', {id: d.id, open: false, always_allow: false});
   } else if (d.kind === 'script_dialog') {
@@ -11914,8 +11891,7 @@ function onNativeDialogSecondary() {
   if (d.kind === 'external_protocol') {
     if (performance.now() < nativeDialogGuardUntil) return;
     const alwaysAllow = !!(d.canRemember && document.getElementById('nd-check')?.checked);
-    popActiveNativeDialog();
-    finishNativeDialog();
+    closeNativeDialog();
     send('ExternalProtocolDecision', {id: d.id, open: true, always_allow: alwaysAllow});
     return;
   }
@@ -11932,8 +11908,7 @@ function onNativeDialogPrimary() {
   if (d.kind === 'script_dialog') {
     const resultText = d.dialogKind === 'prompt' ? (document.getElementById('nd-prompt-input')?.value || '') : '';
     const suppress = !!(d.canSuppress && document.getElementById('nd-check')?.checked);
-    popActiveNativeDialog();
-    finishNativeDialog();
+    closeNativeDialog();
     send('ScriptDialogDecision', {id: d.id, accept: true, result_text: resultText, suppress});
     return;
   }
@@ -11941,8 +11916,7 @@ function onNativeDialogPrimary() {
     const username = document.getElementById('nd-auth-user')?.value || '';
     const password = document.getElementById('nd-auth-pass')?.value || '';
     if (!username.length && !password.length) return;
-    popActiveNativeDialog();
-    finishNativeDialog();
+    closeNativeDialog();
     send('BasicAuthDecision', {id: d.id, submit: true, username, password});
   }
 }
@@ -13833,7 +13807,15 @@ function setUrlSuggestionsOpen(open) {
 }
 
 function refreshOmnibox() {
-  if (!activeSuggestionTarget) return;
+  if (spotlightOpen) {
+    const inp = document.getElementById('tsp-input');
+    send('OmniboxSuggest', {q: inp ? typedInputValue(inp).trim() : ''});
+    return;
+  }
+  if (!activeSuggestionTarget) {
+    state.omnibox = [];
+    return;
+  }
   const input = getSuggestionInput(activeSuggestionTarget);
   if (!input) return;
   const q = activeSuggestionTarget === 'url' && input.dataset.showingCurrent === '1' ? '' : typedInputValue(input);
@@ -15676,7 +15658,7 @@ function openCompatibility(target) {
   send('OpenCompatibility',{target});
 }
 function toggleLegacyFeature(){
-  if(privateTrustWorkspace()) return;
+  if(isIncognitoWorkspace()) return;
   const remove=!!state.trust?.legacy_enabled;
   devConfirm({
     title:remove?'Disable Legacy Mode?':'Enable Legacy Mode?',
@@ -15687,7 +15669,7 @@ function toggleLegacyFeature(){
 }
 function switchLegacy(enabled,remember=false){
   const site=trustSite();
-  if(!site || privateTrustWorkspace() || !state.trust?.legacy_enabled) return;
+  if(!site || isIncognitoWorkspace() || !state.trust?.legacy_enabled) return;
   const request={tab_id:state.active_tab_id,url:state.active_url,enabled};
   if(!enabled){send('LegacyMode',request);return;}
   devConfirm({title:remember?'Remember this site?':'Reload in Legacy Mode?',
@@ -15706,15 +15688,12 @@ function trustSite() {
   } catch {}
   return '';
 }
-function privateTrustWorkspace(){
-  return !!state.workspaces?.find(w=>w.id===state.active_workspace_id)?.is_incognito;
-}
 function trustFormValue(form) {
   const data=new FormData(form);
   return [data.get('site')?.trim(),data.get('ext'),data.get('scheme')?.trim(),data.get('digest')?.replace(/[:\s]/g,'')].filter(Boolean).join(' ');
 }
 function requestTrust(kind,value,remove=false) {
-  if(privateTrustWorkspace()) return;
+  if(isIncognitoWorkspace()) return;
   const validate_only=!remove && !['edge','java','javaws'].includes(kind);
   send('EditTrust',{kind,value,remove,validate_only});
 }
@@ -15767,7 +15746,7 @@ let renderedTrust='';
 function renderTrustSettings(){
   const policy=state.trust||{};
   const site=trustSite();
-  const privateTab=privateTrustWorkspace();
+  const privateTab=isIncognitoWorkspace();
   const button=document.getElementById('btn-legacy');
   if(button)button.style.display=!privateTab && policy.edge?.includes(site)?'flex':'none';
   const available=!!policy.legacy_enabled && !privateTab && !!site;
@@ -18182,7 +18161,7 @@ function renderMediaChoices(tabId, token, items) {
     for (const entry of items.slice(0,100)) {
       if (listing && Number.isInteger(entry?.token) && typeof entry.name === 'string') {
         const stream = entry.kind === 'Stream';
-        if (stream && privateTrustWorkspace()) continue;
+        if (stream && isIncognitoWorkspace()) continue;
         row(entry.name, entry.kind + ' · ' + entry.host, entry.token, stream ? 'qualities' : 'save');
       } else if (!listing && Number.isInteger(entry)) {
         row(entry + 'p', '', token, {height:entry});
@@ -18254,7 +18233,7 @@ function showMediaDownload(tabId, hover, idm) {
   if (mediaCandidate?.token === hover.token) return positionMediaDownload();
   idm = idm && !hover.stream;
   mediaButton.dataset.idm = String(idm);
-  mediaButton.dataset.stream = String(hover.stream && !privateTrustWorkspace());
+  mediaButton.dataset.stream = String(hover.stream && !isIncognitoWorkspace());
   mediaButton.title = idm ? 'Download with Ventus · Right-click for Internet Download Manager' :
     mediaButton.dataset.stream === 'true' ? 'Download video · Right-click for quality' : 'Download media';
   if (!mediaCandidate) {

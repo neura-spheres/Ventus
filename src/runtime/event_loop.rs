@@ -2,7 +2,12 @@
         *control_flow = ControlFlow::Wait;
         #[cfg(windows)]
         if let Event::UserEvent(e) = &event {
-            if legacy::stale(e, &state) { return; }
+            if legacy::stale(e, &state) {
+                if let AppEvent::NativeDialogPrompt { id, .. } = e {
+                    cancel_native_dialog_by_id(id);
+                }
+                return;
+            }
         }
         let _ = &elwt;
         // Drop-guard times this whole turn and logs/escalates only if it ran long. Created
@@ -883,22 +888,20 @@
                     app_panel_sleep_id = 0;
                     app_panel_sleep_task = None;
                     let count = app_panel_views.len();
-                    let mut released_panels: Vec<String> = Vec::new();
                     app_panel_views.retain(|panel_url, view| {
                         let keep = view
                             .url()
                             .is_ok_and(|url| tab_notifications_allowed(&url, &state.settings));
+                        #[cfg(windows)]
                         if !keep {
-                            released_panels.push(panel_url.clone());
+                            let pid = app_panel_id(panel_url);
+                            dismiss_tab_permissions(&pid, &chrome);
+                            dismiss_tab_native_dialogs(&pid, &chrome, true, true);
                         }
+                        #[cfg(not(windows))]
+                        let _ = panel_url;
                         keep
                     });
-                    #[cfg(windows)]
-                    for panel_url in &released_panels {
-                        let pid = app_panel_id(panel_url);
-                        dismiss_tab_permissions(&pid, &chrome);
-                        dismiss_tab_native_dialogs(&pid, &chrome, true, true, true);
-                    }
                     app_panel_suspended.retain(|url| app_panel_views.contains_key(url));
                     reconcile_media_controls(
                         &mut media_controls,
@@ -950,6 +953,7 @@
                     for id in incog_ids {
                         discard_content_view(
                             &id,
+                            &chrome,
                             &mut content_views,
                             &mut content_hwnds,
                             &mut suspended_tabs,
@@ -1120,6 +1124,8 @@
                     );
                     if fatal {
                         chrome_ready_done = false;
+                        #[cfg(windows)]
+                        dismiss_all_native_dialogs(&chrome);
                         reset_chrome_layout_caches();
                         if !reload_chrome_html(&chrome) {
                             tracing::error!(
@@ -1206,14 +1212,10 @@
                         return;
                     }
                 }
-                #[cfg(windows)]
-                {
-                    dismiss_tab_permissions(&tab_id, &chrome);
-                    dismiss_tab_native_dialogs(&tab_id, &chrome, true, true, true);
-                }
                 if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                     teardown_content_view(
                         &tab_id,
+                        &chrome,
                         &mut content_views,
                         &mut content_hwnds,
                         &mut suspended_tabs,
@@ -1228,6 +1230,7 @@
                 }
                 teardown_content_view(
                     &tab_id,
+                    &chrome,
                     &mut content_views,
                     &mut content_hwnds,
                     &mut suspended_tabs,
@@ -2023,7 +2026,7 @@
                         && state.native_nav_ids.get(tab_id) != Some(nav_id)
                     {
                         dismiss_tab_permissions(tab_id, &chrome);
-                        dismiss_tab_native_dialogs(tab_id, &chrome, false, false, true);
+                        dismiss_tab_native_dialogs(tab_id, &chrome, false, true);
                     }
                     if *native && !quiet_nav_event {
                         watch_load(
@@ -2157,29 +2160,21 @@
                     }
                 }
                 #[cfg(windows)]
-                let prev_active_tab = state.tab_manager.active_tab_id.clone();
-                #[cfg(windows)]
-                let prev_active_panel = state
-                    .app_sidebar_open
-                    .then(|| state.app_panel_active.as_deref().map(app_panel_id))
-                    .flatten();
+                let focus_native_dialog = if let AppEvent::NativeDialogPrompt { id, tab_id, .. } = &app_event {
+                    if !is_native_dialog_pending(id) {
+                        return;
+                    }
+                    bind_basic_auth_nav_context(id, &state);
+                    is_tab_active_for_dialog(tab_id)
+                } else {
+                    false
+                };
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
                 #[cfg(windows)]
                 {
-                    sync_active_dialog_context(&state);
-                    if let Some(prev) = prev_active_tab.as_deref() {
-                        if state.tab_manager.active_tab_id.as_deref() != Some(prev) {
-                            dismiss_tab_js_dialogs_on_switch(prev, &chrome);
-                        }
-                    }
-                    let next_active_panel = state
-                        .app_sidebar_open
-                        .then(|| state.app_panel_active.as_deref().map(app_panel_id))
-                        .flatten();
-                    if let Some(prev) = prev_active_panel.as_deref() {
-                        if next_active_panel.as_deref() != Some(prev) {
-                            dismiss_tab_js_dialogs_on_switch(prev, &chrome);
-                        }
+                    sync_active_dialog_context(&state, &chrome);
+                    if focus_native_dialog {
+                        let _ = chrome.focus();
                     }
                 }
                 if media_before != state.settings.downloads.media_download_button {
@@ -2442,9 +2437,7 @@
                         action,
                         TabAction::CacheFavicon { .. }
                             | TabAction::ResolvePermission { .. }
-                            | TabAction::ResolveExternalProtocol { .. }
-                            | TabAction::ResolveScriptDialog { .. }
-                            | TabAction::ResolveBasicAuth { .. }
+                            | TabAction::ResolveNativeDialog(_)
                             | TabAction::SendReport(_)
                             | TabAction::ContentScript(_)
                             | TabAction::ContentScriptOnTab { .. }
@@ -2504,9 +2497,7 @@
                             #[cfg(windows)]
                             if let Some(id) = state.tab_manager.active_tab_id.clone() {
                                 if command == "open" {
-                                    dismiss_tab_permissions(&id, &chrome);
-                                    dismiss_tab_native_dialogs(&id, &chrome, true, true, true);
-                                    teardown_content_view(&id, &mut content_views, &mut content_hwnds,
+                                    teardown_content_view(&id, &chrome, &mut content_views, &mut content_hwnds,
                                         &mut suspended_tabs, &mut load_watches, &mut state,
                                         &mut media_controls, &rt, &proxy_main);
                                     pending_wake_build = None;
@@ -2565,37 +2556,11 @@
                             #[cfg(not(windows))]
                             let _ = (id, allow);
                         }
-                        TabAction::ResolveExternalProtocol {
-                            id,
-                            open,
-                            always_allow,
-                        } => {
+                        TabAction::ResolveNativeDialog(cmd) => {
                             #[cfg(windows)]
-                            resolve_external_protocol(&id, open, always_allow, &mut state, &chrome);
+                            resolve_native_dialog(cmd, &mut state, &chrome);
                             #[cfg(not(windows))]
-                            let _ = (id, open, always_allow);
-                        }
-                        TabAction::ResolveScriptDialog {
-                            id,
-                            accept,
-                            result_text,
-                            suppress,
-                        } => {
-                            #[cfg(windows)]
-                            resolve_script_dialog(&id, accept, &result_text, suppress);
-                            #[cfg(not(windows))]
-                            let _ = (id, accept, result_text, suppress);
-                        }
-                        TabAction::ResolveBasicAuth {
-                            id,
-                            submit,
-                            username,
-                            password,
-                        } => {
-                            #[cfg(windows)]
-                            resolve_basic_auth(&id, submit, &username, &password);
-                            #[cfg(not(windows))]
-                            let _ = (id, submit, username, password);
+                            let _ = cmd;
                         }
                         TabAction::SendReport(report) => {
                             let proxy_r = proxy_main.clone();
@@ -2676,13 +2641,9 @@
                             }
                         }
                         TabAction::Remove(id) => {
-                            #[cfg(windows)]
-                            {
-                                dismiss_tab_permissions(&id, &chrome);
-                                dismiss_tab_native_dialogs(&id, &chrome, true, true, true);
-                            }
                             teardown_content_view(
                                 &id,
+                                &chrome,
                                 &mut content_views,
                                 &mut content_hwnds,
                                 &mut suspended_tabs,
@@ -2703,13 +2664,9 @@
                         }
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
-                                #[cfg(windows)]
-                                {
-                                    dismiss_tab_permissions(&id, &chrome);
-                                    dismiss_tab_native_dialogs(&id, &chrome, true, true, true);
-                                }
                                 teardown_content_view(
                                     &id,
+                                    &chrome,
                                     &mut content_views,
                                     &mut content_hwnds,
                                     &mut suspended_tabs,
@@ -2733,7 +2690,7 @@
                             #[cfg(windows)]
                             {
                                 dismiss_tab_permissions(&tab_id, &chrome);
-                                dismiss_tab_native_dialogs(&tab_id, &chrome, true, true, true);
+                                dismiss_tab_native_dialogs(&tab_id, &chrome, true, true);
                             }
                             if let Some(mc) = media_controls.as_mut() {
                                 let req = mc.clear_tab(&tab_id);
@@ -2883,6 +2840,7 @@
                         TabAction::ShowErrorPage { tab_id } => {
                             teardown_content_view(
                                 &tab_id,
+                                &chrome,
                                 &mut content_views,
                                 &mut content_hwnds,
                                 &mut suspended_tabs,
@@ -2903,6 +2861,8 @@
                         }
                         TabAction::ContentGoBack => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
+                                #[cfg(windows)]
+                                dismiss_tab_native_dialogs(id, &chrome, false, true);
                                 if let Some(wv) = content_views.get(id) {
                                     wake_content_webview(wv);
                                     let _ = wv.go_back();
@@ -2911,6 +2871,8 @@
                         }
                         TabAction::ContentGoForward => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
+                                #[cfg(windows)]
+                                dismiss_tab_native_dialogs(id, &chrome, false, true);
                                 if let Some(wv) = content_views.get(id) {
                                     wake_content_webview(wv);
                                     let _ = wv.go_forward();
@@ -2993,7 +2955,12 @@
                                 #[cfg(windows)]
                                 {
                                     dismiss_tab_permissions(id, &chrome);
-                                    dismiss_tab_native_dialogs(id, &chrome, false, true, true);
+                                    dismiss_tab_native_dialogs(
+                                        id,
+                                        &chrome,
+                                        url.starts_with("neura://"),
+                                        true,
+                                    );
                                 }
                                 if url.starts_with("neura://") {
                                     let id = id.clone();
@@ -3164,6 +3131,8 @@
                             });
                         }
                         TabAction::ReloadContent { tab_id, url } => {
+                            #[cfg(windows)]
+                            dismiss_tab_native_dialogs(&tab_id, &chrome, false, true);
                             if let Some(wv) = content_views.get(&tab_id) {
                                 state.native_nav_ids.insert(tab_id.clone(), 0);
                                 state.native_loads.remove(&tab_id);
@@ -3371,11 +3340,6 @@
                             }
                         }
                         TabAction::RebuildContent { tab_id, url } => {
-                            #[cfg(windows)]
-                            {
-                                dismiss_tab_permissions(&tab_id, &chrome);
-                                dismiss_tab_native_dialogs(&tab_id, &chrome, true, true, true);
-                            }
                             state.native_nav_ids.insert(tab_id.clone(), 0);
                             state.native_loads.remove(&tab_id);
                             state
@@ -3383,6 +3347,7 @@
                                 .insert(tab_id.clone(), url.clone());
                             teardown_content_view(
                                 &tab_id,
+                                &chrome,
                                 &mut content_views,
                                 &mut content_hwnds,
                                 &mut suspended_tabs,
@@ -3915,6 +3880,8 @@
                         }
                         TabAction::AppPanelReload => {
                             if let Some(url) = state.app_panel_active.as_ref() {
+                                #[cfg(windows)]
+                                dismiss_tab_native_dialogs(&app_panel_id(url), &chrome, false, true);
                                 if let Some(wv) = app_panel_views.get(url) {
                                     eval_page(wv, "location.reload()");
                                 }
@@ -4197,6 +4164,7 @@
                     };
                     sleep_check_at = Instant::now() + next_check;
                     let trim = trim_tab_memory(
+                        &chrome,
                         &mut content_views,
                         &mut content_hwnds,
                         &mut suspended_tabs,

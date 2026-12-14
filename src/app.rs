@@ -1158,23 +1158,7 @@ pub enum TabAction {
         id: String,
         allow: bool,
     },
-    ResolveExternalProtocol {
-        id: String,
-        open: bool,
-        always_allow: bool,
-    },
-    ResolveScriptDialog {
-        id: String,
-        accept: bool,
-        result_text: String,
-        suppress: bool,
-    },
-    ResolveBasicAuth {
-        id: String,
-        submit: bool,
-        username: String,
-        password: String,
-    },
+    ResolveNativeDialog(ChromeCommand),
     SendReport(Box<crate::cloud::report::Report>),
     AppPanelSelect {
         url: String,
@@ -2053,37 +2037,9 @@ pub fn handle_chrome_command(
             permission,
             decision,
         } => permission_decision(id, origin, permission, decision, state, chrome),
-        ChromeCommand::ExternalProtocolDecision {
-            id,
-            open,
-            always_allow,
-        } => Some(TabAction::ResolveExternalProtocol {
-            id,
-            open,
-            always_allow,
-        }),
-        ChromeCommand::ScriptDialogDecision {
-            id,
-            accept,
-            result_text,
-            suppress,
-        } => Some(TabAction::ResolveScriptDialog {
-            id,
-            accept,
-            result_text,
-            suppress,
-        }),
-        ChromeCommand::BasicAuthDecision {
-            id,
-            submit,
-            username,
-            password,
-        } => Some(TabAction::ResolveBasicAuth {
-            id,
-            submit,
-            username,
-            password,
-        }),
+        cmd @ (ChromeCommand::ExternalProtocolDecision { .. }
+        | ChromeCommand::ScriptDialogDecision { .. }
+        | ChromeCommand::BasicAuthDecision { .. }) => Some(TabAction::ResolveNativeDialog(cmd)),
         ChromeCommand::SendReport { message } => {
             tracing::info!(
                 target: "ventus::report",
@@ -2426,26 +2382,12 @@ pub fn handle_chrome_command(
         ChromeCommand::RefreshTrends => None,
         ChromeCommand::DeleteHistoryEntry { id } => {
             delete_browsing_history_entry(state, id);
-            let json = serde_json::to_string(&state.cached_history).unwrap_or_default();
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.setHistory({})",
-                json
-            ));
-            let _ = chrome.evaluate_script(
-                "window.__neura && window.__neura.refreshOmnibox && window.__neura.refreshOmnibox()",
-            );
+            sync_history_after_delete(state, chrome);
             None
         }
         ChromeCommand::DeleteHistoryDay { start, end } => {
             delete_browsing_history_range(state, start, end);
-            let json = serde_json::to_string(&state.cached_history).unwrap_or_default();
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.setHistory({})",
-                json
-            ));
-            let _ = chrome.evaluate_script(
-                "window.__neura && window.__neura.refreshOmnibox && window.__neura.refreshOmnibox()",
-            );
+            sync_history_after_delete(state, chrome);
             None
         }
         ChromeCommand::OpenFile { path } => {
@@ -3071,11 +3013,21 @@ fn clear_browsing_history(state: &mut AppState) {
     state.history_last_saved.clear();
 }
 
+fn sync_history_after_delete(state: &AppState, chrome: &WebView) {
+    let json = serde_json::to_string(&state.cached_history).unwrap_or_default();
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura && window.__neura.setHistory({})",
+        json
+    ));
+    let _ = chrome.evaluate_script(
+        "window.__neura && window.__neura.refreshOmnibox && window.__neura.refreshOmnibox()",
+    );
+}
+
 fn delete_browsing_history_entry(state: &mut AppState, id: i64) {
-    let deleted = repositories::history_url_by_id(&state.conn, id)
+    let deleted = repositories::delete_history_entry(&state.conn, id)
         .ok()
         .flatten();
-    let _ = repositories::delete_history_entry(&state.conn, id);
     if let Some(url) = deleted {
         crate::browser::omnibox::prune_learned_urls(&state.conn, &[url]);
     }
@@ -3086,8 +3038,7 @@ fn delete_browsing_history_entry(state: &mut AppState, id: i64) {
 }
 
 fn delete_browsing_history_range(state: &mut AppState, start: i64, end: i64) {
-    let deleted = repositories::history_urls_in_range(&state.conn, start, end).unwrap_or_default();
-    let _ = repositories::delete_history_range(&state.conn, start, end);
+    let deleted = repositories::delete_history_range(&state.conn, start, end).unwrap_or_default();
     crate::browser::omnibox::prune_learned_urls(&state.conn, &deleted);
     if !deleted.is_empty() {
         let deleted_set: std::collections::HashSet<&str> =
@@ -5016,86 +4967,31 @@ pub fn handle_app_event_inner(
             ));
             None
         }
-        AppEvent::ExternalProtocolPrompt {
-            id,
+        AppEvent::NativeDialogPrompt {
+            id: _,
             tab_id,
-            origin,
-            display_origin,
-            scheme,
-            app_name,
-            can_remember,
+            auth_origin,
+            mut payload,
         } => {
-            let payload = serde_json::json!({
-                "kind": "external_protocol",
-                "id": id,
-                "tabId": tab_id,
-                "origin": origin,
-                "displayOrigin": display_origin,
-                "scheme": scheme,
-                "appName": app_name,
-                "canRemember": can_remember,
-            });
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura&&window.__neura.showNativeDialog({payload})"
-            ));
-            None
-        }
-        AppEvent::ScriptDialogPrompt {
-            id,
-            tab_id,
-            kind,
-            origin,
-            message,
-            default_text,
-            can_suppress,
-        } => {
-            let payload = serde_json::json!({
-                "kind": "script_dialog",
-                "id": id,
-                "tabId": tab_id,
-                "dialogKind": kind,
-                "origin": origin,
-                "message": message,
-                "defaultText": default_text,
-                "canSuppress": can_suppress,
-            });
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura&&window.__neura.showNativeDialog({payload})"
-            ));
-            None
-        }
-        AppEvent::BasicAuthPrompt {
-            id,
-            tab_id,
-            origin,
-            host,
-            realm,
-            scheme,
-            is_http,
-            is_proxy,
-        } => {
-            let tab_url = if let Some(panel_url) = tab_id.strip_prefix("__app__:") {
-                Some(panel_url)
-            } else {
-                state.tab_manager.get_tab(&tab_id).map(|t| t.url.as_str())
-            };
-            let tab_origin = tab_url.and_then(crate::browser::trust::origin);
-            let is_cross_origin = is_proxy
-                || tab_origin
-                    .as_deref()
-                    .is_some_and(|t| !origin.is_empty() && t != origin);
-            let payload = serde_json::json!({
-                "kind": "basic_auth",
-                "id": id,
-                "tabId": tab_id,
-                "origin": origin,
-                "host": host,
-                "realm": realm,
-                "scheme": scheme,
-                "isHttp": is_http,
-                "isProxy": is_proxy,
-                "isCrossOrigin": is_cross_origin,
-            });
+            if payload.get("kind").and_then(|v| v.as_str()) == Some("basic_auth") {
+                let tab_url = if let Some(panel_url) = tab_id.strip_prefix("__app__:") {
+                    Some(panel_url)
+                } else {
+                    state.tab_manager.get_tab(&tab_id).map(|t| t.url.as_str())
+                };
+                let tab_origin = tab_url.and_then(crate::browser::trust::display_origin);
+                // Fail closed: if either origin cannot be derived or they differ, mark cross-origin.
+                let is_cross_origin = match (tab_origin.as_deref(), auth_origin.as_deref()) {
+                    (Some(t), Some(r)) => t != r,
+                    _ => true,
+                };
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "isCrossOrigin".to_owned(),
+                        serde_json::json!(is_cross_origin),
+                    );
+                }
+            }
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura&&window.__neura.showNativeDialog({payload})"
             ));
@@ -7523,7 +7419,7 @@ fn secure_nav_url_with_policy(url: &str, https_only: bool, state: &AppState) -> 
         .unwrap_or_else(|| url.to_owned())
 }
 
-fn edit_trust(
+pub(crate) fn edit_trust(
     state: &mut AppState,
     kind: &str,
     value: &str,
@@ -7543,18 +7439,6 @@ fn edit_trust(
     next.clear_ui_stale();
     *live = next;
     Ok(())
-}
-
-impl AppState {
-    pub fn remember_always_allow_protocol(
-        &mut self,
-        rule: &str,
-        chrome: &WebView,
-    ) -> Result<(), &'static str> {
-        edit_trust(self, "always_allow_protocols", rule, false)?;
-        self.push_state_to_chrome(chrome);
-        Ok(())
-    }
 }
 
 fn pdf_file_url(path: &str) -> Option<String> {

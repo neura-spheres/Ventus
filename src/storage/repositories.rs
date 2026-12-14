@@ -843,19 +843,19 @@ pub fn list_history_page(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-pub fn history_urls_in_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<String>> {
+pub fn delete_history_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<String>> {
     let mut stmt = conn
-        .prepare("SELECT DISTINCT url FROM history WHERE visited_at >= ?1 AND visited_at < ?2")?;
+        .prepare("DELETE FROM history WHERE visited_at >= ?1 AND visited_at < ?2 RETURNING url")?;
     let rows = stmt.query_map(params![start_ms, end_ms], |row| row.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub fn delete_history_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<()> {
-    conn.execute(
-        "DELETE FROM history WHERE visited_at >= ?1 AND visited_at < ?2",
-        params![start_ms, end_ms],
-    )?;
-    Ok(())
+    let mut seen = std::collections::HashSet::new();
+    let mut urls = Vec::new();
+    for url in rows {
+        let url: String = url?;
+        if seen.insert(url.clone()) {
+            urls.push(url);
+        }
+    }
+    Ok(urls)
 }
 
 pub fn update_history_title(conn: &Connection, id: i64, title: &str) -> Result<()> {
@@ -1086,17 +1086,14 @@ pub fn clear_history(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn history_url_by_id(conn: &Connection, id: i64) -> Result<Option<String>> {
+pub fn delete_history_entry(conn: &Connection, id: i64) -> Result<Option<String>> {
     Ok(conn
-        .query_row("SELECT url FROM history WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "DELETE FROM history WHERE id = ?1 RETURNING url",
+            [id],
+            |row| row.get(0),
+        )
         .optional()?)
-}
-
-pub fn delete_history_entry(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute("DELETE FROM history WHERE id = ?1", [id])?;
-    Ok(())
 }
 
 fn download_status_to_str(status: &DownloadStatus) -> &'static str {

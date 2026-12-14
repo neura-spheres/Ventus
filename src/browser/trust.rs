@@ -52,6 +52,16 @@ pub fn origin(value: &str) -> Option<String> {
     Some(web_url(value)?.origin().ascii_serialization())
 }
 
+/// Canonical `scheme://host[:port]` origin for any `http`/`https` URL, ignoring
+/// embedded userinfo (`user:pass@`), path, query, and fragment. Unlike `origin()`,
+/// this accepts URLs carrying userinfo so dialog labels and cross-origin checks
+/// never fall back to raw URLs or silently fail open.
+pub fn display_origin(value: &str) -> Option<String> {
+    let url = Url::parse(value).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        .then(|| url.origin().ascii_serialization())
+}
+
 /// Chromium's `IsOriginPotentiallyTrustworthy` subset for remembering external
 /// protocol permissions: HTTPS or loopback (`localhost`, `127.0.0.1`, `[::1]`).
 pub fn is_origin_trustworthy_for_protocol(value: &str) -> Option<String> {
@@ -922,5 +932,17 @@ mod tests {
                 )
                 .is_err());
         }
+    }
+
+    #[test]
+    fn display_origin_strips_userinfo_while_trust_origin_rejects_it() {
+        let with_userinfo = "https://user:pass@evil.example:8443/login?a=1";
+        assert_eq!(origin(with_userinfo), None);
+        assert_eq!(
+            display_origin(with_userinfo).as_deref(),
+            Some("https://evil.example:8443")
+        );
+        assert_eq!(display_origin("about:blank"), None);
+        assert_eq!(display_origin("javascript:alert(1)"), None);
     }
 }
