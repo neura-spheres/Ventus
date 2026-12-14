@@ -533,10 +533,8 @@ html:not(.workspace-glow) .horizontal-workspace-btn:is(:hover,.menu-open){backgr
   z-index:1;
 }
 /* Vertical tabs: the address bar is centered on the window by balanceToolbarUrl(), which
-   pads the URL area on the narrower button group's side. The pill itself is what reads as
-   the address bar, so the site-info button on its left (24px + 7px gap) is balanced by the
-   same space on its right, and the group is that much wider so the pill keeps its 560px. */
-#app:not(.tabs-horizontal) #url-group{width:min(100%,622px);padding-right:31px}
+   pads the URL area on the narrower button group's side so the 560px pill stays centered. */
+#app:not(.tabs-horizontal) #url-group{width:min(100%,560px)}
 #app.tabs-horizontal #toolbar-url-area{padding:0}
 #app.tabs-horizontal #url-group{width:100%;max-width:none;min-width:0;margin:0}
 #app.tabs-horizontal #address-bar{width:auto;min-width:0;flex:1 1 auto}
@@ -780,13 +778,11 @@ html[data-theme="light"] .va-icon{filter:saturate(1.18) brightness(.88)}
 #url-group{
   display:flex;
   align-items:center;
-  gap:7px;
-  width:min(100%,591px);
+  width:min(100%,560px);
   min-width:0;
   margin:0 auto;
   pointer-events:none;
 }
-#url-group #site-info-btn{pointer-events:auto}
 #address-bar{
   --address-fill:var(--bg);
   display:flex;
@@ -795,7 +791,7 @@ html[data-theme="light"] .va-icon{filter:saturate(1.18) brightness(.88)}
   background:var(--address-fill);
   border:1px solid var(--border);
   border-radius:999px;
-  padding:0 10px 0 12px;
+  padding:0 10px 0 5px;
   height:32px;
   transition:border-color 0.2s ease,box-shadow 0.2s ease,background 0.2s ease,border-radius 0.18s cubic-bezier(0.16,1,0.3,1);
   cursor:text;
@@ -885,14 +881,13 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .site-info-btn{
   width:24px;height:24px;border-radius:999px;
   display:flex;align-items:center;justify-content:center;
-  border:none;background:var(--bg-hover);color:var(--text-muted);
+  border:none;background:transparent;color:var(--text-muted);
   cursor:pointer;transition:background var(--transition),color var(--transition),box-shadow var(--transition);
   flex-shrink:0;
+  margin-right:-3px;
 }
-.site-info-btn:hover{background:var(--bg-active);color:var(--text)}
-.site-info-btn.secure:not(:hover),
-.site-info-btn.insecure:not(:hover),
-.site-info-btn.internal:not(:hover){background:transparent}
+.site-info-btn:hover{background:var(--bg-hover);color:var(--text)}
+.site-info-btn:active{background:var(--bg-active)}
 .site-info-btn.secure{color:var(--success)}
 .site-info-btn.insecure{color:var(--warning)}
 .site-info-btn.internal{color:var(--accent)}
@@ -940,10 +935,10 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .perm-prompt-btn:hover{background:var(--bg-active)}
 .perm-prompt-btn.primary{background:var(--primary-btn-bg);color:var(--primary-btn-text);border-color:var(--primary-btn-border)}
 .perm-prompt-btn.primary:hover{background:var(--primary-btn-bg-hover);border-color:var(--primary-btn-border)}
-.site-pop-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px 4px}
+.site-pop-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px 4px 10px}
 .site-pop-title{font-size:12.5px;font-weight:600;letter-spacing:-0.01em;line-height:1.2;color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .site-pop-section{display:flex;flex-direction:column;padding:2px 0}
-.site-pop-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:11px;padding:6px 15px;min-height:32px}
+.site-pop-row{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:11px;padding:6px 15px 6px 10px;min-height:32px}
 .site-pop-icon{width:18px;height:18px;display:flex;align-items:center;justify-content:center;color:var(--text-muted)}
 .site-pop-icon.secure{color:var(--success)}
 .site-pop-icon.warn{color:var(--warning)}
@@ -1150,7 +1145,7 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 @media (max-width: 500px) {
   #btn-reload{display:none}
   #address-bar #btn-bookmark,#address-bar #btn-adblock{display:none}
-  #address-bar{padding:0 6px 0 8px;gap:4px}
+  #address-bar{padding:0 6px 0 5px;gap:4px}
 }
 @media (max-width: 420px) {
   #btn-back{display:none}
@@ -4593,6 +4588,7 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
 #app.tabs-horizontal.compact-tabs .horizontal-new-tab{width:24px;height:24px;flex:0 0 24px}
 #app.tabs-horizontal.compact-tabs #address-bar,
 #app.tabs-horizontal.compact-tabs #toolbar .tb-btn{height:28px}
+#app.tabs-horizontal.compact-tabs #site-info-btn{width:22px;height:22px}
 #app.tabs-horizontal.compact-tabs #address-bar:focus-within{box-shadow:none}
 #app.window-resizing #horizontal-tab-list .tab-item{transition:none}
 
@@ -4829,23 +4825,23 @@ svg{display:block;flex-shrink:0}
 
   <div id="toolbar-url-area">
   <div id="url-group">
-  <button id="site-info-btn" class="site-info-btn other" onclick="event.stopPropagation();toggleSiteInfo()" title="Site info">
-    <span id="lock-icon">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-    </span>
-    <span id="insecure-icon">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-    </span>
-    <span id="site-info-icon">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-    </span>
-  </button>
   <div id="address-bar" onclick="handleAddressBarClick(event)">
     <canvas class="ab-load" id="ab-load" aria-hidden="true"></canvas>
     <span id="toolbar-incognito-badge" onclick="event.stopPropagation()" title="Incognito workspace - history not saved">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12.5h18"/><path d="M6 12.5l1.2-4.6A2 2 0 0 1 9.1 6.5h5.8a2 2 0 0 1 1.9 1.4l1.2 4.6"/><circle cx="8" cy="16" r="2.4"/><circle cx="16" cy="16" r="2.4"/><path d="M10.4 16h3.2"/></svg>
       <span id="toolbar-incognito-label">Incognito</span>
     </span>
+    <button id="site-info-btn" class="site-info-btn other" onclick="event.stopPropagation();toggleSiteInfo()" title="Site info">
+      <span id="lock-icon">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </span>
+      <span id="insecure-icon">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </span>
+      <span id="site-info-icon">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+      </span>
+    </button>
     <div id="url-field" oncontextmenu="urlInputContextMenu(event)">
       <div id="url-display"></div>
       <input id="url-input" type="text" placeholder="Search or enter a URL" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
