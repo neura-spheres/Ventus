@@ -251,6 +251,8 @@ def test(page, proc, server, outside, root):
     click(native_windows(proc)[0], 25, 245)
     page.wait_for_timeout(750)
     assert not outside.seen
+    # An IE dialog would be owned by Ventus and disable it.
+    assert user.IsWindowEnabled(user.GetAncestor(native_windows(proc)[0], 2))
     print("Cross-origin block, javascript: links and showModalDialog block passed", flush=True)
     page.evaluate("openSettings('trust')")
     wait(lambda: not user.IsWindowVisible(hwnd))
