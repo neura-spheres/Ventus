@@ -930,6 +930,9 @@ pub fn run() {
     // In-flight "Save image as" requests: save_id → chosen destination. Filled when the
     // save dialog is confirmed; drained when the content WebView posts back the image bytes.
     let mut pending_image_saves: HashMap<String, PendingImageSave> = HashMap::new();
+    // Tab ID if the currently open page context menu originated in a subframe; subframe targets
+    // must never fall back to top-frame `eval_page` (prevents cross-origin SOP/substitution).
+    let mut context_menu_subframe_tab: Option<String> = None;
     let mut cover_was_open = false;
     let mut cover_watch_id = 0u64;
     let mut app_panel_sleep_id = 0u64;

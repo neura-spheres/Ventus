@@ -6133,10 +6133,17 @@ pub fn handle_app_event_inner(
             page_url,
             can_back,
             editor,
+            from_subframe: _,
         } => {
             if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                 return None;
             }
+            let can_back = can_back
+                || state
+                    .tab_manager
+                    .active_tab()
+                    .map(|t| t.can_go_back)
+                    .unwrap_or(false);
             let can_fwd = state
                 .tab_manager
                 .active_tab()

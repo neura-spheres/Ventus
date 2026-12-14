@@ -13,6 +13,10 @@ struct PendingDownload {
     owner: String,
     url: String,
     name: String,
+    mime: String,
+    /// Set when WebView2 already prompted the user with its native Save As dialog (e.g.
+    /// `saveImageAs`), so `prepare_download` uses this exact path without prompting twice.
+    chosen_target: Option<std::path::PathBuf>,
     referer: String,
     total: Option<u64>,
 }
@@ -146,6 +150,7 @@ fn view_has_download(_owner: &str) -> bool {
 
 /// Removes a tab's WebView, keeping it hidden and silent until its downloads finish.
 fn drop_content_view(views: &mut HashMap<String, WebView>, id: &str) {
+    clear_pending_context_menu_for_tab(id);
     MEDIA_IPC_KEYS.with(|m| {
         m.borrow_mut().remove(id);
     });
@@ -188,7 +193,7 @@ fn attach_download_handler(
 ) {
     use webview2_com::DownloadStartingEventHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_4};
-    use wv2core::{Interface, PWSTR};
+    use wv2core::Interface;
 
     let controller = wv.controller();
     let webview: ICoreWebView2 = unsafe {
@@ -208,20 +213,30 @@ fn attach_download_handler(
         };
         unsafe {
             let op = args.DownloadOperation()?;
-            let mut uri = PWSTR::null();
-            op.Uri(&mut uri)?;
-            let url = take_pwstr(uri);
-            let mut rp = PWSTR::null();
-            args.ResultFilePath(&mut rp)?;
-            let name = std::path::Path::new(&take_pwstr(rp))
+            let url = read_pwstr(|p| op.Uri(p));
+            let result_path_str = read_pwstr(|p| args.ResultFilePath(p));
+            let raw_name = std::path::Path::new(&result_path_str)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("download")
                 .to_string();
+            let mime = read_pwstr(|p| op.MimeType(p));
+            let name = ensure_extension_for_mime(&raw_name, &mime);
+            let already_prompted = take_native_save_as_download(&owner, &url);
+            let chosen_target = (already_prompted && !result_path_str.is_empty())
+                .then(|| std::path::PathBuf::from(&result_path_str));
             let source = sender.as_ref().map(|w| webview_source(w)).unwrap_or_default();
             let deferral = args.GetDeferral()?;
             let id = uuid::Uuid::new_v4().to_string();
-            tracing::info!(target: "ventus::dl", id = %id, owner = %owner, name = %name, "download requested");
+            tracing::info!(
+                target: "ventus::dl",
+                id = %id,
+                owner = %owner,
+                name = %name,
+                mime = %mime,
+                already_prompted,
+                "download requested"
+            );
             PENDING_DOWNLOADS.with(|m| {
                 m.borrow_mut().insert(
                     id.clone(),
@@ -231,6 +246,8 @@ fn attach_download_handler(
                         owner: owner.clone(),
                         url: url.clone(),
                         name,
+                        mime,
+                        chosen_target,
                         referer: source.clone(),
                         total: read_download_total(&op),
                         args,
@@ -261,10 +278,17 @@ fn prepare_download(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
-    let Some((url, name, mut referer, total)) = PENDING_DOWNLOADS.with(|m| {
-        m.borrow()
-            .get(&id)
-            .map(|p| (p.url.clone(), p.name.clone(), p.referer.clone(), p.total))
+    let Some((url, name, mime, chosen_target, mut referer, total)) = PENDING_DOWNLOADS.with(|m| {
+        m.borrow().get(&id).map(|p| {
+            (
+                p.url.clone(),
+                p.name.clone(),
+                p.mime.clone(),
+                p.chosen_target.clone(),
+                p.referer.clone(),
+                p.total,
+            )
+        })
     }) else {
         return;
     };
@@ -273,8 +297,16 @@ fn prepare_download(
     }
     let proxy = proxy.clone();
     rt.spawn(async move {
-        let overwrite = prefs.ask;
-        let pick = tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs));
+        let overwrite = chosen_target.is_some() || prefs.ask;
+        let pick = tokio::task::spawn_blocking(move || {
+            if let Some(target) = chosen_target {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                return Some(target);
+            }
+            resolve_download_target(&name, &mime, &prefs)
+        });
         let ua = browser_user_agent();
         let probe = async {
             match total {
@@ -513,9 +545,10 @@ fn start_media_download(
                 if prefs.ask {
                     let _ = proxy.send_event(AppEvent::MediaPrompting(token));
                 }
-                let target =
-                    tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs))
-                        .await;
+                let target = tokio::task::spawn_blocking(move || {
+                    resolve_download_target(&name, "", &prefs)
+                })
+                .await;
                 if let Ok(Some(target)) = target {
                     if !ctl.cancel.load(Ordering::Relaxed) {
                         match transfer {
@@ -547,14 +580,102 @@ fn start_media_download(
     });
 }
 
+fn extension_for_mime(mime: &str) -> Option<&'static str> {
+    let base = mime.split(';').next().unwrap_or("").trim();
+    match base.to_ascii_lowercase().as_str() {
+        "image/webp" => Some("webp"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/avif" => Some("avif"),
+        "image/svg+xml" => Some("svg"),
+        "image/bmp" => Some("bmp"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("ico"),
+        "application/pdf" => Some("pdf"),
+        "application/zip" => Some("zip"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "audio/mpeg" => Some("mp3"),
+        "text/plain" => Some("txt"),
+        "application/json" => Some("json"),
+        "text/csv" => Some("csv"),
+        "text/html" => Some("html"),
+        _ => None,
+    }
+}
+
+/// Appends a matching extension from `mime` only when `name` has no extension of its own
+/// (e.g. a `blob:` UUID filename like `b827a705-c24d-48e8-89b1-26504afaa7d3` with `image/webp`).
+#[cfg(any(windows, test))]
+fn ensure_extension_for_mime(name: &str, mime: &str) -> String {
+    let base = match name.trim() {
+        "" => "download",
+        s => s,
+    };
+    let has_ext = std::path::Path::new(base)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            !e.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric())
+        });
+    if has_ext {
+        return base.to_string();
+    }
+    if let Some(ext) = extension_for_mime(mime) {
+        let stem = match base.trim_end_matches('.') {
+            "" => "download",
+            s => s,
+        };
+        return format!("{stem}.{ext}");
+    }
+    base.to_string()
+}
+
+/// Picks a Chromium-style Windows Save-As filter for the file's extension or MIME type so the
+/// dialog displays e.g. `WEBP File` or `JPEG Image` instead of a generic `All Files`.
+fn save_dialog_filter(
+    filename: &str,
+    mime: &str,
+) -> Option<(&'static str, &'static [&'static str])> {
+    let ext = std::path::Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref().or_else(|| extension_for_mime(mime)) {
+        Some("webp") => Some(("WEBP File", &["webp"])),
+        Some("jpg" | "jpeg" | "jfif") => Some(("JPEG Image", &["jpg", "jpeg", "jfif"])),
+        Some("png") => Some(("PNG Image", &["png"])),
+        Some("gif") => Some(("GIF Image", &["gif"])),
+        Some("avif") => Some(("AVIF Image", &["avif"])),
+        Some("svg") => Some(("SVG Document", &["svg"])),
+        Some("bmp") => Some(("BMP Image", &["bmp"])),
+        Some("ico") => Some(("Icon File", &["ico"])),
+        Some("pdf") => Some(("PDF Document", &["pdf"])),
+        Some("zip") => Some(("ZIP Archive", &["zip"])),
+        Some("mp4") => Some(("MP4 Video", &["mp4"])),
+        Some("webm") => Some(("WebM Video", &["webm"])),
+        Some("mp3") => Some(("MP3 Audio", &["mp3"])),
+        Some("txt") => Some(("Text Document", &["txt"])),
+        Some("json") => Some(("JSON File", &["json"])),
+        Some("csv") => Some(("CSV File", &["csv"])),
+        Some("html" | "htm") => Some(("HTML Document", &["html", "htm"])),
+        _ => None,
+    }
+}
+
 fn resolve_download_target(
     default_name: &str,
+    mime: &str,
     prefs: &DownloadPrefs,
 ) -> Option<std::path::PathBuf> {
     let target = if prefs.ask {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Save file")
             .set_file_name(default_name);
+        if let Some((label, exts)) = save_dialog_filter(default_name, mime) {
+            dlg = dlg.add_filter(label, exts);
+        }
+        dlg = dlg.add_filter("All Files", &["*"]);
         if prefs.dir.exists() {
             dlg = dlg.set_directory(&prefs.dir);
         }
@@ -776,6 +897,73 @@ fn read_download_total(
         Some(total as u64)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod download_dialog_tests {
+    use super::{ensure_extension_for_mime, save_dialog_filter};
+
+    #[test]
+    fn appends_mime_extension_to_extensionless_blob_uuid() {
+        assert_eq!(
+            ensure_extension_for_mime("b827a705-c24d-48e8-89b1-26504afaa7d3", "image/webp"),
+            "b827a705-c24d-48e8-89b1-26504afaa7d3.webp"
+        );
+        assert_eq!(
+            ensure_extension_for_mime("Gemini_Generated_Image_u0o422", "image/jpeg; charset=binary"),
+            "Gemini_Generated_Image_u0o422.jpg"
+        );
+    }
+
+    #[test]
+    fn preserves_existing_extension() {
+        assert_eq!(
+            ensure_extension_for_mime("photo.jpeg", "image/jpeg"),
+            "photo.jpeg"
+        );
+        assert_eq!(
+            ensure_extension_for_mime("report.pdf", "application/octet-stream"),
+            "report.pdf"
+        );
+    }
+
+    #[test]
+    fn handles_trailing_dot_and_empty_filenames() {
+        assert_eq!(
+            ensure_extension_for_mime("photo.", "image/webp"),
+            "photo.webp"
+        );
+        assert_eq!(
+            ensure_extension_for_mime("   ", "image/png"),
+            "download.png"
+        );
+        assert_eq!(ensure_extension_for_mime("", ""), "download");
+        assert_eq!(
+            ensure_extension_for_mime("...", "image/jpeg"),
+            "download.jpg"
+        );
+    }
+
+    #[test]
+    fn picks_specific_save_dialog_filter() {
+        assert_eq!(
+            save_dialog_filter("b827a705.webp", "image/webp"),
+            Some(("WEBP File", &["webp"][..]))
+        );
+        assert_eq!(
+            save_dialog_filter("Gemini_Generated_Image_u0o422.jpeg", ""),
+            Some(("JPEG Image", &["jpg", "jpeg", "jfif"][..]))
+        );
+        assert_eq!(
+            save_dialog_filter("photo.jfif", ""),
+            Some(("JPEG Image", &["jpg", "jpeg", "jfif"][..]))
+        );
+        assert_eq!(
+            save_dialog_filter("untitled", "image/png"),
+            Some(("PNG Image", &["png"][..]))
+        );
+        assert_eq!(save_dialog_filter("archive.bin", "application/octet-stream"), None);
     }
 }
 

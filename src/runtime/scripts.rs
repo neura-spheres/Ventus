@@ -25,7 +25,7 @@ fn content_initialization_script(
     });
   }
   document.addEventListener('pointerdown', event => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || event.button === 2) return;
     if (window === window.top) report();
     else window.top.postMessage(framePress, '*');
   }, {capture: true, passive: true});

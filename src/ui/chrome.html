@@ -7949,10 +7949,11 @@ window.__neura = {
     if (_activeFolderId) closeFolderModal();
     hideSuggestions();
     closeSiteInfo();
+    closeContextMenu();
     if (findOpen) closeFindBar(true);
     const updateModal = document.getElementById('update-modal');
     if (updateModal && updateModal.classList.contains('open')) closeUpdateModal(false);
-    ['settings-overlay','tab-search-modal','workspace-modal','ws-switcher-modal','workspace-delete-modal','history-clear-confirm','context-menu','adblock-modal','adblock-backdrop','translate-modal','translate-backdrop','zoom-modal','zoom-backdrop','download-panel','history-panel','model-modal','tab-spotlight-overlay','update-modal','folder-modal','bm-edit-backdrop','bm-edit-modal','site-info-popover'].forEach(id => {
+    ['settings-overlay','tab-search-modal','workspace-modal','ws-switcher-modal','workspace-delete-modal','history-clear-confirm','adblock-modal','adblock-backdrop','translate-modal','translate-backdrop','zoom-modal','zoom-backdrop','download-panel','history-panel','model-modal','tab-spotlight-overlay','update-modal','folder-modal','bm-edit-backdrop','bm-edit-modal','site-info-popover'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.remove('open');
     });
@@ -8103,6 +8104,7 @@ window.__neura = {
     refreshMoreAttention();
   },
   showContextMenu(data) { showBrowserContextMenu(data); },
+  closeContextMenu() { closeContextMenu(true); },
   mediaHover(tabId, hover, idm) { showMediaDownload(tabId, hover, idm); },
   mediaChoices(tabId, token, items) { renderMediaChoices(tabId, token, items); },
   mediaTransfer(token, id) {
@@ -17305,7 +17307,8 @@ function ctxAction(action) {
     send('InspectElement', {tab_id: d.tabId});
     return;
   }
-  closeContextMenu();
+  const keepNative = action === 'save_image' || action === 'copy_image';
+  closeContextMenu(keepNative);
   switch (action) {
     case 'open_link_tab':   send('OpenInNewTab', {url: d.linkUrl}); break;
     case 'open_link_win':   send('OpenInNewWindow', {url: d.linkUrl}); break;
@@ -17335,6 +17338,9 @@ function ctxAction(action) {
 }
 
 function showBrowserContextMenu(data) {
+  closeMoreMenu();
+  closeDownloadPanel();
+  closeHistoryPanel();
   __ctxData = data;
   const menu = document.getElementById('context-menu');
   const winW = window.innerWidth;
@@ -17404,12 +17410,13 @@ function showBrowserContextMenu(data) {
   });
 }
 
-function closeContextMenu() {
+function closeContextMenu(keepNative = false) {
   const menu = document.getElementById('context-menu');
   if (!menu.classList.contains('open')) return;
   menu.classList.remove('open');
   __ctxData = null;
   clearChromeOverlay('page-context-menu');
+  if (!keepNative) send('CloseContextMenu');
 }
 
 function isSelectableAiTarget(target) {
@@ -17829,6 +17836,7 @@ function leaveMediaButton(e) {
 // The page receives presses outside the clipped chrome popovers.
 function onContentPointerDown() {
   if (_activeFolderId) closeFolderModal();
+  closeContextMenu(true);
   closeChromePopovers(null);
 }
 

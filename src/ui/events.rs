@@ -500,6 +500,7 @@ pub enum ChromeCommand {
     ContextMenuSaveImage {
         url: String,
     },
+    CloseContextMenu,
     CopyImage {
         url: String,
     },
@@ -610,6 +611,7 @@ impl ChromeCommand {
             | ChromeCommand::MediaButtonHover { .. }
             | ChromeCommand::ChromeReady
             | ChromeCommand::ContentPointerDown
+            | ChromeCommand::CloseContextMenu
             | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
             ChromeCommand::DownloadMedia { .. } => Some("download_media"),
@@ -1146,6 +1148,7 @@ pub enum AppEvent {
         page_url: String,
         can_back: bool,
         editor: Option<TextEditContext>,
+        from_subframe: bool,
     },
     AgentRequest(crate::runtime::AgentRequest),
     /// Agent loop → chrome UI: display a tool call in the AI sidebar

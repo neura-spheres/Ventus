@@ -61,6 +61,7 @@ fn attach_navigation_handler(
             if id == 0 || !is_recoverable_nav_url(&url) {
                 return Ok(());
             }
+            clear_pending_context_menu_for_tab(&tab_start);
             if let Ok(mut map) = navs_start.lock() {
                 let attempt = map.entry(id)
                     .and_modify(|attempt| attempt.redirected = true)
