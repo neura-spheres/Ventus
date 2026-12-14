@@ -13,7 +13,7 @@ internal sealed class LegacyHost : Panel
 {
     private readonly IntPtr parent;
     private readonly Uri start;
-    private readonly WebBrowser page = new WebBrowser();
+    private readonly Browser page = new Browser();
     private readonly Label notice = new Label();
     private readonly TextWriter output;
     private bool started;
@@ -42,16 +42,7 @@ internal sealed class LegacyHost : Panel
         page.AllowWebBrowserDrop = false;
         page.IsWebBrowserContextMenuEnabled = false;
         page.WebBrowserShortcutsEnabled = false;
-        page.NewWindow += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
-            e.Cancel = true;
-            Warn("Pop-up blocked. Use Edge for sites that require a separate window.");
-        };
-        page.Navigating += delegate(object sender, WebBrowserNavigatingEventArgs e) {
-            if (!Allowed(e.Url) && !(e.Url != null && e.Url.OriginalString == "about:blank")) {
-                e.Cancel = true;
-                Warn("Navigation outside this site was blocked. Open the destination in a normal tab.");
-            }
-        };
+        page.Host = this;
         page.Navigated += delegate { CheckLocation(); };
         page.DocumentCompleted += delegate { CheckLocation(); };
         page.DocumentTitleChanged += delegate { Publish(); };
@@ -73,6 +64,36 @@ internal sealed class LegacyHost : Panel
             u.IdnHost == start.IdnHost && u.Port == start.Port && u.UserInfo.Length == 0;
     }
 
+    // javascript: links run in the current page; res:// is IE's own error page.
+    private static bool Local(string url)
+    {
+        return url == "about:blank" ||
+            url.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase) ||
+            url.StartsWith("res://", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Only the top document is locked to the site. Frames are subresources.
+    internal void BeforeNavigate(object frame, string url, ref bool cancel)
+    {
+        Uri u;
+        if (frame != page.ActiveXInstance || Local(url) ||
+            (Uri.TryCreate(url, UriKind.Absolute, out u) && Allowed(u))) return;
+        cancel = true;
+        Warn("Navigation outside this site was blocked. Open the destination in a normal tab.");
+    }
+
+    // Old apps open their main screen in a pop-up and close the login window.
+    // Keep that flow in this tab; Site declines the window.close() prompt.
+    internal void NewWindow(string url, ref bool cancel)
+    {
+        cancel = true;
+        Uri u;
+        if (Uri.TryCreate(url, UriKind.Absolute, out u) && Allowed(u))
+            BeginInvoke(new Action(delegate { page.Navigate(u); }));
+        else
+            Warn("Pop-up to another site blocked. Open it in a normal tab.");
+    }
+
     private void Warn(string message)
     {
         notice.Text = message + "  (Click to dismiss)";
@@ -84,7 +105,7 @@ internal sealed class LegacyHost : Panel
     private void CheckLocation()
     {
         Uri current = page.Url;
-        if (current != null && !Allowed(current) && current.OriginalString != "about:blank")
+        if (current != null && !Allowed(current) && !Local(current.OriginalString))
             Environment.Exit(4);
         Publish();
     }
@@ -170,5 +191,95 @@ internal sealed class LegacyHost : Panel
         } catch (Exception) {
             return 3;
         }
+    }
+}
+
+// WinForms hides which frame navigates and where pop-ups go. A second sink on
+// the control's own DWebBrowserEvents2 provides both.
+internal sealed class Browser : WebBrowser
+{
+    internal LegacyHost Host;
+    private AxHost.ConnectionPointCookie cookie;
+
+    protected override void CreateSink()
+    {
+        base.CreateSink();
+        cookie = new AxHost.ConnectionPointCookie(ActiveXInstance, new BrowserSink(this), typeof(DWebBrowserEvents2));
+    }
+
+    protected override WebBrowserSiteBase CreateWebBrowserSiteBase()
+    {
+        return new ShowUiSite(this);
+    }
+
+    // window.close() asks "close this window?" through the host. Answering No
+    // keeps the page; otherwise IE destroys the control and the tab goes blank.
+    private sealed class ShowUiSite : WebBrowserSite, IDocHostShowUI
+    {
+        internal ShowUiSite(WebBrowser host) : base(host) { }
+
+        public int ShowMessage(IntPtr hwnd, string text, string caption, uint type,
+            string helpFile, uint helpContext, out int result)
+        {
+            result = 0;
+            if ((type & 0xF) != 4) return 1; // S_FALSE: IE shows alert/confirm itself
+            result = 7; // MB_YESNO -> IDNO
+            return 0;
+        }
+
+        public int ShowHelp(IntPtr hwnd, string helpFile, uint command, uint data, POINT mouse, object hit)
+        {
+            return 1;
+        }
+    }
+
+    protected override void DetachSink()
+    {
+        if (cookie != null) { cookie.Disconnect(); cookie = null; }
+        base.DetachSink();
+    }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct POINT { public int X, Y; }
+
+[ComImport, Guid("C4D244B0-D43E-11CF-893B-00AA00BDCE1A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IDocHostShowUI
+{
+    [PreserveSig]
+    int ShowMessage(IntPtr hwnd, [MarshalAs(UnmanagedType.LPWStr)] string text,
+        [MarshalAs(UnmanagedType.LPWStr)] string caption, uint type,
+        [MarshalAs(UnmanagedType.LPWStr)] string helpFile, uint helpContext, out int result);
+    [PreserveSig]
+    int ShowHelp(IntPtr hwnd, [MarshalAs(UnmanagedType.LPWStr)] string helpFile, uint command, uint data,
+        POINT mouse, [MarshalAs(UnmanagedType.IDispatch)] object hit);
+}
+
+[ComImport, Guid("34A715A0-6587-11D0-924A-0020AFC7AC4D"), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+public interface DWebBrowserEvents2
+{
+    [DispId(250)]
+    void BeforeNavigate2([MarshalAs(UnmanagedType.IDispatch)] object pDisp, ref object URL, ref object Flags,
+        ref object TargetFrameName, ref object PostData, ref object Headers, ref bool Cancel);
+    [DispId(273)]
+    void NewWindow3([MarshalAs(UnmanagedType.IDispatch)] ref object ppDisp, ref bool Cancel, uint dwFlags,
+        [MarshalAs(UnmanagedType.BStr)] string bstrUrlContext, [MarshalAs(UnmanagedType.BStr)] string bstrUrl);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+public sealed class BrowserSink : StandardOleMarshalObject, DWebBrowserEvents2
+{
+    private readonly Browser owner;
+    internal BrowserSink(Browser browser) { owner = browser; }
+
+    public void BeforeNavigate2(object pDisp, ref object URL, ref object Flags, ref object TargetFrameName,
+        ref object PostData, ref object Headers, ref bool Cancel)
+    {
+        owner.Host.BeforeNavigate(pDisp, Convert.ToString(URL), ref Cancel);
+    }
+
+    public void NewWindow3(ref object ppDisp, ref bool Cancel, uint dwFlags, string bstrUrlContext, string bstrUrl)
+    {
+        owner.Host.NewWindow(bstrUrl, ref Cancel);
     }
 }

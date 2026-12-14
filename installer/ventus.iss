@@ -55,6 +55,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
   #define VentusBinary "..\target\release\ventus.exe"
 #endif
 Source: "{#VentusBinary}"; DestDir: "{app}"; Flags: ignoreversion
+; Legacy Mode helper, staged by build.rs. Installed so endpoint security sees it
+; as part of the app instead of an .exe extracted to AppData at runtime.
+Source: "{#ExtractFilePath(VentusBinary)}VentusLegacy.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Explicit allowlist. A missing staged executable must fail the build.
 Source: "..\target\media-tools\yt-dlp.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion
 Source: "..\target\media-tools\ffmpeg.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion

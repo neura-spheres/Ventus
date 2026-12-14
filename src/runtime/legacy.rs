@@ -13,7 +13,7 @@ use uuid::Uuid;
 const HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/VentusLegacy.exe"));
 
 pub(super) struct Host {
-    _helper: HelperFile,
+    _helper: Option<HelperFile>,
     instance: Uuid,
     child: Child,
     commands: mpsc::Sender<String>,
@@ -35,6 +35,11 @@ impl Drop for HelperFile {
 
 impl Drop for Host {
     fn drop(&mut self) {
+        // 1-3: bad start or .NET error, 4: page left the site, 0xE0434352: .NET
+        // crash. Anything else usually means another program ended it.
+        if let Ok(Some(status)) = self.child.try_wait() {
+            tracing::warn!(target: "ventus::legacy", code = ?status.code().map(|c| format!("{c:#x}")), "legacy helper exited");
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -62,22 +67,37 @@ impl Host {
             .ok_or_else(|| anyhow::anyhow!("Missing instance"))?;
         let tab_id = tab.id.clone();
         let url = STANDARD.encode(&tab.url);
-        // Never launch a pre-existing helper from PATH or reuse a modified file.
-        // Keep a read lock through CreateProcess. No URL in the process arguments.
-        let dir = utils::platform::data_dir().join(format!("legacy-{instance}"));
-        std::fs::create_dir(&dir)?;
-        let exe = dir.join("VentusLegacy.exe");
-        let mut file = std::fs::File::create_new(&exe)?;
-        let helper = HelperFile(exe.clone());
-        file.write_all(HOST)?;
-        drop(file);
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(1)
-            .open(&exe)?;
-        anyhow::ensure!(std::fs::read(&exe)? == HOST, "Invalid legacy host");
+        // Never launch a pre-existing helper from PATH or a modified file. Keep a
+        // read lock through CreateProcess. No URL in the process arguments.
+        let verified = |exe: &std::path::Path| -> anyhow::Result<std::fs::File> {
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(exe)?;
+            anyhow::ensure!(std::fs::read(exe)? == HOST, "Invalid legacy host");
+            Ok(lock)
+        };
+        // Prefer the installer's copy next to ventus.exe. Endpoint security
+        // (e.g. CrowdStrike) treats a fresh .exe written to AppData and run at
+        // once as a dropper. Portable or mismatched installs fall back to that.
+        let installed = std::env::current_exe()?.with_file_name("VentusLegacy.exe");
+        let (exe, helper, lock) = match verified(&installed) {
+            Ok(lock) => (installed, None, lock),
+            Err(_) => {
+                let dir = utils::platform::data_dir().join(format!("legacy-{instance}"));
+                std::fs::create_dir(&dir)?;
+                let exe = dir.join("VentusLegacy.exe");
+                let mut file = std::fs::File::create_new(&exe)?;
+                let helper = HelperFile(exe.clone());
+                file.write_all(HOST)?;
+                drop(file);
+                let lock = verified(&exe)?;
+                (exe, Some(helper), lock)
+            }
+        };
+        tracing::info!(target: "ventus::legacy", path = %exe.display(), "starting legacy helper");
         let mut child = Command::new(&exe)
-            .current_dir(&dir)
+            .current_dir(exe.parent().unwrap_or(std::path::Path::new(".")))
             .arg((window.hwnd() as isize).to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

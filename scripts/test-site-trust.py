@@ -53,7 +53,36 @@ def wait_for(predicate, page, timeout=15):
         page.wait_for_timeout(100)
 
 
-def exercise(page, root, server):
+def check_background_revocation(page, env, site, rule, secure):
+    # Use the same temporary WebView2 profile and SQLite file in two OS processes.
+    page.evaluate("value=>send('EditTrust',{kind:'certificates',value})",rule)
+    page.wait_for_function("state.trust.certificates.length===1")
+    page.evaluate("send('Navigate',{url:'neura://newtab'})")
+    wait_for(lambda:len(page.context.pages)==1,page)
+    proc=subprocess.Popen([EXE,"--new-window"],env=env)
+    try:
+        wait_for(lambda:len(page.context.pages)>1,page,90)
+        second=next(p for p in page.context.pages if p!=page)
+        second.wait_for_function("window.__neura && state.trust?.certificates?.length===1",timeout=45000)
+        second.evaluate("value=>send('EditTrust',{kind:'certificates',value,remove:true})",rule)
+        second.wait_for_function("state.trust.certificates.length===0")
+        second.wait_for_timeout(700)
+        assert page.evaluate("state.trust.certificates.length===1"),"fixture lost stale window"
+        page.evaluate("url=>send('Navigate',{url})",site+"/background")
+        page.wait_for_timeout(3200)
+        print("Background TLS",secure.seen,page.evaluate("state.trust.certificates.length"),flush=True)
+        assert "/background" not in secure.seen
+        page.wait_for_function("state.trust.certificates.length===0")
+        second.evaluate("url=>send('Navigate',{url})",site+"/foreground")
+        second.wait_for_timeout(2500)
+        assert "/foreground" not in secure.seen
+        print("Two-process TLS revocation passed",flush=True)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def exercise(page, root, server, env):
     page.set_default_timeout(18000)
     page.wait_for_function(
         "window.__neura && state.trust && state.settings.privacy.https_only"
@@ -155,6 +184,7 @@ def exercise(page, root, server):
         page.wait_for_timeout(4000)
         print("TLS removal", secure.seen, page.evaluate("state.active_url"), flush=True)
         assert "/removed" not in secure.seen
+        check_background_revocation(page,env,site,rule,secure)
         # An HTTP request in the app panel upgrades in the panel only.
         page.evaluate("value=>send('EditTrust',{kind:'certificates',value})", rule)
         page.wait_for_function("state.trust.certificates.length===1")
@@ -310,7 +340,7 @@ def run(root, server, pw):
             browser.new_browser_cdp_session().send(
                 "Browser.setDownloadBehavior", {"behavior": "default"}
             )
-            exercise(page, root, server)
+            exercise(page, root, server, env)
         except Exception:
             print(
                 [

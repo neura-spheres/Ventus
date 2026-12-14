@@ -106,6 +106,13 @@ fn build_legacy_host() {
         .status()
         .expect("Windows .NET Framework 4 compiler");
     assert!(status.success(), "Legacy host compilation failed");
+    // installer/ventus.iss ships this copy next to ventus.exe, which the app
+    // prefers over extracting one. A running dev helper may hold the old file:
+    // the app then sees a mismatch and extracts the embedded copy instead.
+    let staged = out.ancestors().nth(3).unwrap().join("VentusLegacy.exe");
+    if let Err(err) = std::fs::copy(out.join("VentusLegacy.exe"), &staged) {
+        println!("cargo:warning=Could not stage {}: {err}", staged.display());
+    }
 }
 
 fn emit_cloud_env() {
