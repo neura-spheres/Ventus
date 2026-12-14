@@ -31,6 +31,9 @@ use storage::{cookie_store, database, migrations, repositories, settings_store};
 use ui::chrome::chrome_html;
 use ui::events::{AppEvent, ChromeCommand, MediaAction};
 
+#[cfg(windows)]
+mod legacy;
+
 const MOD_CTRL: usize = 1;
 const MOD_SHIFT: usize = 2;
 const MOD_ALT: usize = 4;
@@ -246,7 +249,11 @@ pub fn run() {
         monitors = sys.monitors,
         "Ventus starting — host info"
     );
-    notify::register_aumid(&data_dir);
+    // Disposable debug profiles must not replace the installed app's toast
+    // icon with a path that disappears when the test finishes.
+    if !cfg!(debug_assertions) || std::env::var_os("VENTUS_DATA_DIR").is_none() {
+        notify::register_aumid(&data_dir);
+    }
 
     let worker_threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -938,6 +945,8 @@ pub fn run() {
     // Pending wake-build (tab_id, url): a switched-to tab with no WebView yet. The actual build
     // is deferred to MainEventsCleared so a burst of switches coalesces to just the final tab.
     let mut pending_wake_build: Option<(String, String)> = None;
+    #[cfg(windows)]
+    let mut legacy_hosts = HashMap::<String, legacy::Host>::new();
     let mut next_session_save_id = 0u64;
     let mut pending_session_save = None;
     let mut save_session_after_batch = false;

@@ -2490,6 +2490,8 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 .acct-signout:hover{background:var(--danger-dim)}
 @media(max-width:760px){.acct-hero{grid-template-columns:96px minmax(0,1fr);gap:14px}.acct-hero-actions{grid-column:1 / -1;justify-content:flex-start}.acct-grid,.acct-pw-fields{grid-template-columns:1fr}.acct-head-email{max-width:100%}.acct-auth-split{grid-template-columns:1fr;gap:20px}}
 #dev-confirm-overlay{overflow-wrap:anywhere}
+/* Include the sticky header's full width in the section's measured bounds. */
+#section-trust{margin-inline:-32px;padding-inline:32px}
 .trust-group{margin-bottom:24px;min-width:0}
 .trust-group h3{font-size:14px;font-weight:600;margin-bottom:8px}
 .trust-group p,.trust-group .trust-path{font-size:12px;line-height:1.5;color:var(--text-muted);overflow-wrap:anywhere;margin:5px 0 10px}
@@ -2504,6 +2506,7 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 .trust-entry>div{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px}
 .trust-entry .trust-path{margin:2px 0 0;user-select:text}
 #address-bar #btn-legacy{width:auto;white-space:nowrap;padding:0 7px;color:var(--accent);font-size:11px;font-weight:600}
+#address-bar #legacy-badge{width:auto;white-space:nowrap;padding:0 8px;color:var(--accent);font-size:12px;font-weight:600}
 .settings-group{margin-bottom:24px}
 .settings-toggle + .settings-group{margin-top:16px}
 .settings-group label{
@@ -4861,6 +4864,7 @@ svg{display:block;flex-shrink:0}
     <button class="ab-icon-btn" id="btn-translate" onclick="event.stopPropagation();openTranslateModal()" title="Translate page" style="display:none">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
     </button>
+    <button class="ab-icon-btn" id="legacy-badge" style="display:none" title="Exit Legacy Mode and reload in WebView2" onclick="event.stopPropagation();switchLegacy(false)">Legacy ×</button>
     <button class="ab-icon-btn" id="btn-legacy" style="display:none" title="Open in Microsoft Edge" onclick="event.stopPropagation();openCompatibility('edge')">Edge ↗</button>
     <button class="ab-icon-btn" id="btn-bookmark" onclick="event.stopPropagation();toggleBookmark()" title="Bookmark (Ctrl+D)">
       <svg id="bm-icon-empty" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
@@ -5024,6 +5028,13 @@ svg{display:block;flex-shrink:0}
     <span class="more-item-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
     <span class="more-item-label">Downloads</span>
     <span class="more-item-kbd">Ctrl+J</span>
+  </button>
+  <button class="more-item" id="more-legacy" style="display:none" onclick="closeMoreMenu();switchLegacy(!state.legacy_active)" role="menuitem">
+    <span class="more-item-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 9h20M6 6.5h3"/></svg></span>
+    <span class="more-item-label">Reload in Legacy Mode</span>
+  </button>
+  <button class="more-item" id="more-legacy-save" style="display:none" onclick="closeMoreMenu();switchLegacy(true,true)" role="menuitem">
+    <span class="more-item-icon"></span><span class="more-item-label">Always use Legacy Mode here</span>
   </button>
   <button class="more-item" onclick="closeMoreMenu();openFindBar()" role="menuitem">
     <span class="more-item-icon"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg></span>
@@ -6159,7 +6170,15 @@ svg{display:block;flex-shrink:0}
           <div id="trust-rules"></div>
         </div>
         <div class="trust-group">
-          <h3>Legacy sites</h3>
+          <h3>Legacy Mode</h3>
+          <p>Run trusted IE-only sites in a separate Windows engine inside this tab. Windows Internet Options and cookies apply. WebView2 extensions, page tools and private browsing are unavailable.</p>
+          <div class="trust-row">
+            <button class="settings-btn" id="legacy-enable" onclick="toggleLegacyFeature()">Enable Legacy Mode</button>
+            <button class="settings-btn" id="legacy-current" style="display:none" onclick="closeSettings();switchLegacy(!state.legacy_active)">Reload in Legacy Mode</button>
+          </div>
+        </div>
+        <div class="trust-group">
+          <h3>Microsoft Edge and Windows</h3>
           <p>Open the current page in Microsoft Edge. Edge controls IE mode through its own settings and site list. Windows security zones affect other apps too.</p>
           <div class="trust-row">
             <button class="settings-btn" id="trust-edge-open" onclick="openCompatibility('edge')">Open in Edge</button>
@@ -12449,6 +12468,13 @@ function checkErrorPlaceholder(url) {
     if (sub) sub.textContent = 'Proceeding turns off uBlock Origin Lite for this site until you close Ventus.';
     if (primary) primary.textContent = 'Proceed';
     if (code) code.textContent = 'Blocked by ad blocker';
+  } else if (data?.code === -1001) {
+    if (title) title.textContent = 'Legacy Mode stopped';
+    if (main) main.textContent = 'The Windows renderer for ';
+    if (tail) tail.textContent = ' has closed or could not start.';
+    if (sub) sub.textContent = 'Check Security & Trust or try Microsoft Edge with IE mode.';
+    if (primary) primary.textContent = 'Reload in normal mode';
+    if (code) code.textContent = '';
   } else if (data) {
     if (title) title.textContent = "Hmm... can't reach this page";
     if (main) main.textContent = 'The page at ';
@@ -15185,6 +15211,7 @@ function handleSettingsOverlayClick(e) {
   if (e.target.id === 'settings-overlay') closeSettings();
 }
 const trustRules = [
+  ['legacy','Always use Legacy Mode','Open this exact origin in the Windows IE engine from the address bar or bookmarks. HTTP is unencrypted. Only add sites you trust.'],
   ['http','Allow HTTP','Keep HTTPS-only mode on everywhere else. HTTP traffic is unencrypted and can be read or modified in transit. Use an explicit http:// address.'],
   ['downloads','Keep Java downloads','Skip the Keep prompt for this file type when the page and download share the same HTTPS origin. Private windows, file replacements and certificate exceptions still require review.'],
   ['auto_open','Open verified Java downloads','First choose a launcher and add a matching Keep rule. Only a file with the exact SHA-256 hash you verify will launch automatically. A JNLP file can fetch additional code.'],
@@ -15194,6 +15221,26 @@ const trustRules = [
 ];
 function openCompatibility(target) {
   send('OpenCompatibility',{target});
+}
+function toggleLegacyFeature(){
+  if(privateTrustWorkspace()) return;
+  const remove=!!state.trust?.legacy_enabled;
+  devConfirm({
+    title:remove?'Disable Legacy Mode?':'Enable Legacy Mode?',
+    body:remove?'This closes all legacy pages and clears remembered sites. Save your work first.':
+      'Only use this for trusted sites. The older engine uses Windows cookies and may load installed controls. Ventus sets IE11 document compatibility for its helper only. Windows security zones stay unchanged.',
+    ok:remove?'Disable':'Enable',danger:true
+  },()=>send('EditTrust',{kind:'legacy_enabled',value:'',remove}));
+}
+function switchLegacy(enabled,remember=false){
+  const site=trustSite();
+  if(!site || privateTrustWorkspace() || !state.trust?.legacy_enabled) return;
+  const request={tab_id:state.active_tab_id,url:state.active_url,enabled,remember};
+  if(!enabled){send('LegacyMode',request);return;}
+  devConfirm({title:remember?'Remember this site?':'Reload in Legacy Mode?',
+    body:site+' will use the Windows IE engine '+(remember?'when opened from the address bar or bookmarks.':'in this tab.')+
+      (site.startsWith('http:')?' HTTP traffic is unencrypted.':'')+' Only continue if you trust this site.',
+    ok:remember?'Remember':'Reload',danger:true},()=>send('LegacyMode',request));
 }
 function trustSite() {
   try {
@@ -15269,8 +15316,22 @@ function renderTrustSettings(){
   const privateTab=privateTrustWorkspace();
   const button=document.getElementById('btn-legacy');
   if(button)button.style.display=!privateTab && policy.edge?.includes(site)?'flex':'none';
+  const available=!!policy.legacy_enabled && !privateTab && !!site;
+  const label=state.legacy_active?'Exit Legacy Mode':'Reload in Legacy Mode';
+  const menu=document.getElementById('more-legacy');
+  menu.style.display=available?'flex':'none';
+  menu.querySelector('.more-item-label').textContent=label;
+  document.getElementById('more-legacy-save').style.display=available && state.legacy_active && !policy.legacy?.includes(site)?'flex':'none';
+  document.getElementById('legacy-badge').style.display=state.legacy_active?'flex':'none';
   if(!document.getElementById('section-trust')?.classList.contains('active'))return;
   initTrustSettings();
+  const enable=document.getElementById('legacy-enable');
+  enable.disabled=privateTab;
+  enable.textContent=policy.legacy_enabled?'Disable Legacy Mode':'Enable Legacy Mode';
+  document.getElementById('trust-legacy').hidden=!policy.legacy_enabled;
+  const current=document.getElementById('legacy-current');
+  current.style.display=available?'':'none';
+  current.textContent=label;
   document.getElementById('trust-edge-open').disabled=!site||!!privateTab;
   document.getElementById('trust-private-note').hidden=!privateTab;
   const key=JSON.stringify([policy,privateTab]);

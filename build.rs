@@ -39,6 +39,8 @@ fn main() {
 
     emit_cloud_env();
     emit_precomputed_assets();
+    #[cfg(windows)]
+    build_legacy_host();
 
     let png_path = std::path::Path::new("public/ventus.png");
     if !png_path.exists() {
@@ -74,6 +76,36 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=public/ventus.png");
+}
+
+// Embed the optional renderer so portable builds and self-updates carry exactly
+// the same helper as the installer. The compiler is part of Windows .NET 4.x.
+#[cfg(windows)]
+fn build_legacy_host() {
+    println!("cargo:rerun-if-changed=src/runtime/LegacyHost.cs");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let manifest = out.join("legacy.manifest");
+    std::fs::write(
+        &manifest,
+        VENTUS_MANIFEST.replace("NeuraSpheres.Ventus", "NeuraSpheres.VentusLegacy"),
+    )
+    .unwrap();
+    let compiler = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"Microsoft.NET\Framework\v4.0.30319\csc.exe");
+    let status = std::process::Command::new(compiler)
+        .args([
+            "/nologo",
+            "/target:winexe",
+            "/platform:x86",
+            "/optimize+",
+            "/warnaserror",
+        ])
+        .arg(format!("/win32manifest:{}", manifest.display()))
+        .arg(format!("/out:{}", out.join("VentusLegacy.exe").display()))
+        .arg(r"src\runtime\LegacyHost.cs")
+        .status()
+        .expect("Windows .NET Framework 4 compiler");
+    assert!(status.success(), "Legacy host compilation failed");
 }
 
 fn emit_cloud_env() {

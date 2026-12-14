@@ -1,5 +1,11 @@
 {
         *control_flow = ControlFlow::Wait;
+        #[cfg(windows)]
+        if !legacy_hosts.is_empty() {
+            if let Event::UserEvent(e) = &event {
+                if legacy::stale(e, &state) { return; }
+            }
+        }
         let _ = &elwt;
         // Drop-guard times this whole turn and logs/escalates only if it ran long. Created
         // before the match so it covers every arm, including the early-return ones.
@@ -710,6 +716,8 @@
                 close_chrome_controller(&chrome);
                 drop(normal_ubol.probe.take());
                 drop(incognito_ubol.probe.take());
+                #[cfg(windows)]
+                legacy_hosts.clear();
                 shutdown_webview2(
                     crash_sentinel.as_deref(),
                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -1063,6 +1071,8 @@
                 close_chrome_controller(&chrome);
                 drop(normal_ubol.probe.take());
                 drop(incognito_ubol.probe.take());
+                #[cfg(windows)]
+                legacy_hosts.clear();
                 shutdown_webview2(
                     crash_sentinel.as_deref(),
                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -1811,6 +1821,10 @@
                             return;
                         }
                         AgentOperation::Navigate { url, new_tab, from } => {
+                            if !new_tab && app::legacy_allowed(&state, &url, true) {
+                                fail("Legacy Mode requires manual navigation.");
+                                return;
+                            }
                             if document_url != from {
                                 fail("Page changed during approval.");
                                 return;
@@ -2379,6 +2393,37 @@
 
                     let focus_spotlight = matches!(action, TabAction::FocusSpotlight);
                     match action {
+                        TabAction::Legacy(command) => {
+                            #[cfg(not(windows))]
+                            let _ = command;
+                            #[cfg(windows)]
+                            if let Some(id) = state.tab_manager.active_tab_id.clone() {
+                                if command == "open" {
+                                    dismiss_tab_permissions(&id, &chrome);
+                                    teardown_content_view(&id, &mut content_views, &mut content_hwnds,
+                                        &mut suspended_tabs, &mut load_watches, &mut state,
+                                        &mut media_controls, &rt, &proxy_main);
+                                    pending_wake_build = None;
+                                    legacy_hosts.remove(&id);
+                                    if let Some(tab) = state.tab_manager.get_tab(&id) {
+                                        match legacy::Host::start(&window, tab, proxy_main.clone()) {
+                                            Ok(host) => { legacy_hosts.insert(id, host); }
+                                            Err(err) => {
+                                                tracing::warn!("Legacy host failed to start: {err}");
+                                                if let Some(instance) = tab.legacy {
+                                                    let _ = proxy_main.send_event(AppEvent::LegacyUpdate {
+                                                        tab_id: id, instance, page: None,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                    apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
+                                } else if let Some(host) = legacy_hosts.get(&id) {
+                                    host.send(command);
+                                }
+                            }
+                        }
                         TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth => unreachable!(),
                         TabAction::FetchSearchSuggestions { .. } | TabAction::LoadFileIcons(_) => unreachable!(),
                         TabAction::UserReload { .. } => unreachable!(),
@@ -2565,7 +2610,7 @@
                                 if !content_views.contains_key(&active_id) {
                                     if let Some(tab) = state.tab_manager.get_tab(&active_id) {
                                         let url = tab.url.clone();
-                                        if !url.starts_with("neura://") {
+                                        if tab.legacy.is_none() && !url.starts_with("neura://") {
                                             let rect = AppLayout::calculate(
                                                 layout_size(&window, &state),
                                                 window.scale_factor(),
@@ -3282,6 +3327,8 @@
                                 close_chrome_controller(&chrome);
                                 drop(normal_ubol.probe.take());
                                 drop(incognito_ubol.probe.take());
+                                #[cfg(windows)]
+                                legacy_hosts.clear();
                                 shutdown_webview2(
                                     crash_sentinel.as_deref(),
                                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -3367,6 +3414,8 @@
                             close_chrome_controller(&chrome);
                             drop(normal_ubol.probe.take());
                             drop(incognito_ubol.probe.take());
+                            #[cfg(windows)]
+                            legacy_hosts.clear();
                             shutdown_webview2(
                                 crash_sentinel.as_deref(),
                                 &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -3785,6 +3834,8 @@
             }
 
             Event::MainEventsCleared => {
+                #[cfg(windows)]
+                legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
                 // Persist navigation and explicit tab/workspace changes once per event batch.
                 if std::mem::take(&mut save_session_after_batch) {
                     pending_session_save = None;
@@ -4296,6 +4347,8 @@
                 close_chrome_controller(&chrome);
                 drop(normal_ubol.probe.take());
                 drop(incognito_ubol.probe.take());
+                #[cfg(windows)]
+                legacy_hosts.clear();
                 shutdown_webview2(
                     crash_sentinel.as_deref(),
                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],

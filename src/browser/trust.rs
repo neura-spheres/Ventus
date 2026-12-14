@@ -12,6 +12,8 @@ pub const KEY: &str = "local_site_trust_v1";
 pub struct Policy {
     pub http: BTreeSet<String>,
     pub edge: BTreeSet<String>,
+    pub legacy_enabled: bool,
+    pub legacy: BTreeSet<String>,
     pub protocols: BTreeSet<String>,
     pub certificates: BTreeSet<String>,
     pub downloads: BTreeSet<String>,
@@ -145,6 +147,17 @@ impl Policy {
 
     pub fn edit(&mut self, kind: &str, value: &str, remove: bool) -> Result<(), &'static str> {
         let value = value.trim();
+        if kind == "legacy_enabled" {
+            self.legacy_enabled = !remove;
+            if remove {
+                self.legacy.clear();
+            }
+            self.edit_seq = self.edit_seq.wrapping_add(1);
+            return Ok(());
+        }
+        if kind == "legacy" && !remove && !self.legacy_enabled {
+            return Err("Enable Legacy Mode first.");
+        }
         if matches!(kind, "java" | "javaws") {
             let field = if kind == "java" {
                 &mut self.java
@@ -172,6 +185,7 @@ impl Policy {
         let rules = match kind {
             "http" => &mut self.http,
             "edge" => &mut self.edge,
+            "legacy" => &mut self.legacy,
             "protocols" => &mut self.protocols,
             "certificates" => &mut self.certificates,
             "downloads" => &mut self.downloads,
@@ -200,7 +214,7 @@ impl Policy {
 
     pub fn validated_rule(&self, kind: &str, value: &str) -> Result<String, &'static str> {
         let value = value.trim();
-        let key = if kind == "edge" || kind == "http" {
+        let key = if matches!(kind, "edge" | "http" | "legacy") {
             let addr = site(value)?;
             if kind == "http" && !addr.starts_with("http://") {
                 return Err("Use http:// for this exception.");
@@ -279,6 +293,7 @@ impl Policy {
         let rules = match kind {
             "http" => &self.http,
             "edge" => &self.edge,
+            "legacy" => &self.legacy,
             "protocols" => &self.protocols,
             "certificates" => &self.certificates,
             "downloads" => &self.downloads,

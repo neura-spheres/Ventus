@@ -1170,7 +1170,7 @@ fn action_content_cover(
 }
 
 fn tab_needs_content(tab: &crate::browser::tab::Tab, has_view: bool) -> bool {
-    !tab.is_neura_page() && !has_view
+    !tab.is_neura_page() && tab.legacy.is_none() && !has_view
 }
 
 fn find_page_script(query: &str, forward: bool) -> String {

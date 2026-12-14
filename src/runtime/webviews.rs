@@ -52,6 +52,7 @@ fn build_content_webview(
     browser_args: &str,
     load_now: bool,
 ) -> anyhow::Result<WebView> {
+    anyhow::ensure!(!state.tab_manager.get_tab(tab_id).is_some_and(|t| t.legacy.is_some()), "Tab uses Legacy Mode");
     const MAX_ATTEMPTS: u32 = 6;
     let mut attempt = 0u32;
     loop {

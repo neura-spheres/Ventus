@@ -94,6 +94,13 @@ pub enum ChromeCommand {
         #[serde(default)]
         remove: bool,
     },
+    LegacyMode {
+        tab_id: String,
+        url: String,
+        enabled: bool,
+        #[serde(default)]
+        remember: bool,
+    },
     OpenCompatibility {
         target: String,
     },
@@ -610,6 +617,7 @@ impl ChromeCommand {
             ChromeCommand::DownloadMedia { .. } => Some("download_media"),
             ChromeCommand::NavigateFromOverlay { .. } => Some("navigate_overlay"),
             ChromeCommand::EditTrust { .. } => Some("edit_trust"),
+            ChromeCommand::LegacyMode { .. } => Some("legacy_mode"),
             ChromeCommand::OpenCompatibility { .. } => Some("open_compatibility"),
             ChromeCommand::ContinueHttp { .. } => Some("continue_http"),
             ChromeCommand::ProceedBlockedSite { .. } => Some("proceed_blocked_site"),
@@ -773,6 +781,11 @@ impl ChromeCommand {
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
+    LegacyUpdate {
+        tab_id: String,
+        instance: uuid::Uuid,
+        page: Option<(String, String, bool, bool)>,
+    },
     MediaHover {
         tab_id: String,
         hover: Option<MediaHover>,
@@ -1288,6 +1301,7 @@ impl AppEvent {
             AppEvent::Chrome(_) => "chrome_cmd",
             AppEvent::ChromeLoadStarted => "chrome_load_started",
             AppEvent::ChromeReady => "chrome_ready",
+            AppEvent::LegacyUpdate { .. } => "legacy_update",
             AppEvent::DevtoolsCommand { .. } => "devtools_command",
             AppEvent::DevtoolsEvent { .. } => "devtools_event",
             AppEvent::DevtoolsReady { .. } => "devtools_ready",

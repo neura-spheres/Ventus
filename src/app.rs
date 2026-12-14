@@ -882,6 +882,7 @@ impl AppState {
     pub fn chrome_state_json(&self) -> String {
         #[derive(serde::Serialize)]
         struct ChromeStatePayload<'a> {
+            legacy_active: bool,
             tabs: Vec<TabView<'a>>,
             workspaces: &'a [crate::browser::workspace::Workspace],
             workspace_tab_counts: HashMap<String, usize>,
@@ -940,6 +941,7 @@ impl AppState {
             .map(TabView::from)
             .collect();
         let payload = ChromeStatePayload {
+            legacy_active: active_tab.is_some_and(|t| t.legacy.is_some()),
             tabs,
             workspaces: &self.tab_manager.workspaces,
             workspace_tab_counts,
@@ -1022,6 +1024,7 @@ impl<'a> From<&'a crate::browser::tab::Tab> for TabView<'a> {
 }
 
 pub enum TabAction {
+    Legacy(&'static str),
     MediaButtonHover {
         tab_id: String,
         token: u32,
@@ -1176,7 +1179,7 @@ fn switch_to_tab(state: &mut AppState, chrome: &WebView, id: String) -> Option<T
     let Some(tab) = state.tab_manager.get_tab(&id) else {
         return Some(TabAction::SyncViews);
     };
-    if tab.is_neura_page() {
+    if tab.is_neura_page() || tab.legacy.is_some() {
         return Some(TabAction::SyncViews);
     }
     Some(TabAction::ActivateContent {
@@ -1194,6 +1197,42 @@ pub fn handle_chrome_command(
     log_feature_command(&cmd, state);
     match cmd {
         ChromeCommand::Navigate { url } => navigate_current_tab(url, state, chrome),
+        ChromeCommand::LegacyMode {
+            tab_id,
+            url,
+            enabled,
+            remember,
+        } => {
+            let tab = state.tab_manager.active_tab()?;
+            if tab.id != tab_id || tab.url != url || state.active_is_incognito() {
+                return None;
+            }
+            if !enabled {
+                tab.legacy?;
+                return navigate_standard(url, state, chrome, state.settings.privacy.https_only);
+            }
+            let target = http_warning_target(&url)
+                .or_else(|| error_page_target(&url).map(|e| e.0))
+                .unwrap_or(url);
+            let origin = crate::browser::trust::origin(&target)?;
+            if !legacy_allowed(state, &target, false) {
+                return None;
+            }
+            if remember {
+                if let Err(msg) = edit_trust(state, "legacy", &origin, false) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura.showError({})",
+                        serde_json::json!(msg)
+                    ));
+                    return None;
+                }
+                if state.tab_manager.active_tab()?.legacy.is_some() {
+                    state.push_state_to_chrome(chrome);
+                    return None;
+                }
+            }
+            open_legacy(target, state, chrome)
+        }
         ChromeCommand::EditTrust {
             validate_only,
             kind,
@@ -1242,7 +1281,7 @@ pub fn handle_chrome_command(
             if !validate_only {
                 state.push_state_to_chrome(chrome);
             }
-            if !remove && !matches!(kind.as_str(), "java" | "javaws") {
+            if !remove && !matches!(kind.as_str(), "java" | "javaws" | "legacy_enabled") {
                 let _ = chrome.evaluate_script(&format!(
                     "window.__neura && window.__neura.trustValidated({}, {}, {})",
                     serde_json::json!(kind),
@@ -1311,13 +1350,30 @@ pub fn handle_chrome_command(
                 return None;
             }
             state.trust.lock().unwrap().allow_once(&tab.id, &url);
-            navigate_current_tab_with_policy(url, state, chrome, false)
+            navigate_standard(url, state, chrome, false)
         }
         ChromeCommand::ProceedBlockedSite { url } => proceed_blocked_site(url, state, chrome),
         ChromeCommand::NavigateFromOverlay { url } => {
             state.chrome_overlay_open = false;
             state.suggestion_overlay_rects.clear();
             navigate_current_tab(url, state, chrome).or(Some(TabAction::SyncViews))
+        }
+        ChromeCommand::Back
+        | ChromeCommand::Forward
+        | ChromeCommand::Stop
+        | ChromeCommand::Reload
+        | ChromeCommand::HardReload
+            if state
+                .tab_manager
+                .active_tab()
+                .is_some_and(|t| t.legacy.is_some()) =>
+        {
+            Some(TabAction::Legacy(match cmd {
+                ChromeCommand::Back => "back",
+                ChromeCommand::Forward => "forward",
+                ChromeCommand::Stop => "stop",
+                _ => "reload",
+            }))
         }
         ChromeCommand::Back => {
             let tab_id = state.tab_manager.active_tab_id.clone()?;
@@ -3013,19 +3069,83 @@ fn clear_loading_favicon_if_host_changed(state: &mut AppState, tab_id: &str, nex
     }
 }
 
-fn navigate_current_tab(url: String, state: &mut AppState, chrome: &WebView) -> Option<TabAction> {
-    navigate_current_tab_with_policy(url, state, chrome, state.settings.privacy.https_only)
+pub(crate) fn legacy_allowed(state: &AppState, url: &str, remembered: bool) -> bool {
+    if !cfg!(windows)
+        || !state.trust.lock().unwrap().legacy_enabled
+        || !state
+            .tab_manager
+            .active_workspace()
+            .is_some_and(|w| !w.is_incognito)
+    {
+        return false;
+    }
+    let Some(site) = crate::browser::trust::origin(url) else {
+        return false;
+    };
+    // Recheck before launching. A different window may have revoked the rule.
+    let Ok(Some(policy)) = settings_store::get::<crate::browser::trust::Policy>(
+        &state.conn,
+        crate::browser::trust::KEY,
+    ) else {
+        return false;
+    };
+    policy.legacy_enabled && (!remembered || policy.legacy.contains(&site))
 }
 
-fn navigate_current_tab_with_policy(
+fn open_legacy(target: String, state: &mut AppState, chrome: &WebView) -> Option<TabAction> {
+    let id = state.tab_manager.active_tab_id.clone()?;
+    let url = crate::browser::trust::web_url(&target)?.to_string();
+    begin_user_nav(state, chrome, &id);
+    clear_https_upgrades(state, &id);
+    state.pending_nav_urls.remove(&id);
+    state.pre_nav_snapshots.remove(&id);
+    state.tab_manager.visit_tab(&id, &url, "Legacy Mode");
+    let tab = state.tab_manager.get_tab_mut(&id)?;
+    tab.legacy = Some(uuid::Uuid::new_v4());
+    tab.engine_can_back = Some(false);
+    tab.engine_can_forward = Some(false);
+    tab.favicon = None;
+    tab.discarded = false;
+    tab.sleeping = false;
+    tab.is_audio_playing = false;
+    tab.is_media_active = false;
+    let _ = chrome.evaluate_script("window.__neura.finishLoadProgress()");
+    state.push_state_to_chrome(chrome);
+    Some(TabAction::Legacy("open"))
+}
+
+fn navigate_current_tab(url: String, state: &mut AppState, chrome: &WebView) -> Option<TabAction> {
+    let target = resolve_navigation_target(&url, state, false);
+    if !target.is_search && legacy_allowed(state, &target.url, true) {
+        return open_legacy(target.url, state, chrome);
+    }
+    navigate_resolved(target.url, state, chrome, state.settings.privacy.https_only)
+}
+
+fn navigate_standard(
     url: String,
     state: &mut AppState,
     chrome: &WebView,
     https_only: bool,
 ) -> Option<TabAction> {
+    let raw_url = resolve_navigation_url_with_policy(&url, state, false);
+    navigate_resolved(raw_url, state, chrome, https_only)
+}
+
+fn navigate_resolved(
+    raw_url: String,
+    state: &mut AppState,
+    chrome: &WebView,
+    https_only: bool,
+) -> Option<TabAction> {
     if let Some(tab_id) = state.tab_manager.active_tab_id.clone() {
+        if let Some(tab) = state.tab_manager.get_tab_mut(&tab_id) {
+            if tab.legacy.take().is_some() {
+                tab.engine_can_back = None;
+                tab.engine_can_forward = None;
+            }
+        }
         begin_user_nav(state, chrome, &tab_id);
-        let raw_url = resolve_navigation_url_with_policy(&url, state, false);
         let resolved_url = secure_nav_url_with_policy(&raw_url, https_only, state);
         track_https_upgrade(state, &tab_id, &raw_url, &resolved_url);
         capture_pre_nav_snapshot(state, &tab_id);
@@ -3051,7 +3171,7 @@ fn proceed_blocked_site(url: String, state: &mut AppState, chrome: &WebView) -> 
     let tab_id = state.tab_manager.active_tab_id.clone()?;
     let host = state.add_session_ad_block_exception(&url)?;
     tracing::info!(target: "ventus::nav", tab = %tab_id, host = %host, "proceeding past strict block for session");
-    let action = navigate_current_tab(url, state, chrome)?;
+    let action = navigate_standard(url, state, chrome, state.settings.privacy.https_only)?;
     match action {
         TabAction::ContentNavigate(url)
         | TabAction::ReloadContent { url, .. }
@@ -4673,6 +4793,40 @@ pub fn handle_app_event_inner(
 ) -> Option<TabAction> {
     match event {
         AppEvent::Chrome(cmd) => handle_chrome_command(cmd, state, chrome),
+        AppEvent::LegacyUpdate {
+            tab_id,
+            instance,
+            page,
+        } => {
+            let tab = state.tab_manager.get_tab_mut(&tab_id)?;
+            if tab.legacy != Some(instance) {
+                return None;
+            }
+            if let Some((url, title, back, forward)) = page {
+                let origin = crate::browser::trust::origin(&tab.url)?;
+                if crate::browser::trust::origin(&url).as_deref() != Some(&origin) {
+                    return None;
+                }
+                tab.url = url;
+                tab.title = if title.is_empty() {
+                    "Legacy Mode".to_owned()
+                } else {
+                    title
+                };
+                tab.engine_can_back = Some(back);
+                tab.engine_can_forward = Some(forward);
+                state.push_state_to_chrome(chrome);
+                None
+            } else {
+                tab.legacy = None;
+                tab.engine_can_back = None;
+                tab.engine_can_forward = None;
+                tab.url = error_page_url(&tab.url, -1001);
+                tab.title = "Legacy Mode unavailable".to_owned();
+                state.push_state_to_chrome(chrome);
+                Some(TabAction::SyncViews)
+            }
+        }
         AppEvent::FindResult { tab_id, result } => {
             if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                 return None;
@@ -5242,7 +5396,8 @@ pub fn handle_app_event_inner(
             }
             // A background tab must never replace the foreground page.
             if state.tab_manager.active_tab_id.as_ref() == Some(&tab_id) {
-                return navigate_current_tab(url, state, chrome);
+                // Page-driven redirects must not opt a tab into a different engine.
+                return navigate_standard(url, state, chrome, state.settings.privacy.https_only);
             }
             state.tab_manager.get_tab(&tab_id)?;
             let target = secure_nav_url(&url, state);
@@ -7369,6 +7524,56 @@ mod held_content_tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         state
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn legacy_requires_explicit_current_local_permission() {
+        use super::{edit_trust, legacy_allowed};
+        let mut state = test_state();
+        let site = "http://portal.test:9011";
+        let page = "http://portal.test:9011/login.jsp";
+        assert!(!legacy_allowed(&state, page, false));
+        assert!(edit_trust(&mut state, "legacy", site, false).is_err());
+        edit_trust(&mut state, "legacy_enabled", "", false).unwrap();
+        assert!(legacy_allowed(&state, page, false));
+        assert!(!legacy_allowed(&state, page, true));
+        for bad in [
+            "file:///C:/app",
+            "javascript:alert(1)",
+            "https://u:p@x.test/",
+            "neura://newtab",
+        ] {
+            assert!(!legacy_allowed(&state, bad, false));
+        }
+        assert!(edit_trust(&mut state, "legacy", page, false).is_err());
+        edit_trust(&mut state, "legacy", site, false).unwrap();
+        assert!(legacy_allowed(&state, page, true));
+        for other in [
+            "https://portal.test:9011",
+            "http://portal.test:9012",
+            "http://a.portal.test:9011",
+        ] {
+            assert!(!legacy_allowed(&state, other, true));
+        }
+        assert!(state.trust.lock().unwrap().upgrade(page).is_some());
+        let regular = state.tab_manager.active_workspace_id.clone();
+        let private = state
+            .tab_manager
+            .add_workspace("Private", true, None)
+            .id
+            .clone();
+        state.tab_manager.switch_workspace(&private);
+        assert!(!legacy_allowed(&state, page, false));
+        assert!(!legacy_allowed(&state, page, true));
+        state.tab_manager.switch_workspace(&regular);
+        let mut other_window = state.trust.lock().unwrap().clone();
+        other_window.edit("legacy_enabled", "", true).unwrap();
+        assert!(other_window.legacy.is_empty());
+        crate::storage::settings_store::set(&state.conn, crate::browser::trust::KEY, &other_window)
+            .unwrap();
+        assert!(!legacy_allowed(&state, page, true));
+        assert!(!legacy_allowed(&state, page, false));
     }
 
     #[test]
