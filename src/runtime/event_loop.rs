@@ -1735,6 +1735,10 @@
                 clear_pending_context_menu();
             }
 
+            #[cfg(windows)]
+            Event::UserEvent(AppEvent::LegacyDialog { tab_id, instance, popup }) => {
+                legacy::dialog_changed(&mut legacy_hosts, &tab_id, instance, popup);
+            }
             Event::UserEvent(app_event) => {
                 let mut agent_navigation = None;
                 let mut agent_activation = None;
@@ -2493,7 +2497,9 @@
                     // Retire helpers this event orphaned before any WebView is built: a helper
                     // modal disables the Ventus window, and WebView2 cannot focus into it.
                     #[cfg(windows)]
-                    legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
+                    if !pure_non_layout_action {
+                        legacy::retire_orphans(&mut legacy_hosts, &state);
+                    }
                     match action {
                         TabAction::Legacy(command) => {
                             #[cfg(not(windows))]
@@ -2505,7 +2511,6 @@
                                         &mut suspended_tabs, &mut load_watches, &mut state,
                                         &mut media_controls, &rt, &proxy_main);
                                     pending_wake_build = None;
-                                    legacy_hosts.remove(&id);
                                     if let Some(tab) = state.tab_manager.get_tab(&id) {
                                         match legacy::Host::start(&window, tab, proxy_main.clone()) {
                                             Ok(host) => { legacy_hosts.insert(id, host); }

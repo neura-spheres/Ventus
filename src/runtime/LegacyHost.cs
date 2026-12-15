@@ -325,12 +325,11 @@ internal sealed class LegacyHost : Panel
         }
     }
 
-    // showModalDialog, showModelessDialog and script-error dialogs are MSHTML windows
-    // owned by the Ventus window. A modal one disables Ventus, and killing this helper
-    // while it is open would leave Ventus disabled. No host interface vetoes them, so
-    // refuse their creation on this (the only MSHTML) thread.
+    // Block MSHTML dialog frames (showModalDialog and showModelessDialog).
+    // Ordinary native alerts still need to run, even in a hidden tab.
     private void BlockHtmlDialogs()
     {
+        IntPtr activeDialog = IntPtr.Zero;
         dialogHook = delegate(int code, IntPtr wParam, IntPtr lParam) {
             if (code == 3) { // HCBT_CREATEWND
                 var name = new StringBuilder(64);
@@ -340,6 +339,17 @@ internal sealed class LegacyHost : Panel
                         "Dialog blocked. Use Edge for sites that require a separate window.");
                     return new IntPtr(1); // Cancel the window
                 }
+            } else if (code == 5 && GetParent(wParam) == parent) { // HCBT_ACTIVATE
+                // The popup may not be visible yet. Let Rust verify this HWND directly.
+                activeDialog = wParam;
+                Emit("D " + wParam.ToInt32().ToString(CultureInfo.InvariantCulture));
+            } else if (code == 4 && wParam == activeDialog) { // HCBT_DESTROYWND
+                activeDialog = IntPtr.Zero;
+                // The hook runs before destruction. Report closure once Windows
+                // has removed the popup and finished restoring its owner.
+                BeginInvoke(new Action(delegate {
+                    if (activeDialog == IntPtr.Zero) Emit("D 0");
+                }));
             }
             return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
         };
