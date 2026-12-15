@@ -8,6 +8,13 @@ use std::{
 };
 use tao::event_loop::EventLoopProxy;
 use uuid::Uuid;
+use windows::Win32::{
+    Foundation::HWND,
+    UI::{
+        Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled},
+        WindowsAndMessaging::{GetWindow, GetWindowThreadProcessId, GW_ENABLEDPOPUP, GW_OWNER},
+    },
+};
 
 const HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/VentusLegacy.exe"));
 const FILE_SHARE_READ: u32 = 1;
@@ -17,6 +24,8 @@ const IPC_PREFIX: &str = "VENTUS_LEGACY ";
 pub(super) struct Host {
     _helper: Option<HelperFile>,
     instance: Uuid,
+    owner: HWND,
+    modal: Option<HWND>,
     child: Child,
     stdin: ChildStdin,
     bounds: Option<(i32, i32, u32, u32)>,
@@ -35,6 +44,62 @@ impl Drop for HelperFile {
     }
 }
 
+fn enabled_popup(owner: HWND) -> Option<HWND> {
+    let popup = unsafe { GetWindow(owner, GW_ENABLEDPOPUP) };
+    (popup.0 != 0 && popup != owner).then_some(popup)
+}
+
+fn popup_pid(popup: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(popup, Some(&mut pid)) };
+    pid
+}
+
+fn restore_input_if_clear(owner: HWND) {
+    if !unsafe { IsWindowEnabled(owner) }.as_bool() && enabled_popup(owner).is_none() {
+        unsafe {
+            let _ = EnableWindow(owner, true);
+        }
+    }
+}
+
+// The per-window host map keeps verified ownership until normal dismissal or
+// helper exit. Either can be the last event in a group of overlapping alerts.
+pub(super) fn dialog_changed(
+    hosts: &mut HashMap<String, Host>,
+    tab_id: &str,
+    instance: Uuid,
+    popup: Option<isize>,
+) {
+    let Some(host) = hosts.get_mut(tab_id).filter(|h| h.instance == instance) else {
+        return;
+    };
+    if let Some(hwnd) = popup {
+        host.modal = Some(HWND(hwnd));
+        return;
+    }
+    if host.modal.take().is_none() {
+        return;
+    }
+    let owner = host.owner;
+    // Windows can re-enable the shared parent when the first dialog closes,
+    // even though another helper still has a live modal.
+    let remaining = hosts.values().any(|h| {
+        h.modal.is_some_and(|hwnd| {
+            popup_pid(hwnd) == h.child.id() && unsafe { GetWindow(hwnd, GW_OWNER) } == owner
+        })
+    });
+    if remaining {
+        if unsafe { IsWindowEnabled(owner) }.as_bool() {
+            unsafe {
+                let _ = EnableWindow(owner, false);
+            }
+        }
+    } else {
+        restore_input_if_clear(owner);
+    }
+}
+
 impl Drop for Host {
     fn drop(&mut self) {
         // 1-3: bad start or .NET error, 4: page left the site, 0xE0434352: .NET
@@ -42,8 +107,15 @@ impl Drop for Host {
         if let Ok(Some(status)) = self.child.try_wait() {
             tracing::warn!(target: "ventus::legacy", code = ?status.code().map(|c| format!("{c:#x}")), "legacy helper exited");
         }
+        // A crash can destroy the popup before EOF. Only fall back to ownership
+        // verified for this helper, never to tab visibility or active-tab state.
+        let restore = self.modal.is_some()
+            || enabled_popup(self.owner).is_some_and(|popup| popup_pid(popup) == self.child.id());
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        if self.child.wait().is_ok() && restore {
+            // Restore focus before WebView2 tries MoveFocus on the replacement view.
+            restore_input_if_clear(self.owner);
+        }
     }
 }
 
@@ -51,6 +123,7 @@ impl Drop for Host {
 enum HostMessage {
     Page(String, String, bool, bool),
     Shortcut(u32),
+    Dialog(i32),
     PointerDown,
     MouseMove,
 }
@@ -99,6 +172,10 @@ fn decode_payload(payload: &str) -> Option<HostMessage> {
         }
         "M" if parts.next().is_none() => Some(HostMessage::PointerDown),
         "H" if parts.next().is_none() => Some(HostMessage::MouseMove),
+        "D" => {
+            let hwnd = parts.next()?.parse::<i32>().ok()?;
+            parts.next().is_none().then_some(HostMessage::Dialog(hwnd))
+        }
         _ => None,
     }
 }
@@ -180,6 +257,8 @@ impl Host {
         let mut stdin = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         writeln!(stdin, "{url}")?;
+        let owner = window.hwnd() as isize;
+        let pid = child.id();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             let mut line = String::new();
@@ -205,6 +284,24 @@ impl Host {
                                 page: Some((u, t, b, f)),
                             },
                             HostMessage::Shortcut(code) => AppEvent::Shortcut { code },
+                            HostMessage::Dialog(hwnd) => {
+                                // The notification is only a hint. Verify the actual owner
+                                // and PID here, before a queued event or EOF can race it.
+                                let owner = HWND(owner);
+                                let popup = HWND(hwnd as isize);
+                                let verified = hwnd != 0
+                                    && !unsafe { IsWindowEnabled(owner) }.as_bool()
+                                    && popup_pid(popup) == pid
+                                    && unsafe { GetWindow(popup, GW_OWNER) } == owner;
+                                if hwnd != 0 && !verified {
+                                    continue;
+                                }
+                                AppEvent::LegacyDialog {
+                                    tab_id: tab_id.clone(),
+                                    instance,
+                                    popup: verified.then_some(popup.0),
+                                }
+                            }
                             HostMessage::PointerDown => {
                                 AppEvent::Chrome(ChromeCommand::ContentPointerDown)
                             }
@@ -231,6 +328,8 @@ impl Host {
         Ok(Self {
             _helper: helper,
             instance,
+            owner: HWND(owner),
+            modal: None,
             child,
             stdin,
             bounds: None,
@@ -240,6 +339,14 @@ impl Host {
     pub(super) fn send(&mut self, command: &str) {
         let _ = writeln!(self.stdin, "{command}");
     }
+
+    fn current(&self, state: &AppState, id: &str) -> bool {
+        state.tab_manager.get_tab(id).and_then(|t| t.legacy) == Some(self.instance)
+    }
+}
+
+pub(super) fn retire_orphans(hosts: &mut HashMap<String, Host>, state: &AppState) {
+    hosts.retain(|id, host| host.current(state, id));
 }
 
 pub(super) fn sync(
@@ -261,7 +368,7 @@ pub(super) fn sync(
     );
     let r = layout.content;
     hosts.retain(|id, host| {
-        if state.tab_manager.get_tab(id).and_then(|t| t.legacy) != Some(host.instance) {
+        if !host.current(state, id) {
             return false;
         }
         if !enabled || state.tab_manager.tab_is_incognito(id) {
@@ -354,6 +461,10 @@ mod tests {
         );
         assert_eq!(decode_payload("M"), Some(HostMessage::PointerDown));
         assert_eq!(decode_payload("H"), Some(HostMessage::MouseMove));
+        assert_eq!(decode_payload("D 123"), Some(HostMessage::Dialog(123)));
+        assert_eq!(decode_payload("D 0"), Some(HostMessage::Dialog(0)));
+        assert_eq!(decode_payload("D invalid"), None);
+        assert_eq!(decode_payload("D 1 extra"), None);
 
         assert_eq!(decode_payload(&format!("P {url} {title} 12")), None);
         assert_eq!(decode_payload(&format!("P {url} {title} 10 extra")), None);

@@ -118,9 +118,24 @@ internal sealed class LegacyHost : Panel
     private readonly TextWriter output;
     private bool started;
     private string lastState;
+    private HookProc dialogHook;
+
+    private delegate IntPtr HookProc(int code, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetParent(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWindowsHookEx(int idHook, HookProc fn, IntPtr module, uint threadId);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 
     [DllImport("urlmon.dll")]
     private static extern int CoInternetSetFeatureEnabled(
@@ -352,6 +367,38 @@ internal sealed class LegacyHost : Panel
         }
     }
 
+    // Block MSHTML dialog frames (showModalDialog and showModelessDialog).
+    // Ordinary native alerts still need to run, even in a hidden tab.
+    private void BlockHtmlDialogs()
+    {
+        IntPtr activeDialog = IntPtr.Zero;
+        dialogHook = delegate(int code, IntPtr wParam, IntPtr lParam) {
+            if (code == 3) { // HCBT_CREATEWND
+                var name = new StringBuilder(64);
+                GetClassName(wParam, name, name.Capacity);
+                if (name.ToString() == "Internet Explorer_TridentDlgFrame") {
+                    BeginInvoke(new Action<string>(Warn),
+                        "Dialog blocked. Use Edge for sites that require a separate window.");
+                    return new IntPtr(1); // Cancel the window
+                }
+            } else if (code == 5 && GetParent(wParam) == parent) { // HCBT_ACTIVATE
+                // The popup may not be visible yet. Let Rust verify this HWND directly.
+                activeDialog = wParam;
+                Emit("D " + wParam.ToInt32().ToString(CultureInfo.InvariantCulture));
+            } else if (code == 4 && wParam == activeDialog) { // HCBT_DESTROYWND
+                activeDialog = IntPtr.Zero;
+                // The hook runs before destruction. Report closure once Windows
+                // has removed the popup and finished restoring its owner.
+                BeginInvoke(new Action(delegate {
+                    if (activeDialog == IntPtr.Zero) Emit("D 0");
+                }));
+            }
+            return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+        };
+        if (SetWindowsHookEx(5, dialogHook, IntPtr.Zero, GetCurrentThreadId()) == IntPtr.Zero) // WH_CBT
+            throw new InvalidOperationException("Dialog hook unavailable");
+    }
+
     private static bool IsForwardedShortcut(int vk, int mods, bool repeat)
     {
         bool ctrl = (mods & 1) != 0;
@@ -454,6 +501,7 @@ internal sealed class LegacyHost : Panel
             Application.EnableVisualStyles();
             using (var host = new LegacyHost(owner, url, writer)) {
                 if (GetParent(host.Handle) != owner) return 2;
+                host.BlockHtmlDialogs();
                 var filter = new InputFilter(host);
                 Application.AddMessageFilter(filter);
                 try {

@@ -806,6 +806,12 @@ impl ChromeCommand {
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
+    #[cfg(windows)]
+    LegacyDialog {
+        tab_id: String,
+        instance: uuid::Uuid,
+        popup: Option<isize>,
+    },
     LegacyUpdate {
         tab_id: String,
         instance: uuid::Uuid,
@@ -1338,6 +1344,8 @@ impl AppEvent {
             AppEvent::Chrome(_) => "chrome_cmd",
             AppEvent::ChromeLoadStarted => "chrome_load_started",
             AppEvent::ChromeReady => "chrome_ready",
+            #[cfg(windows)]
+            AppEvent::LegacyDialog { .. } => "legacy_dialog",
             AppEvent::LegacyUpdate { .. } => "legacy_update",
             AppEvent::DevtoolsCommand { .. } => "devtools_command",
             AppEvent::DevtoolsEvent { .. } => "devtools_event",

@@ -126,15 +126,15 @@ test('Inspect dispatches the captured tab after closing the menu', () => {
   const m = menu();
   m.run('ctxAction("inspect")');
   assert.equal(m.isOpen(), false);
-  assert.deepEqual(m.messages.map(message => message.command), ['InspectElement']);
-  assert.equal(m.messages[0].data.tab_id, 'clicked-tab');
+  assert.deepEqual(m.messages.map(message => message.command), ['CloseContextMenu', 'InspectElement']);
+  assert.equal(m.messages[1].data.tab_id, 'clicked-tab');
 });
 
 test('normal context actions dismiss the native menu before acting', () => {
   const m = menu();
   m.run('ctxAction("devtools")');
   assert.equal(m.isOpen(), false);
-  assert.deepEqual(m.messages.map(message => message.command), ['OpenDevtools']);
+  assert.deepEqual(m.messages.map(message => message.command), ['CloseContextMenu', 'OpenDevtools']);
 });
 
 test('Copy image retains the captured image URL after dismissing the menu', () => {
@@ -150,14 +150,15 @@ test('Paste uses the field and tab captured by the context menu', () => {
   const m = menu();
   m.run('__ctxData.editor = { id: "clicked-field" }; ctxAction("paste");');
   assert.equal(m.isOpen(), false);
-  assert.equal(m.messages[0].command, 'EditPageText');
-  assert.deepEqual({ ...m.messages[0].data }, { tab_id: 'clicked-tab', editor_id: 'clicked-field', action: 'paste' });
+  assert.deepEqual(m.messages.map(message => message.command), ['CloseContextMenu', 'EditPageText']);
+  assert.deepEqual({ ...m.messages[1].data }, { tab_id: 'clicked-tab', editor_id: 'clicked-field', action: 'paste' });
 });
 
-test('dismissal closes the menu without sending page commands', () => {
+test('repeated dismissal closes the native menu once without sending page commands', () => {
   const m = menu();
   m.run('closeContextMenu(); closeContextMenu();');
-  assert.deepEqual(m.messages.map(message => message.command), []);
+  assert.equal(m.isOpen(), false);
+  assert.deepEqual(m.messages.map(message => message.command), ['CloseContextMenu']);
 });
 
 for (const [key, shiftKey, expected] of [['F12', false, 'OpenDevtools'], ['I', true, 'OpenDevtools'], ['C', true, 'InspectPicker']]) {

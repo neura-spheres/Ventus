@@ -72,8 +72,11 @@ class Fixture(BaseHTTPRequestHandler):
         <input type="hidden" name="fixture" value="example"></form>
         <a style="display:block;height:60px" href="http://127.0.0.1:{self.server.other}/outside">Outside</a>
         <a style="display:block;height:45px" href="javascript:void(document.title='ScriptLink IE'+document.documentMode)">ScriptLink</a>
-        <a style="display:block;height:45px" href="javascript:void(window.showModalDialog&&window.showModalDialog('http://127.0.0.1:{self.server.other}/modal'))">ModalPopup</a>
+        <a style="display:block;height:45px" href="javascript:void(window.showModalDialog&&(document.title='ModalAttempt')&&window.showModalDialog('http://127.0.0.1:{self.server.other}/modal'))">ModalPopup</a>
         <a style="display:block;height:45px" href="javascript:void((function(){{var f=document.createElement('iframe');f.src='/redir-outside';document.body.appendChild(f);}})())">FrameRedir</a>
+        <a style="display:block;height:45px" href="javascript:void(window.alert('Legacy test'))">Alert</a>
+        <a style="display:block;height:45px" href="javascript:void(window.showModelessDialog&&(document.title='ModelessAttempt')&&window.showModelessDialog('http://127.0.0.1:{self.server.other}/modeless'))">ModelessPopup</a>
+        <a style="display:block;height:45px" href="javascript:void(window.setTimeout(function(){{window.alert('Delayed test notice');}},2000))">DelayedAlert</a>
         </div>
         <script>
         if (document.documentMode) {{
@@ -90,11 +93,28 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 def legacy_children(proc):
-    return [
-        p
-        for p in psutil.Process(proc.pid).children()
-        if p.name().lower() == "ventuslegacy.exe"
-    ]
+    found = []
+    for p in psutil.Process(proc.pid).children():
+        try:
+            if p.name().lower() == "ventuslegacy.exe":
+                found.append(p)
+        except psutil.NoSuchProcess:
+            pass  # A helper exiting while it is listed.
+    return found
+
+
+def keep_on_top(proc):
+    # WebView2 stops rendering a covered window, which stalls Playwright waits and
+    # clicks. Windows may open the test window behind the active app.
+    @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def top(hwnd, _):
+        pid = w.DWORD()
+        user.GetWindowThreadProcessId(hwnd, c.byref(pid))
+        if pid.value == proc.pid and user.IsWindowVisible(hwnd):
+            user.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x13)  # TOPMOST, no move/size/activate
+        return True
+
+    user.EnumWindows(top, 0)
 
 
 def native_windows(proc):
@@ -124,6 +144,41 @@ def bounds(hwnd):
     rect = w.RECT()
     assert user.GetWindowRect(hwnd, c.byref(rect))
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def dialog_notice_visible(owner):
+    found = False
+
+    @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def inspect(hwnd, _):
+        nonlocal found
+        text = c.create_unicode_buffer(128)
+        user.GetClassNameW(hwnd, text, len(text))
+        if "STATIC" in text.value.upper() and user.IsWindowVisible(hwnd):
+            user.GetWindowTextW(hwnd, text, len(text))
+            found = text.value.startswith("Dialog blocked.")
+        return not found
+
+    user.EnumChildWindows(owner, inspect, 0)
+    return found
+
+
+def owned_popup(owner, helper):
+    # GW_ENABLEDPOPUP returns just one window when several helpers show alerts.
+    found = None
+
+    @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def collect(hwnd, _):
+        nonlocal found
+        if user.IsWindowVisible(hwnd) and user.GetWindow(hwnd, 4) == owner:  # GW_OWNER
+            pid = w.DWORD()
+            user.GetWindowThreadProcessId(hwnd, c.byref(pid))
+            if pid.value == helper.pid:
+                found = hwnd
+        return found is None
+
+    user.EnumWindows(collect, 0)
+    return found
 
 
 def click(hwnd, x, y):
@@ -189,6 +244,55 @@ def test(page, proc, server, outside, root):
         page.locator("#btn-more").click()
         page.locator(selector).click()
 
+    def check_dialog_blocked(owner, y, title):
+        assert not dialog_notice_visible(owner)
+        click(native_windows(proc)[0], 25, y)
+        page.wait_for_function("title => state.active_title === title", arg=title)
+        wait(lambda: dialog_notice_visible(owner))
+        assert not outside.seen
+        assert user.IsWindowEnabled(owner)
+
+    def open_alert(owner, *, hidden=False):
+        wait(lambda: sum(bool(user.IsWindowVisible(h)) for h in native_windows(proc)) == 1)
+        active = next(h for h in native_windows(proc) if user.IsWindowVisible(h))
+        helper_pid = w.DWORD()
+        user.GetWindowThreadProcessId(active, c.byref(helper_pid))
+        assert user.IsWindowEnabled(owner)
+        click(active, 25, 425 if hidden else 335)
+        if hidden:
+            page.evaluate("send('NewTab')")
+            page.wait_for_function("!state.legacy_active")
+            wait(lambda: not user.IsWindowVisible(active))
+            assert user.IsWindowEnabled(owner), "Alert appeared before the tab was hidden"
+
+        def alert_visible():
+            popup = user.GetWindow(owner, 6)  # GW_ENABLEDPOPUP
+            return (
+                not user.IsWindowEnabled(owner)
+                and popup and popup != owner and user.IsWindowVisible(popup)
+            )
+
+        wait(alert_visible)
+        popup = user.GetWindow(owner, 6)
+        popup_pid = w.DWORD()
+        user.GetWindowThreadProcessId(popup, c.byref(popup_pid))
+        assert popup_pid.value == helper_pid.value and user.GetWindow(popup, 4) == owner
+        return popup
+
+    def dismiss_alert(hwnd):
+        assert user.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        wait(lambda: not user.IsWindow(hwnd))
+
+    def crash_helper(helper, tab_id):
+        helper.kill()
+        # Installed helpers have no per-tab directory. Wait for Ventus to
+        # process this specific tab's exit in both installed and portable builds.
+        page.wait_for_function(
+            "id => state.tabs.some(t => t.id === id && t.url.includes('-1001'))",
+            arg=tab_id,
+            polling=100,
+        )
+
     page.wait_for_function("window.__neura && state.trust")
     navigate()
     page.wait_for_function(
@@ -245,9 +349,8 @@ def test(page, proc, server, outside, root):
     assert not outside.seen
     click(native_windows(proc)[0], 25, 200)
     page.wait_for_function("state.active_title==='ScriptLink IE11'")
-    click(native_windows(proc)[0], 25, 245)
-    page.wait_for_timeout(750)
-    assert not outside.seen
+    owner = user.GetAncestor(hwnd, 2)  # GA_ROOT
+    check_dialog_blocked(owner, 245, "ModalAttempt")
     print("Cross-origin block, javascript: links and showModalDialog block passed", flush=True)
     page.evaluate("openSettings('trust')")
     wait(lambda: not user.IsWindowVisible(hwnd))
@@ -268,6 +371,8 @@ def test(page, proc, server, outside, root):
     navigate()
     page.wait_for_function("state.legacy_active && state.active_title==='Login IE11'")
     print("Overlay, tab switch, exact origin and renderer switching passed", flush=True)
+    check_dialog_blocked(owner, 380, "ModelessAttempt")
+    print("showModelessDialog block passed", flush=True)
     workspace = page.evaluate("state.active_workspace_id")
     first = legacy_children(proc)[0]
     page.evaluate("send('NewTab')")
@@ -279,7 +384,7 @@ def test(page, proc, server, outside, root):
     page.evaluate("send('CloseTab',{id:state.active_tab_id})")
     wait(lambda: legacy_children(proc) == [first])
     page.evaluate("send('NewWorkspace',{name:'Private',is_incognito:true})")
-    page.wait_for_function("privateTrustWorkspace()")
+    page.wait_for_function("isIncognitoWorkspace()")
     navigate()
     page.wait_for_function("state.active_title==='WebView2'", timeout=55000)
     assert page.locator("#more-legacy").is_hidden()
@@ -292,15 +397,77 @@ def test(page, proc, server, outside, root):
     page.evaluate("id=>send('SwitchWorkspace',{id})", workspace)
     page.evaluate("id=>send('SwitchTab',{id})", tab)
     page.wait_for_function("state.legacy_active")
+    restored = native_windows(proc)[0]
+    wait(lambda: user.IsWindowVisible(restored))
     print("Separate tabs, close and private workspace isolation passed", flush=True)
-    click(native_windows(proc)[0], 25, 290)
+    click(restored, 25, 290)
     page.wait_for_function("!state.legacy_active && state.active_url.includes('-1001')")
     wait(lambda: not legacy_children(proc))
     navigate()
     page.wait_for_function("state.active_title==='Login IE11'")
     print("Subframe cross-origin 3xx redirect termination passed", flush=True)
-    legacy_children(proc)[0].kill()
-    page.wait_for_function("!state.legacy_active && state.active_url.includes('-1001')")
+    background = legacy_children(proc)[0]
+    background_tab = page.evaluate("state.active_tab_id")
+    page.evaluate("send('NewTab')")
+    page.wait_for_function("!state.legacy_active")
+    navigate()
+    page.wait_for_function("state.active_title==='Login IE11'")
+    wait(lambda: len(legacy_children(proc)) == 2)
+    alert = open_alert(owner)
+    crash_helper(background, background_tab)
+    assert user.IsWindowVisible(alert) and not user.IsWindowEnabled(owner)
+    # Dispatch through chrome because the modal intentionally disables pointer input.
+    page.evaluate("switchLegacy(false)")
+    page.wait_for_function("!state.legacy_active && state.active_title==='WebView2'")
+    wait(lambda: not legacy_children(proc))
+    assert user.IsWindowEnabled(owner) and not user.IsWindowVisible(alert)
+    print("Background helper crash and modal owner exit passed", flush=True)
+    navigate()
+    page.wait_for_function("state.active_title==='Login IE11'")
+    alert = open_alert(owner)
+    crash_helper(legacy_children(proc)[0], page.evaluate("state.active_tab_id"))
+    assert not page.evaluate("state.legacy_active")
+    wait(lambda: user.IsWindowEnabled(owner) and not user.IsWindowVisible(alert))
+    navigate()
+    page.wait_for_function("state.active_title==='Login IE11'")
+    hidden_host = legacy_children(proc)[0]
+    hidden_tab = page.evaluate("state.active_tab_id")
+    alert = open_alert(owner, hidden=True)
+    crash_helper(hidden_host, hidden_tab)
+    wait(lambda: not list(root.glob("legacy-*")))
+    wait(lambda: user.IsWindowEnabled(owner) and not user.IsWindowVisible(alert))
+    assert page.evaluate("state.active_url === 'neura://newtab'")
+    print("Hidden Legacy alert owner crash restored browser input", flush=True)
+    navigate()
+    page.wait_for_function("state.active_title==='Login IE11'")
+    foreground = legacy_children(proc)[0]
+    foreground_tab = page.evaluate("state.active_tab_id")
+    dismiss_alert(open_alert(owner))
+    wait(lambda: user.IsWindowEnabled(owner))
+    assert legacy_children(proc) == [foreground]
+
+    # Warm up both tabs before scheduling the delayed alert. The first helper
+    # disables Ventus, then the second opens its alert on an already disabled owner.
+    page.evaluate("send('NewTab')")
+    page.wait_for_function("!state.legacy_active")
+    navigate()
+    page.wait_for_function("state.active_title==='Login IE11'")
+    wait(lambda: len(legacy_children(proc)) == 2)
+    background = next(p for p in legacy_children(proc) if p != foreground)
+    delayed = next(h for h in native_windows(proc) if user.IsWindowVisible(h))
+    click(delayed, 25, 425)
+    page.evaluate("id=>send('SwitchTab',{id})", foreground_tab)
+    wait(lambda: not user.IsWindowVisible(delayed))
+    first_alert = open_alert(owner)
+    wait(lambda: owned_popup(owner, background))
+    second_alert = owned_popup(owner, background)
+    assert owned_popup(owner, foreground) == first_alert
+    crash_helper(foreground, foreground_tab)
+    assert not user.IsWindowEnabled(owner) and user.IsWindowVisible(second_alert)
+    dismiss_alert(second_alert)
+    wait(lambda: user.IsWindowEnabled(owner))
+    assert legacy_children(proc) == [background]
+    print("Normal dismissal and overlapping Legacy alert recovery passed", flush=True)
     navigate()
     page.wait_for_function("state.active_title==='Login IE11'")
     toggle()
@@ -353,6 +520,7 @@ def run(pw, root, server, outside):
         else:
             raise AssertionError("Debug WebView2 unavailable")
         page = browser.contexts[0].pages[0]
+        keep_on_top(proc)
         page.on("pageerror", lambda err: print(str(err)[:200]))
         try:
             test(page, proc, server, outside, root)
