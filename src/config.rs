@@ -327,6 +327,7 @@ pub const OPENDNS_FAMILY_DOH: &str = "https://familyshield.opendns.com/dns-query
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum SecureDnsProvider {
+    System,
     Cloudflare,
     CloudflareMalware,
     CloudflareFamily,
@@ -340,13 +341,14 @@ pub enum SecureDnsProvider {
 
 impl Default for SecureDnsProvider {
     fn default() -> Self {
-        Self::Cloudflare
+        Self::System
     }
 }
 
 impl SecureDnsProvider {
     pub fn from_id(id: &str) -> Self {
         match id {
+            "system" => Self::System,
             "cloudflare_malware" => Self::CloudflareMalware,
             "cloudflare_family" => Self::CloudflareFamily,
             "google" => Self::Google,
@@ -359,6 +361,7 @@ impl SecureDnsProvider {
 
     pub fn endpoint(&self, custom: &str) -> Option<String> {
         match self {
+            Self::System => None,
             Self::Cloudflare => Some(CLOUDFLARE_DOH.to_string()),
             Self::CloudflareMalware => Some(CLOUDFLARE_MALWARE_DOH.to_string()),
             Self::CloudflareFamily => Some(CLOUDFLARE_FAMILY_DOH.to_string()),
@@ -560,7 +563,7 @@ impl Default for PrivacySettings {
             ad_blocker_exceptions: Vec::new(),
             site_permissions: BTreeMap::new(),
             default_permissions: SitePermissions::default(),
-            secure_dns_enabled: false,
+            secure_dns_enabled: true,
             secure_dns_provider: SecureDnsProvider::default(),
             secure_dns_mode: SecureDnsMode::default(),
             secure_dns_template: CLOUDFLARE_DOH.to_string(),
@@ -570,11 +573,18 @@ impl Default for PrivacySettings {
 }
 
 impl PrivacySettings {
-    pub fn secure_dns_endpoint(&self) -> Option<String> {
+    /// `None` = Secure DNS off (plain OS DNS). `Some((Automatic, None))` = Chromium's
+    /// "current service provider": OS resolver, upgraded to DoH when the provider supports it.
+    pub fn secure_dns_config(&self) -> Option<(SecureDnsMode, Option<String>)> {
         if !self.secure_dns_enabled {
             return None;
         }
-        self.secure_dns_provider.endpoint(&self.secure_dns_template)
+        match &self.secure_dns_provider {
+            SecureDnsProvider::System => Some((SecureDnsMode::Automatic, None)),
+            provider => provider
+                .endpoint(&self.secure_dns_template)
+                .map(|url| (self.secure_dns_mode.clone(), Some(url))),
+        }
     }
 }
 
@@ -941,10 +951,10 @@ mod tests {
             settings.appearance.tab_layout,
             super::TabLayout::Vertical
         ));
-        assert!(!settings.privacy.secure_dns_enabled);
+        assert!(settings.privacy.secure_dns_enabled);
         assert_eq!(
             settings.privacy.secure_dns_provider,
-            super::SecureDnsProvider::Cloudflare
+            super::SecureDnsProvider::System
         );
         assert_eq!(
             settings.privacy.secure_dns_mode,
@@ -1074,6 +1084,7 @@ mod tests {
     #[test]
     fn provider_ids_accept_all_settings_ui_values() {
         let cases = [
+            ("system", super::SecureDnsProvider::System),
             ("cloudflare", super::SecureDnsProvider::Cloudflare),
             (
                 "cloudflare_malware",
@@ -1098,21 +1109,44 @@ mod tests {
     }
 
     #[test]
-    fn secure_dns_endpoint_respects_toggle_and_custom_validation() {
+    fn system_provider_serializes_and_resolves_automatic_without_template() {
+        assert_eq!(super::SecureDnsProvider::System.endpoint(""), None);
+        assert_eq!(
+            serde_json::to_string(&super::SecureDnsProvider::System).unwrap(),
+            r#""system""#
+        );
+        assert_eq!(
+            serde_json::from_str::<super::SecureDnsProvider>(r#""system""#).unwrap(),
+            super::SecureDnsProvider::System
+        );
+
         let mut privacy = super::PrivacySettings::default();
-        assert_eq!(privacy.secure_dns_endpoint(), None);
+        assert_eq!(
+            privacy.secure_dns_config(),
+            Some((super::SecureDnsMode::Automatic, None))
+        );
+
+        privacy.secure_dns_enabled = false;
+        assert_eq!(privacy.secure_dns_config(), None);
 
         privacy.secure_dns_enabled = true;
+        privacy.secure_dns_provider = super::SecureDnsProvider::Cloudflare;
         assert_eq!(
-            privacy.secure_dns_endpoint(),
-            Some(super::CLOUDFLARE_DOH.to_string())
+            privacy.secure_dns_config(),
+            Some((
+                super::SecureDnsMode::Secure,
+                Some(super::CLOUDFLARE_DOH.to_string())
+            ))
         );
 
         privacy.secure_dns_provider = super::SecureDnsProvider::Custom;
         privacy.secure_dns_template = " https://dns.example/dns-query ".to_string();
         assert_eq!(
-            privacy.secure_dns_endpoint(),
-            Some("https://dns.example/dns-query".to_string())
+            privacy.secure_dns_config(),
+            Some((
+                super::SecureDnsMode::Secure,
+                Some("https://dns.example/dns-query".to_string())
+            ))
         );
 
         for invalid in [
@@ -1122,7 +1156,7 @@ mod tests {
             "https://dns.example/\tdns-query",
         ] {
             privacy.secure_dns_template = invalid.to_string();
-            assert_eq!(privacy.secure_dns_endpoint(), None);
+            assert_eq!(privacy.secure_dns_config(), None);
         }
     }
 

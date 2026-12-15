@@ -778,6 +778,26 @@ impl AppState {
         .then_some(held.tab_id.as_str())
     }
 
+    /// Titles of tabs in this window that are audibly playing (not muted), for the close prompt.
+    pub fn audible_tab_titles(&self) -> Vec<String> {
+        self.tab_manager
+            .tabs
+            .iter()
+            .filter(|t| t.is_audio_playing && !t.is_muted)
+            .map(|t| {
+                let title = t.title.trim();
+                if !title.is_empty() {
+                    title.to_string()
+                } else {
+                    url::Url::parse(&t.url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(str::to_string))
+                        .unwrap_or_else(|| "A tab".to_string())
+                }
+            })
+            .collect()
+    }
+
     /// Updates `held_content` after an event mutates tab/workspace state.
     /// Returns `(new_hold_seq, entered_new_tab_from_content)`.
     pub fn update_held_content(
@@ -4303,10 +4323,16 @@ fn uses_ip_certificate_interstitial(url: &str, status: i32) -> bool {
 
 fn web_security_signature(
     settings: &AppSettings,
-) -> (Option<String>, SecureDnsMode, bool, bool, bool, bool, bool) {
+) -> (
+    Option<(SecureDnsMode, Option<String>)>,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+) {
     (
-        settings.privacy.secure_dns_endpoint(),
-        settings.privacy.secure_dns_mode.clone(),
+        settings.privacy.secure_dns_config(),
         settings.privacy.https_only,
         settings.privacy.block_third_party_cookies,
         settings.privacy.storage_partitioning,
@@ -8550,5 +8576,29 @@ mod held_content_tests {
         assert!(!beta_after_clear
             .iter()
             .any(|i| i.url.contains("beta.example")));
+    }
+
+    #[test]
+    fn audible_tab_titles_excludes_muted_and_falls_back_to_host() {
+        let mut state = test_state();
+        assert!(state.audible_tab_titles().is_empty());
+
+        state.tab_manager.tabs[0].is_audio_playing = true;
+        state.tab_manager.tabs[0].title = "YouTube Music".to_string();
+        assert_eq!(
+            state.audible_tab_titles(),
+            vec!["YouTube Music".to_string()]
+        );
+
+        state.tab_manager.tabs[0].is_muted = true;
+        assert!(state.audible_tab_titles().is_empty());
+
+        state.tab_manager.tabs[0].is_muted = false;
+        state.tab_manager.tabs[0].title = "  ".to_string();
+        state.tab_manager.tabs[0].url = "https://music.youtube.com/watch?v=x".to_string();
+        assert_eq!(
+            state.audible_tab_titles(),
+            vec!["music.youtube.com".to_string()]
+        );
     }
 }

@@ -197,6 +197,7 @@ mod webview_arg_tests {
     fn secure_dns_adds_cloudflare_args() {
         let mut settings = config::AppSettings::default();
         settings.privacy.secure_dns_enabled = true;
+        settings.privacy.secure_dns_provider = config::SecureDnsProvider::Cloudflare;
         let args = webview_args(&settings);
         assert!(args.contains("--enable-async-dns"));
         assert!(args.contains(&doh_feature_arg(
@@ -211,6 +212,7 @@ mod webview_arg_tests {
     fn secure_dns_automatic_allows_fallback_in_feature_params() {
         let mut settings = config::AppSettings::default();
         settings.privacy.secure_dns_enabled = true;
+        settings.privacy.secure_dns_provider = config::SecureDnsProvider::Cloudflare;
         settings.privacy.secure_dns_mode = config::SecureDnsMode::Automatic;
         let args = webview_args(&settings);
         assert!(args.contains(&doh_feature_arg(
@@ -271,9 +273,20 @@ mod webview_arg_tests {
 
     #[test]
     fn secure_dns_off_keeps_doh_out() {
-        let settings = config::AppSettings::default();
+        let mut settings = config::AppSettings::default();
+        settings.privacy.secure_dns_enabled = false;
         let args = webview_args(&settings);
         assert!(!args.contains("dns-over-https"));
+    }
+
+    #[test]
+    fn secure_dns_default_uses_system_automatic_without_templates() {
+        let settings = config::AppSettings::default();
+        let args = webview_args(&settings);
+        assert!(args.contains("--enable-async-dns"));
+        assert!(args.contains("--dns-over-https-mode=automatic"));
+        assert!(!args.contains("dns-over-https-templates"));
+        assert!(!args.contains("DnsOverHttps:"));
     }
 
     #[test]
@@ -530,6 +543,7 @@ mod webview_arg_tests {
     fn secure_dns_local_state_sets_cloudflare_prefs() {
         let mut settings = config::AppSettings::default();
         settings.privacy.secure_dns_enabled = true;
+        settings.privacy.secure_dns_provider = config::SecureDnsProvider::Cloudflare;
         let mut local_state = serde_json::json!({"existing": true});
 
         apply_secure_dns_local_state(&mut local_state, &settings);
@@ -548,8 +562,25 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn secure_dns_local_state_turns_off_stale_prefs() {
+    fn secure_dns_local_state_default_uses_automatic_system_dns() {
         let settings = config::AppSettings::default();
+        let mut local_state = serde_json::json!({});
+
+        apply_secure_dns_local_state(&mut local_state, &settings);
+
+        assert_eq!(local_state["dns_over_https"]["mode"], "automatic");
+        assert_eq!(local_state["dns_over_https"]["templates"], "");
+        assert_eq!(
+            local_state["dns_over_https"]["automatic_mode_fallback_to_doh"],
+            false
+        );
+        assert_eq!(local_state["async_dns"]["enabled"], true);
+    }
+
+    #[test]
+    fn secure_dns_local_state_turns_off_stale_prefs() {
+        let mut settings = config::AppSettings::default();
+        settings.privacy.secure_dns_enabled = false;
         let mut local_state = serde_json::json!({
             "dns_over_https": {
                 "mode": "secure",
@@ -690,7 +721,8 @@ mod webview_arg_tests {
         )
         .unwrap();
 
-        let settings = config::AppSettings::default();
+        let mut settings = config::AppSettings::default();
+        settings.privacy.secure_dns_enabled = false;
         write_webview_secure_dns_prefs(&root, &settings).unwrap();
 
         let state = serde_json::from_str::<serde_json::Value>(

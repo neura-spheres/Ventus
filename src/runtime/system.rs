@@ -1002,6 +1002,34 @@ mod clipboard_tests {
     }
 }
 
+/// Ask before closing a window that is still playing audio. `true` = go ahead and close.
+fn confirm_close_with_playing_media(window: &tao::window::Window, state: &AppState) -> bool {
+    let titles = state.audible_tab_titles();
+    if titles.is_empty() {
+        return true;
+    }
+    let mut list = titles
+        .iter()
+        .take(3)
+        .map(|t| format!("• {t}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if titles.len() > 3 {
+        list.push_str(&format!("\n• and {} more", titles.len() - 3));
+    }
+    let description = format!(
+        "Media is still playing:\n\n{list}\n\nClosing Ventus will stop playback. Close anyway?"
+    );
+    rfd::MessageDialog::new()
+        .set_title("Close Ventus?")
+        .set_description(description)
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .set_parent(window)
+        .show()
+        == rfd::MessageDialogResult::Ok
+}
+
 #[cfg(test)]
 mod memory_saver_policy_tests {
     use super::*;

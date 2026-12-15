@@ -115,6 +115,7 @@ mod tests {
     fn secure_dns_options_match_supported_provider_ids() {
         let html = chrome_html();
         for expected in [
+            r#"<option value="system">Current service provider (OS Default)</option>"#,
             r#"<option value="cloudflare">Cloudflare 1.1.1.1</option>"#,
             r#"<option value="cloudflare_malware">Cloudflare Malware Protection</option>"#,
             r#"<option value="cloudflare_family">Cloudflare Family Protection</option>"#,

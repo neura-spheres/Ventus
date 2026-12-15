@@ -2144,9 +2144,17 @@ fn sync_content_views(
 ) {
     if state.minimized {
         let low_memory = state.settings.performance.memory_saver_enabled;
-        for wv in content_views.values() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        for (id, wv) in content_views {
             set_content_visible_cached(wv, false);
-            if low_memory {
+            if low_memory
+                && should_lower_tab_memory_on_minimize(
+                    state.tab_manager.get_tab(id),
+                    wv,
+                    &state.settings,
+                    now_ms,
+                )
+            {
                 set_content_memory_low(wv);
             }
         }
