@@ -229,6 +229,10 @@ pub fn run() {
     // Claim single-instance ownership before host info / AUMID work so secondary launches
     // (external link clicks, taskbar invocations) hand off and exit immediately.
     let _instance = claim_instance(new_window, cli_url.as_deref(), &data_dir);
+    #[cfg(windows)]
+    if !new_window {
+        legacy::cleanup_orphans(&data_dir);
+    }
 
     // Warm the host-info cache once, up front: it must already be populated before the panic
     // hook (which reads it) can fire, and doing it here keeps every later report/crash read
@@ -926,6 +930,9 @@ pub fn run() {
     // In-flight "Save image as" requests: save_id → chosen destination. Filled when the
     // save dialog is confirmed; drained when the content WebView posts back the image bytes.
     let mut pending_image_saves: HashMap<String, PendingImageSave> = HashMap::new();
+    // Tab ID if the currently open page context menu originated in a subframe; subframe targets
+    // must never fall back to top-frame `eval_page` (prevents cross-origin SOP/substitution).
+    let mut context_menu_subframe_tab: Option<String> = None;
     let mut cover_was_open = false;
     let mut cover_watch_id = 0u64;
     let mut app_panel_sleep_id = 0u64;
@@ -1146,6 +1153,8 @@ pub fn run() {
         .build()
         .ok();
     let mut search_suggestion_task: Option<tokio::task::JoinHandle<()>> = None;
+    #[cfg(windows)]
+    sync_active_dialog_context(&state, &chrome);
     event_loop.run(move |event, elwt, control_flow| include!("event_loop.rs"));
 }
 
@@ -1153,6 +1162,7 @@ mod agent_log;
 
 include!("startup.rs");
 include!("permissions.rs");
+include!("dialogs.rs");
 include!("site_trust.rs");
 include!("downloads.rs");
 include!("native_events.rs");

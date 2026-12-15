@@ -98,8 +98,6 @@ pub enum ChromeCommand {
         tab_id: String,
         url: String,
         enabled: bool,
-        #[serde(default)]
-        remember: bool,
     },
     OpenCompatibility {
         target: String,
@@ -502,6 +500,7 @@ pub enum ChromeCommand {
     ContextMenuSaveImage {
         url: String,
     },
+    CloseContextMenu,
     CopyImage {
         url: String,
     },
@@ -587,6 +586,28 @@ pub enum ChromeCommand {
         permission: String,
         decision: String,
     },
+    ExternalProtocolDecision {
+        id: String,
+        open: bool,
+        #[serde(default)]
+        always_allow: bool,
+    },
+    ScriptDialogDecision {
+        id: String,
+        accept: bool,
+        #[serde(default)]
+        result_text: String,
+        #[serde(default)]
+        suppress: bool,
+    },
+    BasicAuthDecision {
+        id: String,
+        submit: bool,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
     SendReport {
         message: String,
     },
@@ -612,6 +633,7 @@ impl ChromeCommand {
             | ChromeCommand::MediaButtonHover { .. }
             | ChromeCommand::ChromeReady
             | ChromeCommand::ContentPointerDown
+            | ChromeCommand::CloseContextMenu
             | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
             ChromeCommand::DownloadMedia { .. } => Some("download_media"),
@@ -774,6 +796,9 @@ impl ChromeCommand {
             ChromeCommand::ChatGptAccount { .. } => Some("chatgpt_account"),
             ChromeCommand::GetOllamaModels => Some("get_ollama_models"),
             ChromeCommand::PermissionDecision { .. } => Some("permission_decision"),
+            ChromeCommand::ExternalProtocolDecision { .. } => Some("external_protocol_decision"),
+            ChromeCommand::ScriptDialogDecision { .. } => Some("script_dialog_decision"),
+            ChromeCommand::BasicAuthDecision { .. } => Some("basic_auth_decision"),
             ChromeCommand::SendReport { .. } => Some("send_report"),
         }
     }
@@ -972,6 +997,17 @@ pub enum AppEvent {
         origin: String,
         key: String,
     },
+    /// A content tab or app panel triggered a custom Ventus chrome dialog (external
+    /// protocol, JS alert/confirm/prompt/beforeunload, or HTTP auth). Authoritative
+    /// URIs and WebView2 deferrals stay in Rust under `id`; `payload` carries display
+    /// metadata forwarded to `window.__neura.showNativeDialog`.
+    NativeDialogPrompt {
+        id: String,
+        tab_id: String,
+        /// Canonical `scheme://host[:port]` origin for `basic_auth` cross-origin checks.
+        auth_origin: Option<String>,
+        payload: serde_json::Value,
+    },
     PwdFillRequest {
         tab_id: String,
         origin: String,
@@ -1148,6 +1184,7 @@ pub enum AppEvent {
         page_url: String,
         can_back: bool,
         editor: Option<TextEditContext>,
+        from_subframe: bool,
     },
     AgentRequest(crate::runtime::AgentRequest),
     /// Agent loop → chrome UI: display a tool call in the AI sidebar
@@ -1337,6 +1374,7 @@ impl AppEvent {
             AppEvent::TranslateAvailable { .. } => "translate_available",
             AppEvent::PermissionRequested { .. } => "permission_requested",
             AppEvent::PermissionPrompt { .. } => "permission_prompt",
+            AppEvent::NativeDialogPrompt { .. } => "native_dialog_prompt",
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",

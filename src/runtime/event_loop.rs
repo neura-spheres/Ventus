@@ -1,9 +1,12 @@
 {
         *control_flow = ControlFlow::Wait;
         #[cfg(windows)]
-        if !legacy_hosts.is_empty() {
-            if let Event::UserEvent(e) = &event {
-                if legacy::stale(e, &state) { return; }
+        if let Event::UserEvent(e) = &event {
+            if legacy::stale(e, &state) {
+                if let AppEvent::NativeDialogPrompt { id, .. } = e {
+                    cancel_native_dialog_by_id(id);
+                }
+                return;
             }
         }
         let _ = &elwt;
@@ -885,8 +888,19 @@
                     app_panel_sleep_id = 0;
                     app_panel_sleep_task = None;
                     let count = app_panel_views.len();
-                    app_panel_views.retain(|_, view| {
-                        view.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
+                    app_panel_views.retain(|panel_url, view| {
+                        let keep = view
+                            .url()
+                            .is_ok_and(|url| tab_notifications_allowed(&url, &state.settings));
+                        #[cfg(windows)]
+                        if !keep {
+                            let pid = app_panel_id(panel_url);
+                            dismiss_tab_permissions(&pid, &chrome);
+                            dismiss_tab_native_dialogs(&pid, &chrome, true, true);
+                        }
+                        #[cfg(not(windows))]
+                        let _ = panel_url;
+                        keep
                     });
                     app_panel_suspended.retain(|url| app_panel_views.contains_key(url));
                     reconcile_media_controls(
@@ -939,6 +953,7 @@
                     for id in incog_ids {
                         discard_content_view(
                             &id,
+                            &chrome,
                             &mut content_views,
                             &mut content_hwnds,
                             &mut suspended_tabs,
@@ -1109,6 +1124,8 @@
                     );
                     if fatal {
                         chrome_ready_done = false;
+                        #[cfg(windows)]
+                        dismiss_all_native_dialogs(&chrome);
                         reset_chrome_layout_caches();
                         if !reload_chrome_html(&chrome) {
                             tracing::error!(
@@ -1198,6 +1215,7 @@
                 if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                     teardown_content_view(
                         &tab_id,
+                        &chrome,
                         &mut content_views,
                         &mut content_hwnds,
                         &mut suspended_tabs,
@@ -1212,6 +1230,7 @@
                 }
                 teardown_content_view(
                     &tab_id,
+                    &chrome,
                     &mut content_views,
                     &mut content_hwnds,
                     &mut suspended_tabs,
@@ -1711,10 +1730,15 @@
                     ));
                 }
             }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::CloseContextMenu)) => {
+                context_menu_subframe_tab = None;
+                clear_pending_context_menu();
+            }
+
             Event::UserEvent(app_event) => {
                 let mut agent_navigation = None;
                 let mut agent_activation = None;
-                let app_event = if let AppEvent::AgentRequest(request) = app_event {
+                let mut app_event = if let AppEvent::AgentRequest(request) = app_event {
                     let pending = state.ai_pending_tools.clone();
                     let run = agent_log::id(request.generation);
                     if request.generation != ai_generation.load(Ordering::SeqCst) {
@@ -2002,6 +2026,7 @@
                         && state.native_nav_ids.get(tab_id) != Some(nav_id)
                     {
                         dismiss_tab_permissions(tab_id, &chrome);
+                        dismiss_tab_native_dialogs(tab_id, &chrome, false, true);
                     }
                     if *native && !quiet_nav_event {
                         watch_load(
@@ -2079,7 +2104,79 @@
                     .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
                     .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
                 let media_before = state.settings.downloads.media_download_button;
+                if matches!(
+                    &app_event,
+                    AppEvent::Chrome(
+                        ChromeCommand::ContentPointerDown
+                            | ChromeCommand::SwitchTab { .. }
+                            | ChromeCommand::SwitchTabOffset { .. }
+                            | ChromeCommand::CloseTab { .. }
+                            | ChromeCommand::NewTab
+                            | ChromeCommand::SwitchWorkspace { .. }
+                            | ChromeCommand::Navigate { .. }
+                            | ChromeCommand::NavigateFromOverlay { .. }
+                            | ChromeCommand::Reload
+                            | ChromeCommand::HardReload
+                            | ChromeCommand::Back
+                            | ChromeCommand::Forward
+                    )
+                ) {
+                    context_menu_subframe_tab = None;
+                    clear_pending_context_menu();
+                }
+                if matches!(
+                    &app_event,
+                    AppEvent::Chrome(
+                        ChromeCommand::Navigate { .. }
+                            | ChromeCommand::NavigateFromOverlay { .. }
+                            | ChromeCommand::Reload
+                            | ChromeCommand::HardReload
+                            | ChromeCommand::Back
+                            | ChromeCommand::Forward
+                    )
+                ) {
+                    if let Some(active) = state.tab_manager.active_tab_id.as_deref() {
+                        clear_native_save_as_for_tab(active);
+                    }
+                }
+                if let AppEvent::ContentContextMenu {
+                    tab_id,
+                    x,
+                    y,
+                    image_src,
+                    from_subframe,
+                    ..
+                } = &mut app_event
+                {
+                    if *from_subframe {
+                        let scale = window.scale_factor().max(0.5);
+                        let zoom = app::tab_zoom(&state, tab_id).max(0.25);
+                        *x /= scale * zoom;
+                        *y /= scale * zoom;
+                        context_menu_subframe_tab = Some(tab_id.clone());
+                    } else {
+                        context_menu_subframe_tab = None;
+                        enrich_context_menu_image_src(tab_id, image_src);
+                    }
+                }
+                #[cfg(windows)]
+                let focus_native_dialog = if let AppEvent::NativeDialogPrompt { id, tab_id, .. } = &app_event {
+                    if !is_native_dialog_pending(id) {
+                        return;
+                    }
+                    bind_basic_auth_nav_context(id, &state);
+                    is_tab_active_for_dialog(tab_id)
+                } else {
+                    false
+                };
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                #[cfg(windows)]
+                {
+                    sync_active_dialog_context(&state, &chrome);
+                    if focus_native_dialog {
+                        let _ = chrome.focus();
+                    }
+                }
                 if media_before != state.settings.downloads.media_download_button {
                     sync_media_setting(state.settings.downloads.media_download_button, &content_views, &mut media_probe);
                 }
@@ -2340,6 +2437,7 @@
                         action,
                         TabAction::CacheFavicon { .. }
                             | TabAction::ResolvePermission { .. }
+                            | TabAction::ResolveNativeDialog(_)
                             | TabAction::SendReport(_)
                             | TabAction::ContentScript(_)
                             | TabAction::ContentScriptOnTab { .. }
@@ -2399,8 +2497,7 @@
                             #[cfg(windows)]
                             if let Some(id) = state.tab_manager.active_tab_id.clone() {
                                 if command == "open" {
-                                    dismiss_tab_permissions(&id, &chrome);
-                                    teardown_content_view(&id, &mut content_views, &mut content_hwnds,
+                                    teardown_content_view(&id, &chrome, &mut content_views, &mut content_hwnds,
                                         &mut suspended_tabs, &mut load_watches, &mut state,
                                         &mut media_controls, &rt, &proxy_main);
                                     pending_wake_build = None;
@@ -2419,7 +2516,7 @@
                                         }
                                     }
                                     apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
-                                } else if let Some(host) = legacy_hosts.get(&id) {
+                                } else if let Some(host) = legacy_hosts.get_mut(&id) {
                                     host.send(command);
                                 }
                             }
@@ -2458,6 +2555,12 @@
                             resolve_permission(&id, allow);
                             #[cfg(not(windows))]
                             let _ = (id, allow);
+                        }
+                        TabAction::ResolveNativeDialog(cmd) => {
+                            #[cfg(windows)]
+                            resolve_native_dialog(cmd, &mut state, &chrome);
+                            #[cfg(not(windows))]
+                            let _ = cmd;
                         }
                         TabAction::SendReport(report) => {
                             let proxy_r = proxy_main.clone();
@@ -2538,10 +2641,9 @@
                             }
                         }
                         TabAction::Remove(id) => {
-                            #[cfg(windows)]
-                            dismiss_tab_permissions(&id, &chrome);
                             teardown_content_view(
                                 &id,
+                                &chrome,
                                 &mut content_views,
                                 &mut content_hwnds,
                                 &mut suspended_tabs,
@@ -2562,10 +2664,9 @@
                         }
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
-                                #[cfg(windows)]
-                                dismiss_tab_permissions(&id, &chrome);
                                 teardown_content_view(
                                     &id,
+                                    &chrome,
                                     &mut content_views,
                                     &mut content_hwnds,
                                     &mut suspended_tabs,
@@ -2587,7 +2688,10 @@
                         }
                         TabAction::DropContent { tab_id } => {
                             #[cfg(windows)]
-                            dismiss_tab_permissions(&tab_id, &chrome);
+                            {
+                                dismiss_tab_permissions(&tab_id, &chrome);
+                                dismiss_tab_native_dialogs(&tab_id, &chrome, true, true);
+                            }
                             if let Some(mc) = media_controls.as_mut() {
                                 let req = mc.clear_tab(&tab_id);
                                 spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
@@ -2736,6 +2840,7 @@
                         TabAction::ShowErrorPage { tab_id } => {
                             teardown_content_view(
                                 &tab_id,
+                                &chrome,
                                 &mut content_views,
                                 &mut content_hwnds,
                                 &mut suspended_tabs,
@@ -2756,6 +2861,8 @@
                         }
                         TabAction::ContentGoBack => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
+                                #[cfg(windows)]
+                                dismiss_tab_native_dialogs(id, &chrome, false, true);
                                 if let Some(wv) = content_views.get(id) {
                                     wake_content_webview(wv);
                                     let _ = wv.go_back();
@@ -2764,6 +2871,8 @@
                         }
                         TabAction::ContentGoForward => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
+                                #[cfg(windows)]
+                                dismiss_tab_native_dialogs(id, &chrome, false, true);
                                 if let Some(wv) = content_views.get(id) {
                                     wake_content_webview(wv);
                                     let _ = wv.go_forward();
@@ -2844,7 +2953,15 @@
                         TabAction::ContentNavigate(url) => {
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 #[cfg(windows)]
-                                dismiss_tab_permissions(id, &chrome);
+                                {
+                                    dismiss_tab_permissions(id, &chrome);
+                                    dismiss_tab_native_dialogs(
+                                        id,
+                                        &chrome,
+                                        url.starts_with("neura://"),
+                                        true,
+                                    );
+                                }
                                 if url.starts_with("neura://") {
                                     let id = id.clone();
                                     if let Some(mc) = media_controls.as_mut() {
@@ -3014,6 +3131,8 @@
                             });
                         }
                         TabAction::ReloadContent { tab_id, url } => {
+                            #[cfg(windows)]
+                            dismiss_tab_native_dialogs(&tab_id, &chrome, false, true);
                             if let Some(wv) = content_views.get(&tab_id) {
                                 state.native_nav_ids.insert(tab_id.clone(), 0);
                                 state.native_loads.remove(&tab_id);
@@ -3221,8 +3340,6 @@
                             }
                         }
                         TabAction::RebuildContent { tab_id, url } => {
-                            #[cfg(windows)]
-                            dismiss_tab_permissions(&tab_id, &chrome);
                             state.native_nav_ids.insert(tab_id.clone(), 0);
                             state.native_loads.remove(&tab_id);
                             state
@@ -3230,6 +3347,7 @@
                                 .insert(tab_id.clone(), url.clone());
                             teardown_content_view(
                                 &tab_id,
+                                &chrome,
                                 &mut content_views,
                                 &mut content_hwnds,
                                 &mut suspended_tabs,
@@ -3487,108 +3605,142 @@
                             }
                         }
                         TabAction::SaveImageAs { url } => {
-                            let filename = image_filename_from_url(&url);
-                            let mut dlg = rfd::FileDialog::new()
-                                .set_title("Save image as")
-                                .set_file_name(&filename)
-                                .add_filter(
-                                    "Images",
-                                    &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"],
-                                )
-                                .add_filter("All files", &["*"]);
-                            // Default to the configured download folder, else the user's Downloads.
-                            let default_dir = {
-                                let prefs = shared_dl_dir
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .clone();
-                                if prefs.dir.exists() {
-                                    Some(prefs.dir)
-                                } else {
-                                    directories::UserDirs::new()
-                                        .and_then(|ud| ud.download_dir().map(|p| p.to_path_buf()))
-                                }
-                            };
-                            if let Some(dir) = default_dir {
-                                dlg = dlg.set_directory(dir);
-                            }
-                            if let Some(dest) = dlg.save_file() {
-                                let dest_str = dest.to_string_lossy().to_string();
-                                let fname = dest
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or(&filename)
-                                    .to_string();
-                                // Show the download immediately (panel + feedback animation).
-                                let _ = proxy_main.send_event(AppEvent::DownloadStarted {
-                                    id: None,
-                                    url: url.clone(),
-                                    filename: fname,
-                                    path: dest_str.clone(),
-                                    total: None,
-                                });
-                                if url.starts_with("data:") {
-                                    // Self-contained — decode and write without involving the page.
-                                    let proxy_sa = proxy_main.clone();
-                                    rt.spawn(async move {
-                                        let ok = decode_data_url(&url)
-                                            .and_then(|bytes| Ok(std::fs::write(&dest, bytes)?))
-                                            .is_ok();
-                                        let _ = proxy_sa.send_event(AppEvent::DownloadCompleted {
-                                            url,
-                                            path: Some(dest_str),
-                                            success: ok,
-                                        });
-                                    });
-                                } else {
-                                    // Fetch inside the active page (cookies, session, blob: access),
-                                    // then write the bytes it returns. SaveImageData resolves it.
-                                    let active = state.tab_manager.active_tab_id.clone();
-                                    let referer = state
-                                        .tab_manager
-                                        .active_tab()
-                                        .map(|t| t.url.clone())
-                                        .unwrap_or_default();
-                                    let live = active
-                                        .as_ref()
-                                        .and_then(|id| content_views.get(id))
-                                        .is_some();
-                                    if live {
-                                        let save_id = uuid::Uuid::new_v4().to_string();
-                                        let script = save_image_fetch_script(&save_id, &url);
-                                        if let Some(wv) =
-                                            active.as_ref().and_then(|id| content_views.get(id))
-                                        {
-                                            eval_page(wv, &script);
-                                            pending_image_saves.insert(
-                                                save_id,
-                                                PendingImageSave {
-                                                    dest,
-                                                    url,
-                                                    referer,
-                                                },
-                                            );
-                                        }
+                            let active_tab = state.tab_manager.active_tab_id.as_deref();
+                            let from_subframe =
+                                context_menu_subframe_tab.take().as_deref() == active_tab
+                                    && active_tab.is_some();
+                            let native_handled = active_tab.is_some_and(|tab_id| {
+                                try_native_context_menu_cmd(tab_id, NativeContextCmd::SaveImage)
+                            });
+                            if !native_handled && !from_subframe {
+                                let filename = image_filename_from_url(&url);
+                                let mut dlg = rfd::FileDialog::new()
+                                    .set_title("Save image as")
+                                    .set_file_name(&filename)
+                                    .add_filter(
+                                        "Images",
+                                        &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"],
+                                    )
+                                    .add_filter("All files", &["*"]);
+                                // Default to the configured download folder, else the user's Downloads.
+                                let default_dir = {
+                                    let prefs = shared_dl_dir
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .clone();
+                                    if prefs.dir.exists() {
+                                        Some(prefs.dir)
                                     } else {
-                                        // No live page (e.g. internal tab) — best-effort server fetch.
+                                        directories::UserDirs::new()
+                                            .and_then(|ud| ud.download_dir().map(|p| p.to_path_buf()))
+                                    }
+                                };
+                                if let Some(dir) = default_dir {
+                                    dlg = dlg.set_directory(dir);
+                                }
+                                if let Some(dest) = dlg.save_file() {
+                                    let dest_str = dest.to_string_lossy().to_string();
+                                    let fname = dest
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or(&filename)
+                                        .to_string();
+                                    // Show the download immediately (panel + feedback animation).
+                                    let _ = proxy_main.send_event(AppEvent::DownloadStarted {
+                                        id: None,
+                                        url: url.clone(),
+                                        filename: fname,
+                                        path: dest_str.clone(),
+                                        total: None,
+                                    });
+                                    if url.starts_with("data:") {
+                                        // Self-contained — decode and write without involving the page.
                                         let proxy_sa = proxy_main.clone();
                                         rt.spawn(async move {
-                                            let ok = match fetch_image_bytes(&url, &referer).await {
-                                                Ok(bytes) => std::fs::write(&dest, bytes).is_ok(),
-                                                Err(_) => false,
-                                            };
+                                            let ok = decode_data_url(&url)
+                                                .and_then(|bytes| Ok(std::fs::write(&dest, bytes)?))
+                                                .is_ok();
                                             let _ = proxy_sa.send_event(AppEvent::DownloadCompleted {
                                                 url,
                                                 path: Some(dest_str),
                                                 success: ok,
                                             });
                                         });
+                                    } else {
+                                        // Fetch inside the active page (cookies, session, blob: access),
+                                        // then write the bytes it returns. SaveImageData resolves it.
+                                        let active = state.tab_manager.active_tab_id.clone();
+                                        let referer = state
+                                            .tab_manager
+                                            .active_tab()
+                                            .map(|t| t.url.clone())
+                                            .unwrap_or_default();
+                                        let live = active
+                                            .as_ref()
+                                            .and_then(|id| content_views.get(id))
+                                            .is_some();
+                                        if live {
+                                            let save_id = uuid::Uuid::new_v4().to_string();
+                                            let script = save_image_fetch_script(&save_id, &url);
+                                            if let Some(wv) =
+                                                active.as_ref().and_then(|id| content_views.get(id))
+                                            {
+                                                eval_page(wv, &script);
+                                                pending_image_saves.insert(
+                                                    save_id,
+                                                    PendingImageSave {
+                                                        dest,
+                                                        url,
+                                                        referer,
+                                                    },
+                                                );
+                                            }
+                                        } else {
+                                            // No live page (e.g. internal tab) — best-effort server fetch.
+                                            let proxy_sa = proxy_main.clone();
+                                            rt.spawn(async move {
+                                                let ok = match fetch_image_bytes(&url, &referer).await {
+                                                    Ok(bytes) => std::fs::write(&dest, bytes).is_ok(),
+                                                    Err(_) => false,
+                                                };
+                                                let _ = proxy_sa.send_event(AppEvent::DownloadCompleted {
+                                                    url,
+                                                    path: Some(dest_str),
+                                                    success: ok,
+                                                });
+                                            });
+                                        }
                                     }
                                 }
                             }
                         }
                         TabAction::CopyImageToClipboard { url } => {
-                            if url.starts_with("data:") {
+                            let active_tab = state.tab_manager.active_tab_id.as_deref();
+                            let from_subframe =
+                                context_menu_subframe_tab.take().as_deref() == active_tab
+                                    && active_tab.is_some();
+                            let seq_before = clipboard_sequence_number();
+                            let native_handled = active_tab.is_some_and(|tab_id| {
+                                try_native_context_menu_cmd(tab_id, NativeContextCmd::CopyImage)
+                            });
+                            if native_handled {
+                                // Chromium performs `copyImage` asynchronously; wait briefly for
+                                // Windows' clipboard sequence number to advance before reporting.
+                                let proxy_cp = proxy_main.clone();
+                                rt.spawn(async move {
+                                    for _ in 0..40 {
+                                        if clipboard_sequence_number() != seq_before {
+                                            let _ = proxy_cp
+                                                .send_event(AppEvent::CopyImageResult { success: true });
+                                            return;
+                                        }
+                                        tokio::time::sleep(Duration::from_millis(50)).await;
+                                    }
+                                });
+                            } else if from_subframe {
+                                let _ = proxy_main
+                                    .send_event(AppEvent::CopyImageResult { success: false });
+                            } else if url.starts_with("data:") {
                                 let proxy_cp = proxy_main.clone();
                                 rt.spawn(async move {
                                     let ok = decode_data_url(&url)
@@ -3728,6 +3880,8 @@
                         }
                         TabAction::AppPanelReload => {
                             if let Some(url) = state.app_panel_active.as_ref() {
+                                #[cfg(windows)]
+                                dismiss_tab_native_dialogs(&app_panel_id(url), &chrome, false, true);
                                 if let Some(wv) = app_panel_views.get(url) {
                                     eval_page(wv, "location.reload()");
                                 }
@@ -4010,6 +4164,7 @@
                     };
                     sleep_check_at = Instant::now() + next_check;
                     let trim = trim_tab_memory(
+                        &chrome,
                         &mut content_views,
                         &mut content_hwnds,
                         &mut suspended_tabs,
@@ -4248,6 +4403,8 @@
                     &window,
                     &layout_config,
                 );
+                #[cfg(windows)]
+                legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
             }
 
             Event::WindowEvent {
@@ -4255,6 +4412,7 @@
                 window_id,
                 ..
             } if window_id == window.id() => {
+                tighten_native_save_as_expiry();
                 taskbar_attention.clear(&window);
                 // Another window may have changed settings while this one was in the background.
                 let zoom_before = state.settings.appearance.zoom_level;
@@ -4323,12 +4481,28 @@
                     &window,
                     &layout_config,
                 );
+                #[cfg(windows)]
+                legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
+            }
+
+            Event::WindowEvent {
+                event: WindowEvent::Focused(false),
+                window_id,
+                ..
+            } if window_id == window.id() => {
+                context_menu_subframe_tab = None;
+                clear_pending_context_menu();
+                let _ = chrome.evaluate_script(
+                    "window.__neura&&window.__neura.closeContextMenu&&window.__neura.closeContextMenu()",
+                );
             }
 
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                context_menu_subframe_tab = None;
+                clear_pending_context_menu();
                 let _ = window.set_visible(false);
                 #[cfg(windows)]
                 destroy_popup_shadow();

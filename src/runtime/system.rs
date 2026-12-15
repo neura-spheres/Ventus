@@ -590,6 +590,17 @@ fn read_clipboard_text() -> Option<String> {
 }
 
 #[cfg(windows)]
+fn clipboard_sequence_number() -> u32 {
+    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+#[cfg(not(windows))]
+fn clipboard_sequence_number() -> u32 {
+    0
+}
+
+#[cfg(windows)]
 fn write_clipboard_text(text: &str, owner: isize) -> anyhow::Result<()> {
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard};
     let bytes: Vec<u8> = text
@@ -629,9 +640,15 @@ fn save_image_fetch_script(save_id: &str, url: &str) -> String {
   function __post(ok,data){{
     try{{ window.ipc.postMessage(JSON.stringify({{cmd:'save_image_data',save_id:__id,ok:ok,data:data||''}})); }}catch(e){{}}
   }}
+  function __fetch(credentials){{
+    return fetch(__u,{{credentials:credentials}})
+      .then(function(r){{ if(!r.ok) throw new Error('status'); return r.blob(); }});
+  }}
   try{{
-    fetch(__u,{{credentials:'include'}})
-      .then(function(r){{ if(!r.ok) throw new Error('status'); return r.blob(); }})
+    var __crossOrigin = !__u.startsWith('blob:') && new URL(__u, location.href).origin !== location.origin;
+    var __image = __fetch(__crossOrigin ? 'omit' : 'include');
+    if(__crossOrigin) __image = __image.catch(function(){{ return __fetch('include'); }});
+    __image
       .then(function(b){{
         var fr=new FileReader();
         fr.onload=function(){{ __post(true,fr.result); }};

@@ -518,4 +518,50 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn incognito_isolates_omnibox_learning_search_suggestions_and_tab_search() {
+        let html = chrome_html();
+        for expected in [
+            "function isIncognitoWorkspace()",
+            "if (isIncognitoWorkspace() || !searchSuggestionsEnabled() || !q || !engine || engine.id !== 'google')",
+            "if (isIncognitoWorkspace() || Number(payload.id) !== searchSuggestionId) return;",
+            "function recordOmniboxPick(url) {\n  if (!url || isIncognitoWorkspace()) return;",
+            "function omniboxSetPref(url, opts) {\n  if (!url || isIncognitoWorkspace()) return;",
+            "function recordSpotlightPick(url) {\n  if (isIncognitoWorkspace()) return;",
+            "(!!wsIncog.get(t.workspace_id) === incog)",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing incognito isolation guard: {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_dialog_wiring_and_security_invariants() {
+        let html = chrome_html();
+        for expected in [
+            "setChromeOverlayForEl('native-dialog', el)",
+            "clearChromeOverlay('native-dialog')",
+            "function clearNativeDialogSensitiveInputs()",
+            "send('ExternalProtocolDecision'",
+            "send('ScriptDialogDecision'",
+            "send('BasicAuthDecision'",
+            "positionNativeDialog();",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing native dialog contract hook: {expected}"
+            );
+        }
+        assert!(
+            !html.contains("Proxy sign in"),
+            "untrusted proxy title heuristic should not exist in chrome.html"
+        );
+        assert!(
+            !html.contains("privateTrustWorkspace"),
+            "duplicate incognito helper should stay consolidated into isIncognitoWorkspace"
+        );
+    }
 }

@@ -683,6 +683,78 @@ pub fn learn(conn: &Connection, model: &mut Model, raw_q: &str, chosen: &str, sh
     record_pick(conn, &q, chosen, now);
 }
 
+/// Remove all learned `(prefix, url)` omnibox associations (used when clearing history).
+pub fn clear_learned(conn: &Connection) {
+    let _ = conn.execute("DELETE FROM omnibox_learn", []);
+}
+
+/// Remove learned `(prefix, url)` omnibox associations for URLs / sites that no longer
+/// have any remaining rows in browsing history.
+pub fn prune_learned_urls(conn: &Connection, deleted_urls: &[String]) {
+    if deleted_urls.is_empty() {
+        return;
+    }
+    let mut orphaned_urls: HashSet<String> = HashSet::new();
+    let mut host_candidates_cache: HashMap<String, Vec<repositories::HistoryCandidate>> =
+        HashMap::new();
+    let mut checked_sites: HashSet<String> = HashSet::new();
+    let mut orphaned_sites: HashSet<String> = HashSet::new();
+    for raw in deleted_urls {
+        let key_url = url_key(raw);
+        if let Some((site_k, _, host)) = site_parts(raw) {
+            let cands = host_candidates_cache
+                .entry(host.clone())
+                .or_insert_with(|| {
+                    repositories::history_candidates_for_host(conn, &host, 300).unwrap_or_default()
+                });
+            let still_has_url = cands.iter().any(|h| url_key(&h.url) == key_url);
+            if !still_has_url {
+                orphaned_urls.insert(key_url);
+            }
+            if checked_sites.insert(site_k.clone())
+                && !cands
+                    .iter()
+                    .any(|h| site_parts(&h.url).map(|p| p.0 == site_k).unwrap_or(false))
+            {
+                orphaned_sites.insert(site_k);
+            }
+        } else {
+            let still_has_url = conn
+                .query_row(
+                    "SELECT 1 FROM history WHERE url = ?1 LIMIT 1",
+                    params![raw],
+                    |_| Ok(()),
+                )
+                .is_ok();
+            if !still_has_url {
+                orphaned_urls.insert(key_url);
+            }
+        }
+    }
+    if orphaned_urls.is_empty() && orphaned_sites.is_empty() {
+        return;
+    }
+
+    let urls_to_delete: HashSet<String> = load_assoc(conn)
+        .into_iter()
+        .filter(|a| {
+            orphaned_urls.contains(&url_key(&a.url))
+                || site_key(&a.url).is_some_and(|k| orphaned_sites.contains(&k))
+        })
+        .map(|a| a.url)
+        .collect();
+    if urls_to_delete.is_empty() {
+        return;
+    }
+    let Ok(tx) = conn.unchecked_transaction() else {
+        return;
+    };
+    for url in urls_to_delete {
+        let _ = tx.execute("DELETE FROM omnibox_learn WHERE url = ?1", params![url]);
+    }
+    let _ = tx.commit();
+}
+
 fn step(
     model: &mut Model,
     q: &str,
@@ -1444,5 +1516,59 @@ mod tests {
             items.first().and_then(|s| s.favicon.as_deref()),
             Some("data:image/png;base64,abc")
         );
+    }
+
+    #[test]
+    fn prune_learned_urls_keeps_site_until_last_history_entry_is_removed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                workspace_id TEXT,
+                visited_at INTEGER NOT NULL
+            );
+            CREATE TABLE omnibox_learn (
+                prefix TEXT NOT NULL,
+                url TEXT NOT NULL,
+                picks INTEGER NOT NULL DEFAULT 0,
+                last_pick INTEGER NOT NULL,
+                PRIMARY KEY (prefix, url)
+            );",
+        )
+        .unwrap();
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO history(url, title, workspace_id, visited_at) VALUES(?1, 'One', NULL, ?2)",
+            params!["https://example.test/one", now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO history(url, title, workspace_id, visited_at) VALUES(?1, 'Two', NULL, ?2)",
+            params!["https://example.test/two", now],
+        )
+        .unwrap();
+        record_pick(&conn, "ex", "https://example.test/", now);
+        record_pick(&conn, "ex", "https://example.test/one", now);
+
+        // Delete /one while /two still exists: /one learned pick is pruned, site root stays.
+        conn.execute(
+            "DELETE FROM history WHERE url = 'https://example.test/one'",
+            [],
+        )
+        .unwrap();
+        prune_learned_urls(&conn, &["https://example.test/one".to_string()]);
+        let after_first: Vec<String> = load_assoc(&conn).into_iter().map(|a| a.url).collect();
+        assert_eq!(after_first, vec!["https://example.test/"]);
+
+        // Delete /two (last history entry for site): site root learned pick is now pruned too.
+        conn.execute(
+            "DELETE FROM history WHERE url = 'https://example.test/two'",
+            [],
+        )
+        .unwrap();
+        prune_learned_urls(&conn, &["https://example.test/two".to_string()]);
+        assert!(load_assoc(&conn).is_empty());
     }
 }

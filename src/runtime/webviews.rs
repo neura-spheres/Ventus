@@ -247,6 +247,7 @@ fn build_content_webview_once(
                         page_url,
                         can_back,
                         editor,
+                        from_subframe: false,
                     });
                     return;
                 }
@@ -641,7 +642,7 @@ fn build_content_webview_once(
     };
     let _ = wv.zoom(global_zoom);
     #[cfg(windows)]
-    disable_default_content_context_menu(&wv);
+    attach_context_menu_handler(&wv, proxy.clone(), tab_id.to_string());
     #[cfg(windows)]
     attach_accelerators(&wv, proxy.clone());
     #[cfg(windows)]
@@ -664,7 +665,14 @@ fn build_content_webview_once(
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }
-        attach_trust_handlers(&wv, state.trust.clone(), proxy.clone(), incognito);
+        attach_trust_handlers(
+            &wv,
+            state.trust.clone(),
+            proxy.clone(),
+            incognito,
+            Some(tab_id.to_string()),
+        );
+        attach_native_dialog_handlers(&wv, proxy.clone(), tab_id.to_string());
         attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), privacy.site_permissions.clone());
         attach_download_handler(&wv, proxy.clone(), tab_id.to_string(), (!incognito).then(||state.trust.clone()));
         attach_audio_playing_handler(&wv, proxy.clone(), tab_id.to_string());
@@ -675,8 +683,248 @@ fn build_content_webview_once(
 }
 
 #[cfg(windows)]
-fn disable_default_content_context_menu(wv: &WebView) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
+unsafe fn read_pwstr(
+    read: impl FnOnce(*mut wv2core::PWSTR) -> wv2core::Result<()>,
+) -> String {
+    let mut ptr = wv2core::PWSTR::null();
+    if read(&mut ptr).is_ok() {
+        take_pwstr(ptr)
+    } else {
+        String::new()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeContextCmd {
+    SaveImage,
+    CopyImage,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct NativeSaveAsTracker {
+    entries: HashMap<String, NativeSaveAsEntry>,
+}
+
+#[cfg(any(windows, test))]
+struct NativeSaveAsEntry {
+    expected_url: String,
+    expires_at: std::time::Instant,
+}
+
+#[cfg(any(windows, test))]
+impl NativeSaveAsTracker {
+    const INITIAL_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+    const POST_FOCUS_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+    fn record(&mut self, tab_id: String, expected_url: String, now: std::time::Instant) {
+        if expected_url.is_empty() {
+            return;
+        }
+        self.entries.insert(
+            tab_id,
+            NativeSaveAsEntry {
+                expected_url,
+                expires_at: now + Self::INITIAL_TTL,
+            },
+        );
+    }
+
+    /// Consumes and returns `true` only when `tab_id` has an unexpired entry whose bound URL
+    /// matches `download_url`. Unrelated downloads on the same tab cannot steal the token.
+    fn take_matching(&mut self, tab_id: &str, download_url: &str, now: std::time::Instant) -> bool {
+        self.entries.retain(|_, e| e.expires_at > now);
+        let matches = self
+            .entries
+            .get(tab_id)
+            .is_some_and(|e| !download_url.is_empty() && e.expected_url == download_url);
+        if matches {
+            self.entries.remove(tab_id);
+        }
+        matches
+    }
+
+    /// Once focus returns to the browser window (after the modal Save As dialog closes), cap
+    /// remaining TTL so a cancelled Save As expires promptly while still allowing a just-saved
+    /// `DownloadStarting` event to land.
+    fn tighten_expiry_after_focus(&mut self, now: std::time::Instant) {
+        let cap = now + Self::POST_FOCUS_TTL;
+        self.entries.retain(|_, e| e.expires_at > now);
+        for entry in self.entries.values_mut() {
+            if entry.expires_at > cap {
+                entry.expires_at = cap;
+            }
+        }
+    }
+
+    fn clear_tab(&mut self, tab_id: &str) {
+        self.entries.remove(tab_id);
+    }
+}
+
+#[cfg(windows)]
+struct PendingContextMenu {
+    tab_id: String,
+    args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
+    deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+    save_image_cmd_id: Option<i32>,
+    copy_image_cmd_id: Option<i32>,
+    image_src: String,
+}
+
+#[cfg(windows)]
+impl PendingContextMenu {
+    fn complete_with_command(self, cmd_id: i32) -> bool {
+        // `self` drops right after returning, so `Drop` completes the deferral outside any
+        // `RefCell` borrow and after `SetSelectedCommandId` succeeds.
+        unsafe { self.args.SetSelectedCommandId(cmd_id) }.is_ok()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PendingContextMenu {
+    fn drop(&mut self) {
+        let _ = unsafe { self.deferral.Complete() };
+    }
+}
+
+#[cfg(windows)]
+thread_local! {
+    static PENDING_CONTEXT_MENU: std::cell::RefCell<Option<PendingContextMenu>> =
+        const { std::cell::RefCell::new(None) };
+
+    /// Tabs that just triggered WebView2's native "saveImageAs" command, bound to the image URL.
+    /// WebView2 displays its own Chromium "Save As" dialog before firing `DownloadStarting` with
+    /// the user's chosen `ResultFilePath`, so Ventus skips its own Save dialog only when the
+    /// incoming download matches that tab and URL.
+    static NATIVE_SAVE_AS_TABS: std::cell::RefCell<NativeSaveAsTracker> =
+        std::cell::RefCell::new(NativeSaveAsTracker::default());
+}
+
+#[cfg(windows)]
+fn replace_pending_context_menu(next: Option<PendingContextMenu>) {
+    // Move the old value out of `with(...)` so `PendingContextMenu::drop` (which calls
+    // `deferral.Complete()` on the STA UI thread) runs AFTER the `RefMut` borrow is released.
+    let _prev = PENDING_CONTEXT_MENU.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), next));
+}
+
+#[cfg(windows)]
+fn clear_pending_context_menu() {
+    replace_pending_context_menu(None);
+}
+
+#[cfg(not(windows))]
+fn clear_pending_context_menu() {}
+
+#[cfg(windows)]
+fn clear_pending_context_menu_for_tab(tab_id: &str) {
+    let _prev = PENDING_CONTEXT_MENU.with(|slot| slot.borrow_mut().take_if(|p| p.tab_id == tab_id));
+    clear_native_save_as_for_tab(tab_id);
+}
+
+#[cfg(not(windows))]
+fn clear_pending_context_menu_for_tab(_tab_id: &str) {}
+
+#[cfg(windows)]
+fn clear_native_save_as_for_tab(tab_id: &str) {
+    NATIVE_SAVE_AS_TABS.with(|m| m.borrow_mut().clear_tab(tab_id));
+}
+
+#[cfg(not(windows))]
+fn clear_native_save_as_for_tab(_tab_id: &str) {}
+
+#[cfg(windows)]
+fn tighten_native_save_as_expiry() {
+    NATIVE_SAVE_AS_TABS.with(|m| {
+        m.borrow_mut()
+            .tighten_expiry_after_focus(std::time::Instant::now());
+    });
+}
+
+#[cfg(not(windows))]
+fn tighten_native_save_as_expiry() {}
+
+#[cfg(windows)]
+fn enrich_context_menu_image_src(tab_id: &str, image_src: &mut String) {
+    if !image_src.is_empty() {
+        return;
+    }
+    PENDING_CONTEXT_MENU.with(|slot| {
+        if let Some(p) = slot
+            .borrow()
+            .as_ref()
+            .filter(|p| p.tab_id == tab_id && !p.image_src.is_empty())
+        {
+            image_src.clone_from(&p.image_src);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn enrich_context_menu_image_src(_tab_id: &str, _image_src: &mut String) {}
+
+/// Consumes any held `PendingContextMenu` (completing its COM deferral outside the `RefCell`
+/// borrow even on mismatch/fallback) and invokes the requested allowlisted native command when
+/// available for `tab_id`.
+#[cfg(windows)]
+fn try_native_context_menu_cmd(tab_id: &str, cmd: NativeContextCmd) -> bool {
+    let Some(pending) = PENDING_CONTEXT_MENU.with(|slot| slot.borrow_mut().take()) else {
+        return false;
+    };
+    if pending.tab_id != tab_id {
+        return false;
+    }
+    let cmd_id = match cmd {
+        NativeContextCmd::SaveImage => pending.save_image_cmd_id,
+        NativeContextCmd::CopyImage => pending.copy_image_cmd_id,
+    };
+    let Some(cmd_id) = cmd_id else {
+        return false;
+    };
+    if cmd == NativeContextCmd::SaveImage {
+        let expected_url = pending.image_src.clone();
+        NATIVE_SAVE_AS_TABS.with(|m| {
+            m.borrow_mut()
+                .record(tab_id.to_string(), expected_url, std::time::Instant::now());
+        });
+    }
+    let ok = pending.complete_with_command(cmd_id);
+    if !ok && cmd == NativeContextCmd::SaveImage {
+        clear_native_save_as_for_tab(tab_id);
+    }
+    ok
+}
+
+#[cfg(not(windows))]
+fn try_native_context_menu_cmd(_tab_id: &str, _cmd: NativeContextCmd) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn take_native_save_as_download(tab_id: &str, download_url: &str) -> bool {
+    NATIVE_SAVE_AS_TABS.with(|m| {
+        m.borrow_mut()
+            .take_matching(tab_id, download_url, std::time::Instant::now())
+    })
+}
+
+/// Intercepts WebView2's native `ContextMenuRequested` so Ventus keeps its own custom HTML
+/// context menu while still being able to invoke Chromium's built-in `saveImageAs` and
+/// `copyImage` handlers (with full browser cache, session cookies, `blob:` registry, and MIME
+/// detection) via `SelectedCommandId`.
+#[cfg(windows)]
+fn attach_context_menu_handler(
+    wv: &WebView,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    tab_id: String,
+) {
+    use webview2_com::ContextMenuRequestedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2_11, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND,
+        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE,
+    };
+    use wv2core::Interface;
+    use wv2win::Win32::Foundation::{BOOL, POINT};
 
     let controller = wv.controller();
     let core: ICoreWebView2 = match unsafe { controller.CoreWebView2() } {
@@ -686,15 +934,162 @@ fn disable_default_content_context_menu(wv: &WebView) {
             return;
         }
     };
-    let settings = match unsafe { core.Settings() } {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!(target: "ventus::context", error = %e, "could not read WebView2 settings");
-            return;
+
+    let handler = ContextMenuRequestedEventHandler::create(Box::new(move |_sender, args| {
+        let Some(args) = args else {
+            return Ok(());
+        };
+        unsafe {
+            // Suppress Edge's built-in popup so Ventus's custom chrome menu owns the UI.
+            args.SetHandled(BOOL::from(true))?;
+
+            // Allowlist only specific built-in Chromium commands by name; never hardcode IDs.
+            let mut save_image_cmd_id = None;
+            let mut copy_image_cmd_id = None;
+            if let Ok(items) = args.MenuItems() {
+                let mut count = 0u32;
+                if items.Count(&mut count).is_ok() {
+                    for i in 0..count {
+                        if let Ok(item) = items.GetValueAtIndex(i) {
+                            let name = read_pwstr(|p| item.Name(p));
+                            let mut cmd_id = 0i32;
+                            if item.CommandId(&mut cmd_id).is_ok() {
+                                match name.as_str() {
+                                    "saveImageAs" => save_image_cmd_id = Some(cmd_id),
+                                    "copyImage" => copy_image_cmd_id = Some(cmd_id),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut is_main_frame = BOOL::from(true);
+            let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND::default();
+            let mut link_url = String::new();
+            let mut image_src = String::new();
+            let mut selected_text = String::new();
+            let mut page_url = String::new();
+
+            if let Ok(target) = args.ContextMenuTarget() {
+                let _ = target.IsRequestedForMainFrame(&mut is_main_frame);
+                let _ = target.Kind(&mut kind);
+
+                let mut has_link = BOOL::default();
+                if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
+                    link_url = read_pwstr(|p| target.LinkUri(p));
+                }
+                let mut has_src = BOOL::default();
+                if target.HasSourceUri(&mut has_src).is_ok()
+                    && has_src.as_bool()
+                    && kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE
+                {
+                    image_src = read_pwstr(|p| target.SourceUri(p));
+                }
+                let mut has_sel = BOOL::default();
+                if target.HasSelection(&mut has_sel).is_ok() && has_sel.as_bool() {
+                    selected_text = read_pwstr(|p| target.SelectionText(p))
+                        .trim()
+                        .chars()
+                        .take(300)
+                        .collect();
+                }
+                page_url = read_pwstr(|p| target.PageUri(p));
+            }
+
+            clear_native_save_as_for_tab(&tab_id);
+            if save_image_cmd_id.is_some() || copy_image_cmd_id.is_some() {
+                let deferral = args.GetDeferral()?;
+                replace_pending_context_menu(Some(PendingContextMenu {
+                    tab_id: tab_id.clone(),
+                    args: args.clone(),
+                    deferral,
+                    save_image_cmd_id,
+                    copy_image_cmd_id,
+                    image_src: image_src.clone(),
+                }));
+            } else {
+                // No allowlisted native command to dispatch later — release any prior deferral
+                // without acquiring a new one.
+                replace_pending_context_menu(None);
+            }
+
+            // Main-frame right-clicks are opened by the page's contextmenu script (which also
+            // captures Inspect target and text-editor state). Subframes / cross-origin iframes
+            // intentionally do not run the content bridge script, so open the menu from here.
+            if !is_main_frame.as_bool() {
+                let mut pt = POINT::default();
+                let _ = args.Location(&mut pt);
+                let _ = proxy.send_event(AppEvent::ContentContextMenu {
+                    tab_id: tab_id.clone(),
+                    x: pt.x as f64,
+                    y: pt.y as f64,
+                    link_url,
+                    image_src,
+                    selected_text,
+                    page_url,
+                    can_back: false,
+                    editor: None,
+                    from_subframe: true,
+                });
+            }
         }
-    };
-    if let Err(e) = unsafe { settings.SetAreDefaultContextMenusEnabled(false) } {
-        tracing::warn!(target: "ventus::context", error = %e, "could not disable WebView2 context menu");
+        Ok(())
+    }));
+
+    let mut token = Default::default();
+    if let Err(e) = core
+        .cast::<ICoreWebView2_11>()
+        .and_then(|w| unsafe { w.add_ContextMenuRequested(&handler, &mut token) })
+    {
+        tracing::warn!(target: "ventus::context", error = %e, "could not attach ContextMenuRequested; disabling default context menu");
+        if let Ok(settings) = unsafe { core.Settings() } {
+            let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_save_as_tests {
+    use super::NativeSaveAsTracker;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn matches_only_bound_tab_and_url() {
+        let mut tracker = NativeSaveAsTracker::default();
+        let t0 = Instant::now();
+        tracker.record("tab-1".into(), "https://img.example/a.webp".into(), t0);
+
+        // Unrelated download on the same tab must NOT consume or steal the token.
+        assert!(!tracker.take_matching("tab-1", "https://evil.example/payload.iso", t0));
+        // Wrong tab must NOT match.
+        assert!(!tracker.take_matching("tab-2", "https://img.example/a.webp", t0));
+        // Exact tab + URL matches once and consumes the token.
+        assert!(tracker.take_matching("tab-1", "https://img.example/a.webp", t0));
+        assert!(!tracker.take_matching("tab-1", "https://img.example/a.webp", t0));
+    }
+
+    #[test]
+    fn tightens_expiry_after_focus_return_and_clears_on_navigation() {
+        let mut tracker = NativeSaveAsTracker::default();
+        let t0 = Instant::now();
+        tracker.record("tab-1".into(), "https://img.example/a.webp".into(), t0);
+
+        // Still valid while modal Save As dialog is open (e.g. 60s later).
+        let t_focus = t0 + Duration::from_secs(60);
+        tracker.tighten_expiry_after_focus(t_focus);
+
+        // Expires 5s after focus returns (e.g. user clicked Cancel).
+        assert!(!tracker.take_matching(
+            "tab-1",
+            "https://img.example/a.webp",
+            t_focus + Duration::from_secs(6)
+        ));
+
+        tracker.record("tab-1".into(), "https://img.example/b.webp".into(), t_focus);
+        tracker.clear_tab("tab-1");
+        assert!(!tracker.take_matching("tab-1", "https://img.example/b.webp", t_focus));
     }
 }
 
@@ -871,6 +1266,7 @@ struct TabTrim {
 }
 
 fn trim_tab_memory(
+    chrome: &WebView,
     content_views: &mut HashMap<String, WebView>,
     content_hwnds: &mut HashMap<String, isize>,
     suspended_tabs: &mut HashSet<String>,
@@ -1082,6 +1478,7 @@ fn trim_tab_memory(
     for id in to_discard {
         discard_content_view(
             &id,
+            chrome,
             content_views,
             content_hwnds,
             suspended_tabs,
@@ -1112,12 +1509,20 @@ fn trim_tab_memory(
 
 fn discard_content_view(
     id: &str,
+    chrome: &WebView,
     content_views: &mut HashMap<String, WebView>,
     content_hwnds: &mut HashMap<String, isize>,
     suspended_tabs: &mut HashSet<String>,
     load_watches: &mut HashMap<String, u64>,
     state: &mut AppState,
 ) {
+    #[cfg(windows)]
+    {
+        dismiss_tab_permissions(id, chrome);
+        dismiss_tab_native_dialogs(id, chrome, true, true);
+    }
+    #[cfg(not(windows))]
+    let _ = chrome;
     if let Some(tab) = state.tab_manager.get_tab(id) {
         let now_ms = chrono::Utc::now().timestamp_millis();
         tracing::info!(
@@ -1204,6 +1609,7 @@ fn clear_media_controls(media_controls: &mut Option<crate::smtc::MediaControls>)
 
 fn teardown_content_view(
     id: &str,
+    chrome: &WebView,
     content_views: &mut HashMap<String, WebView>,
     content_hwnds: &mut HashMap<String, isize>,
     suspended_tabs: &mut HashSet<String>,
@@ -1213,6 +1619,13 @@ fn teardown_content_view(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
+    #[cfg(windows)]
+    {
+        dismiss_tab_permissions(id, chrome);
+        dismiss_tab_native_dialogs(id, chrome, true, true);
+    }
+    #[cfg(not(windows))]
+    let _ = chrome;
     if let Some(mc) = media_controls.as_mut() {
         let req = mc.clear_tab(id);
         spawn_smtc_artwork(rt, proxy, state.settings.privacy.https_only, req);

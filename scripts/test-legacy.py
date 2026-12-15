@@ -59,13 +59,21 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.server.seen.append(self.path)
+        if self.path.startswith("/redir-outside"):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.other}/frame-outside")
+            self.end_headers()
+            return
         title = "Next" if self.path.startswith("/next") else "Login"
         html = f"""<!doctype html><html><head>
         <title>WebView2</title></head><body style="margin:0">
         <div id="legacy" style="display:none">
         <form action="/next"><button style="width:300px;height:120px">Next</button>
         <input type="hidden" name="fixture" value="example"></form>
-        <a style="display:block;height:100px" href="http://127.0.0.1:{self.server.other}/outside">Outside</a>
+        <a style="display:block;height:60px" href="http://127.0.0.1:{self.server.other}/outside">Outside</a>
+        <a style="display:block;height:45px" href="javascript:void(document.title='ScriptLink IE'+document.documentMode)">ScriptLink</a>
+        <a style="display:block;height:45px" href="javascript:void(window.showModalDialog&&window.showModalDialog('http://127.0.0.1:{self.server.other}/modal'))">ModalPopup</a>
+        <a style="display:block;height:45px" href="javascript:void((function(){{var f=document.createElement('iframe');f.src='/redir-outside';document.body.appendChild(f);}})())">FrameRedir</a>
         </div>
         <script>
         if (document.documentMode) {{
@@ -94,8 +102,6 @@ def native_windows(proc):
 
     @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     def collect(hwnd, _):
-        pid = w.DWORD()
-        user.GetWindowThreadProcessId(hwnd, c.byref(pid))
         name = c.create_unicode_buffer(128)
         user.GetClassNameW(hwnd, name, len(name))
         if name.value == "Internet Explorer_Server":
@@ -237,6 +243,12 @@ def test(page, proc, server, outside, root):
     click(native_windows(proc)[0], 25, 150)
     page.wait_for_timeout(750)
     assert not outside.seen
+    click(native_windows(proc)[0], 25, 200)
+    page.wait_for_function("state.active_title==='ScriptLink IE11'")
+    click(native_windows(proc)[0], 25, 245)
+    page.wait_for_timeout(750)
+    assert not outside.seen
+    print("Cross-origin block, javascript: links and showModalDialog block passed", flush=True)
     page.evaluate("openSettings('trust')")
     wait(lambda: not user.IsWindowVisible(hwnd))
     page.evaluate("closeSettings()")
@@ -281,6 +293,12 @@ def test(page, proc, server, outside, root):
     page.evaluate("id=>send('SwitchTab',{id})", tab)
     page.wait_for_function("state.legacy_active")
     print("Separate tabs, close and private workspace isolation passed", flush=True)
+    click(native_windows(proc)[0], 25, 290)
+    page.wait_for_function("!state.legacy_active && state.active_url.includes('-1001')")
+    wait(lambda: not legacy_children(proc))
+    navigate()
+    page.wait_for_function("state.active_title==='Login IE11'")
+    print("Subframe cross-origin 3xx redirect termination passed", flush=True)
     legacy_children(proc)[0].kill()
     page.wait_for_function("!state.legacy_active && state.active_url.includes('-1001')")
     navigate()

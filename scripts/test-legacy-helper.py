@@ -65,7 +65,11 @@ def run(root, parent, url, then=None):
     proc.stdin.flush()
     titles = []
     threading.Thread(
-        target=lambda: [titles.append(base64.b64decode(l.split(" ")[1]).decode()) for l in proc.stdout],
+        target=lambda: [
+            titles.append(base64.b64decode(l.split(" ")[3]).decode())
+            for l in proc.stdout
+            if l.startswith("VENTUS_LEGACY P ")
+        ],
         daemon=True,
     ).start()
 
