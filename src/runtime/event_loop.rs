@@ -376,6 +376,7 @@
             Event::UserEvent(AppEvent::PwdFillRequest {
                 ref tab_id,
                 ref origin,
+                field,
             }) => {
                 // Offer the saved accounts in the browser UI. Nothing reaches the page until
                 // the user picks one, so hidden forms cannot collect passwords on load.
@@ -393,10 +394,16 @@
                         .map(|c| serde_json::json!({"id": c.id, "username": c.username}))
                         .collect();
                     let _ = chrome.evaluate_script(&format!(
-                        "window.__neura && window.__neura.showFillPassword({},{},{})",
+                        "window.__neura && window.__neura.showFillPassword({},{},{},{})",
                         serde_json::to_string(tab_id).unwrap_or_default(),
                         serde_json::to_string(origin).unwrap_or_default(),
-                        serde_json::Value::from(accounts)
+                        serde_json::Value::from(accounts),
+                        serde_json::to_string(&field).unwrap_or_default()
+                    ));
+                } else if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura && window.__neura.hidePasswordOffer({})",
+                        serde_json::to_string(tab_id).unwrap_or_default()
                     ));
                 }
             }
@@ -422,14 +429,22 @@
                 }
             }
 
-            Event::UserEvent(AppEvent::PwdSignupForm { ref tab_id, ref origin }) => {
+            Event::UserEvent(AppEvent::PwdOfferHide { ref tab_id }) => {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura && window.__neura.hidePasswordOffer({})",
+                    serde_json::to_string(tab_id).unwrap_or_default()
+                ));
+            }
+
+            Event::UserEvent(AppEvent::PwdSignupForm { ref tab_id, ref origin, field }) => {
                 if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
                     let password = crate::storage::passwords::generate();
                     let _ = chrome.evaluate_script(&format!(
-                        "window.__neura && window.__neura.showGeneratedPassword({},{},{})",
+                        "window.__neura && window.__neura.showGeneratedPassword({},{},{},{})",
                         serde_json::to_string(tab_id).unwrap_or_default(),
                         serde_json::to_string(origin).unwrap_or_default(),
-                        serde_json::to_string(&password).unwrap_or_default()
+                        serde_json::to_string(&password).unwrap_or_default(),
+                        serde_json::to_string(&field).unwrap_or_default()
                     ));
                     state.pwd_generated = Some((tab_id.clone(), origin.clone(), password));
                 }
@@ -495,10 +510,10 @@
             }
 
             Event::UserEvent(AppEvent::PwdCapture {
+                ref tab_id,
                 ref origin,
                 ref username,
                 ref password,
-                ..
             }) => {
                 if !username.is_empty() && !password.is_empty() {
                     let stored = crate::storage::passwords::stored_password(
@@ -510,13 +525,18 @@
                     .unwrap_or(None);
                     if stored.as_deref() != Some(password.as_str()) {
                         let is_update = stored.is_some();
-                        state.pending_pwd_save =
-                            Some((origin.clone(), username.clone(), password.clone()));
+                        state.pending_pwd_save = Some((
+                            tab_id.clone(),
+                            origin.clone(),
+                            username.clone(),
+                            password.clone(),
+                        ));
                         let _ = chrome.evaluate_script(&format!(
-                            "window.__neura && window.__neura.showSavePassword({},{},{})",
+                            "window.__neura && window.__neura.showSavePassword({},{},{},{})",
                             serde_json::to_string(origin).unwrap_or_default(),
                             serde_json::to_string(username).unwrap_or_default(),
-                            is_update
+                            is_update,
+                            serde_json::to_string(tab_id).unwrap_or_default()
                         ));
                     }
                 }
@@ -701,9 +721,34 @@
                 }
             }
 
+            Event::UserEvent(AppEvent::BeforeUnloadProbed {
+                window: is_window,
+                gen,
+                tab_id,
+                prompt,
+            }) => {
+                close_gate.on_probed(
+                    is_window,
+                    gen,
+                    tab_id,
+                    prompt,
+                    &state,
+                    &window,
+                    &chrome,
+                    &proxy_main,
+                );
+            }
+
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowClose)) => {
-                if !confirm_close_with_playing_media(&window, &state) {
-                    tracing::info!(target: "ventus::window", action = "close_cancelled", "window close cancelled: media playing");
+                if close_gate.window_close_must_wait(
+                    &state,
+                    &content_views,
+                    &suspended_tabs,
+                    &window,
+                    &chrome,
+                    &rt,
+                    &proxy_main,
+                ) {
                     return;
                 }
                 tracing::info!(target: "ventus::window", action = "close", "window action");
@@ -1740,9 +1785,25 @@
             }
 
             #[cfg(windows)]
-            Event::UserEvent(AppEvent::LegacyDialog { tab_id, instance, popup }) => {
+            Event::UserEvent(AppEvent::LegacyDialog {
+                tab_id,
+                instance,
+                popup,
+            }) => {
                 legacy::dialog_changed(&mut legacy_hosts, &tab_id, instance, popup);
             }
+
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::CloseTab { id }))
+                if close_gate.tab_close_must_wait(
+                    &id,
+                    &state,
+                    &content_views,
+                    &suspended_tabs,
+                    &window,
+                    &chrome,
+                    &rt,
+                    &proxy_main,
+                ) => {}
             Event::UserEvent(app_event) => {
                 let mut agent_navigation = None;
                 let mut agent_activation = None;
@@ -2035,6 +2096,7 @@
                     {
                         dismiss_tab_permissions(tab_id, &chrome);
                         dismiss_tab_native_dialogs(tab_id, &chrome, false, true);
+                        close_gate.on_tab_navigated(tab_id, &state, &window, &chrome, &proxy_main);
                     }
                     if *native && !quiet_nav_event {
                         watch_load(
@@ -2569,6 +2631,18 @@
                             #[cfg(not(windows))]
                             let _ = (id, allow);
                         }
+                        TabAction::ResolveNativeDialog(ChromeCommand::ScriptDialogDecision {
+                            ref id,
+                            accept,
+                            ..
+                        }) if close_gate.resolve_dialog(
+                            id,
+                            accept,
+                            &state,
+                            &window,
+                            &chrome,
+                            &proxy_main,
+                        ) => {}
                         TabAction::ResolveNativeDialog(cmd) => {
                             #[cfg(windows)]
                             resolve_native_dialog(cmd, &mut state, &chrome);
@@ -2654,6 +2728,7 @@
                             }
                         }
                         TabAction::Remove(id) => {
+                            close_gate.on_tab_removed(&id, &state, &window, &chrome, &proxy_main);
                             teardown_content_view(
                                 &id,
                                 &chrome,
@@ -2677,6 +2752,7 @@
                         }
                         TabAction::RemoveMany(ids) => {
                             for id in ids {
+                                close_gate.on_tab_removed(&id, &state, &window, &chrome, &proxy_main);
                                 teardown_content_view(
                                     &id,
                                     &chrome,
@@ -2700,6 +2776,7 @@
                             );
                         }
                         TabAction::DropContent { tab_id } => {
+                            close_gate.on_tab_removed(&tab_id, &state, &window, &chrome, &proxy_main);
                             #[cfg(windows)]
                             {
                                 dismiss_tab_permissions(&tab_id, &chrome);
@@ -2876,6 +2953,7 @@
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 #[cfg(windows)]
                                 dismiss_tab_native_dialogs(id, &chrome, false, true);
+                                close_gate.on_tab_navigated(id, &state, &window, &chrome, &proxy_main);
                                 if let Some(wv) = content_views.get(id) {
                                     wake_content_webview(wv);
                                     let _ = wv.go_back();
@@ -2886,6 +2964,7 @@
                             if let Some(id) = &state.tab_manager.active_tab_id {
                                 #[cfg(windows)]
                                 dismiss_tab_native_dialogs(id, &chrome, false, true);
+                                close_gate.on_tab_navigated(id, &state, &window, &chrome, &proxy_main);
                                 if let Some(wv) = content_views.get(id) {
                                     wake_content_webview(wv);
                                     let _ = wv.go_forward();
@@ -2975,6 +3054,7 @@
                                         true,
                                     );
                                 }
+                                close_gate.on_tab_navigated(id, &state, &window, &chrome, &proxy_main);
                                 if url.starts_with("neura://") {
                                     let id = id.clone();
                                     if let Some(mc) = media_controls.as_mut() {
@@ -3146,6 +3226,7 @@
                         TabAction::ReloadContent { tab_id, url } => {
                             #[cfg(windows)]
                             dismiss_tab_native_dialogs(&tab_id, &chrome, false, true);
+                            close_gate.on_tab_navigated(&tab_id, &state, &window, &chrome, &proxy_main);
                             if let Some(wv) = content_views.get(&tab_id) {
                                 state.native_nav_ids.insert(tab_id.clone(), 0);
                                 state.native_loads.remove(&tab_id);
@@ -3290,7 +3371,11 @@
                                     .unwrap_or(loading);
                                 let was_suspended = suspended_tabs.remove(&tab_id);
                                 state.tab_manager.wake_tab(&tab_id);
-                                let _ = wv.focus();
+                                if close_gate.has_active_prompt_for(&tab_id) {
+                                    let _ = chrome.focus();
+                                } else {
+                                    let _ = wv.focus();
+                                }
                                 let _ = wv.zoom(tab_zoom(&state, &tab_id));
                                 if was_suspended {
                                     wake_content_webview(wv);
@@ -3353,6 +3438,7 @@
                             }
                         }
                         TabAction::RebuildContent { tab_id, url } => {
+                            close_gate.on_tab_navigated(&tab_id, &state, &window, &chrome, &proxy_main);
                             state.native_nav_ids.insert(tab_id.clone(), 0);
                             state.native_loads.remove(&tab_id);
                             state
@@ -4524,8 +4610,15 @@
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if !confirm_close_with_playing_media(&window, &state) {
-                    tracing::info!(target: "ventus::window", action = "close_cancelled", "window close cancelled: media playing");
+                if close_gate.window_close_must_wait(
+                    &state,
+                    &content_views,
+                    &suspended_tabs,
+                    &window,
+                    &chrome,
+                    &rt,
+                    &proxy_main,
+                ) {
                     return;
                 }
                 context_menu_subframe_tab = None;

@@ -4,6 +4,7 @@ struct NavigationAttempt {
     latest: String,
     redirected: bool,
     initial_get: Option<bool>,
+    error_page: bool,
 }
 
 fn attach_navigation_handler(
@@ -13,8 +14,8 @@ fn attach_navigation_handler(
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{ICoreWebView2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT},
-        NavigationCompletedEventHandler, NavigationStartingEventHandler,
-        WebResourceRequestedEventHandler,
+        ContentLoadingEventHandler, NavigationCompletedEventHandler,
+        NavigationStartingEventHandler, WebResourceRequestedEventHandler,
     };
     use wv2core::PWSTR;
     use wv2win::Win32::Foundation::BOOL;
@@ -125,6 +126,26 @@ fn attach_navigation_handler(
             let _ = webview.add_WebResourceRequested(&request_handler, &mut Default::default());
         }
     }
+    let navs_loading = Arc::clone(&navs);
+    let loading_handler = ContentLoadingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let mut error_page = BOOL::default();
+            let _ = args.IsErrorPage(&mut error_page);
+            if !error_page.as_bool() {
+                return Ok(());
+            }
+            let mut id = 0u64;
+            let _ = args.NavigationId(&mut id);
+            if let Some(attempt) = navs_loading.lock().ok().as_mut().and_then(|m| m.get_mut(&id)) {
+                attempt.error_page = true;
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = webview.add_ContentLoading(&loading_handler, &mut Default::default());
+    }
     let navs_done = Arc::clone(&navs);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let Some(sender) = sender else {
@@ -173,16 +194,17 @@ fn attach_navigation_handler(
             }
             let mut status = Default::default();
             let _ = args.WebErrorStatus(&mut status);
-            if canceled_web_error_status(status.0) {
+            if canceled_web_error_status(status.0) && !attempt.error_page {
                 tracing::debug!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %crate::utils::url::log_url(&url), "NavigationCompleted canceled");
             } else {
-                tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %crate::utils::url::log_url(&url), "NavigationCompleted FAILED");
+                tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, error_page = attempt.error_page, url = %crate::utils::url::log_url(&url), "NavigationCompleted FAILED");
             }
             let _ = proxy.send_event(AppEvent::ContentNavigationFailed {
                 tab_id: tab_id.clone(),
                 url: url.clone(),
                 original_get: (attempt.initial_get == Some(true)).then_some(attempt.first),
                 status: status.0,
+                error_page: attempt.error_page,
                 nav_id: id,
             });
             if let Some(http_url) = https_to_http(&url) {

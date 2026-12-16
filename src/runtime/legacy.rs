@@ -421,7 +421,8 @@ pub(super) fn stale(event: &AppEvent, state: &AppState) -> bool {
         | AppEvent::MediaHover { tab_id, .. }
         | AppEvent::PwdFillRequest { tab_id, .. }
         | AppEvent::PwdCapture { tab_id, .. }
-        | AppEvent::PwdSignupForm { tab_id, .. } => tab_id,
+        | AppEvent::PwdSignupForm { tab_id, .. }
+        | AppEvent::PwdOfferHide { tab_id } => tab_id,
         _ => return false,
     };
     state
@@ -520,6 +521,10 @@ mod tests {
             AppEvent::PwdFillRequest {
                 tab_id: tab_id.clone(),
                 origin: "https://example.com".into(),
+                field: None,
+            },
+            AppEvent::PwdOfferHide {
+                tab_id: tab_id.clone(),
             },
         ];
         for ev in &events {

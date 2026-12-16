@@ -296,7 +296,7 @@ mod webview_arg_tests {
 
     #[test]
     fn content_keeps_native_ua_data() {
-        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
         assert!(!script.contains("userAgentData"));
     }
 
@@ -315,7 +315,7 @@ mod webview_arg_tests {
 
     #[test]
     fn content_zoom_wheel_yields_to_page_handlers() {
-        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
         let start = script.find("window.addEventListener('wheel'").unwrap();
         let wheel = &script[start..start + script[start..].find("passive").unwrap()];
         assert!(wheel.contains("if (!e.defaultPrevented) post"));
@@ -325,7 +325,7 @@ mod webview_arg_tests {
 
     #[test]
     fn content_zoom_keys_yield_to_page_handlers() {
-        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
         let keys = &script[script.find("// Zoom keys").unwrap()..];
         let keys = &keys[..keys.find("}, true);").unwrap()];
         assert!(keys.contains("window.addEventListener('keydown'"));
@@ -354,7 +354,7 @@ mod webview_arg_tests {
     #[test]
     fn content_patches_look_native_and_skip_iframes() {
         // Bot checks probe toString and marker properties; captcha iframes must stay untouched.
-        let script = content_initialization_script(1.0, "", true, "test-seed");
+        let script = content_initialization_script(1.0, "", true, "test-seed", "test-pwd-key");
         assert!(script.contains("if (!isTop || window.__neuraContentBridgeInstalled) return;"));
         assert!(script.contains("new Proxy(Native, {construct})"));
         assert!(script.contains("wrapNative(History.prototype, 'pushState'"));
@@ -368,7 +368,7 @@ mod webview_arg_tests {
     fn content_script_leaves_permission_apis_native() {
         // Permission blocks run in the native PermissionRequested handler; JS overrides
         // reach captcha iframes and give the page away to bot checks.
-        let script = content_initialization_script(1.0, "", false, "test-seed");
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
         assert!(!script.contains("navigator.geolocation.getCurrentPosition ="));
         assert!(!script.contains("navigator.clipboard.read"));
         assert!(!script.contains("Notification.requestPermission ="));

@@ -3,6 +3,7 @@ fn content_initialization_script(
     ad_block_script: &str,
     fingerprint: bool,
     fingerprint_seed: &str,
+    pwd_key: &str,
 ) -> std::borrow::Cow<'static, str> {
     let ad_prefix = if ad_block_script.is_empty() {
         String::new()
@@ -693,14 +694,29 @@ fn content_initialization_script(
     window.__ventusInspectTarget = el;
     const linkEl = el && el.closest ? el.closest('a[href]') : null;
     const linkUrl = linkEl ? (linkEl.href || '') : '';
+    const textField = contextTextField(el);
     let imageSrc = '';
     const tag = el && el.tagName;
     if (tag === 'IMG') {
-      imageSrc = el.src || el.currentSrc || '';
+      imageSrc = el.currentSrc || el.src || '';
     } else if (tag === 'VIDEO' || tag === 'AUDIO') {
       imageSrc = el.src || el.currentSrc || '';
+    } else if (el && !textField && !linkUrl
+        && !['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'CANVAS', 'SVG'].includes(tag)
+        && !(el.closest && el.closest('svg, button, [role="button"]'))
+        && ![...el.childNodes].some(n => n.nodeType === 3 && n.data.trim())) {
+      // Like Chrome, see through an empty overlay to the image under it (WhatsApp, Instagram).
+      for (const n of document.elementsFromPoint(e.clientX, e.clientY)) {
+        if (n.tagName === 'IMG') { imageSrc = n.currentSrc || n.src || ''; break; }
+        if (n !== el) {
+          if ([...n.childNodes].some(c => c.nodeType === 3 && c.data.trim())) break;
+          const bg = getComputedStyle(n).backgroundColor;
+          const m = bg && bg.match(/rgba?\([^,]+,[^,]+,[^,]+(?:,\s*([\d.]+))?\)/);
+          if (m && (m[1] === undefined || parseFloat(m[1]) >= 0.85)) break;
+        }
+      }
     }
-    contextTextEdit = captureContextTextEdit(contextTextField(el), e);
+    contextTextEdit = captureContextTextEdit(textField, e);
     const editor = contextTextEdit && {
       id: contextTextEdit.id, writable: contextTextEdit.writable, canCopy: contextTextEdit.canCopy,
     };
@@ -887,7 +903,12 @@ fn content_initialization_script(
 (() => {
   try { if (window.top !== window) return; } catch (_) { return; }
   if (window.__ventusPwd) return;
-  const post = (o) => { try { window.ipc && window.ipc.postMessage(JSON.stringify(o)); } catch (_) {} };
+  const pwdKey = __PWD_KEY__;
+  const toJson = JSON.stringify;
+  const sendIpc = window.ipc && typeof window.ipc.postMessage === 'function'
+    ? window.ipc.postMessage.bind(window.ipc)
+    : null;
+  const post = (o) => { try { sendIpc && sendIpc(toJson({ ...o, key: pwdKey })); } catch (_) {} };
   const vis = (el) => {
     if (!el) return false;
     const s = getComputedStyle(el);
@@ -941,35 +962,86 @@ fn content_initialization_script(
     if (same.length === 3) return same.slice(1);
     return [];
   };
-  window.__ventusPwd = {
-    fill: (username, password) => {
-      const pws = pwFields();
-      if (!pws.length) return;
-      const pw = pws[0];
-      const u = userFor(pw);
-      if (u && username) setVal(u, username);
-      if (password) setVal(pw, password);
-    },
-    fillNew: (password) => {
-      for (const p of newFields()) setVal(p, password);
-    }
-  };
-  let askedFill = '';
-  let askedNew = '';
-  const ask = () => {
-    if (!hasAnyPw()) return;
+  Object.defineProperty(window, '__ventusPwd', {
+    value: Object.freeze({
+      fill: (username, password) => {
+        const pws = pwFields();
+        if (!pws.length) return;
+        const pw = pws[0];
+        const u = userFor(pw);
+        if (u && username) setVal(u, username);
+        if (password) setVal(pw, password);
+      },
+      fillNew: (password) => {
+        for (const p of newFields()) setVal(p, password);
+      }
+    }),
+    writable: false,
+    configurable: false
+  });
+  // Like Chromium, offer saved or strong passwords when the user moves into a credential
+  // field, every time they do; nothing is offered on page load.
+  // Which offer a field gets: 'new' (strong password), 'fill' (saved login) or ''.
+  const kind = (el) => {
+    if (!el || el.tagName !== 'INPUT' || !hasAnyPw() || !vis(el)) return '';
     const pws = pwFields();
-    if (!pws.length) return;
-    if (newFields(pws).length) {
-      if (askedNew === location.origin) return;
-      askedNew = location.origin;
-      post({ cmd: 'pwd_signup_form' });
-      return;
-    }
-    if (askedFill === location.origin) return;
-    askedFill = location.origin;
-    post({ cmd: 'pwd_fill_request' });
+    if (!pws.length) return '';
+    const fresh = newFields(pws);
+    if (fresh.includes(el)) return 'new';
+    return pws.some((p) => !fresh.includes(p) && (p === el || userFor(p) === el)) ? 'fill' : '';
   };
+  // The field's box lets the browser hang the offer right under it, like Chromium's dropdown.
+  let offered = false;
+  let offeredEl = null;
+  let offeredKind = '';
+  let offeredAt = 0;
+  let tabAt = 0;
+  const hide = () => {
+    if (!offered) return;
+    offered = false;
+    offeredEl = null;
+    offeredKind = '';
+    post({ cmd: 'pwd_offer_hide' });
+  };
+  // Only a click or Tab counts: scripted focus (autofocus, page code) must not pop the offer.
+  const offer = (rawEl) => {
+    const el = (rawEl && rawEl.closest && rawEl.closest('label')?.control) || rawEl;
+    const k = kind(el);
+    if (!k) return false;
+    const now = Date.now();
+    if (el === offeredEl && now - offeredAt < 400) return offered;
+    if (offered && offeredKind && offeredKind !== k) hide();
+    offeredAt = now;
+    offeredEl = el;
+    offeredKind = k;
+    const r = el.getBoundingClientRect();
+    const field = { left: r.left, top: r.top, width: r.width, height: r.height };
+    post({ cmd: k === 'new' ? 'pwd_signup_form' : 'pwd_fill_request', field });
+    offered = true;
+    return true;
+  };
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.isTrusted || e.button !== 0) return;
+    if (!offer(e.target)) hide();
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') tabAt = Date.now();
+    else if (e.key === 'Escape') hide();
+  }, true);
+  document.addEventListener('focusin', (e) => {
+    if (e.isTrusted && Date.now() - tabAt < 300) offer(e.target);
+  }, true);
+  // Leaving the field inside the page closes the offer. A blur from clicking the browser UI
+  // (the offer itself) leaves document.hasFocus() false, so it stays open for that click.
+  document.addEventListener('focusout', () => {
+    setTimeout(() => { if (document.hasFocus() && !kind(document.activeElement)) hide(); }, 0);
+  }, true);
+  // The offer is pinned where the field was; once it moves, close it like Chromium does.
+  // Focusing a field can scroll it into view; that scroll must not close the fresh offer.
+  window.addEventListener('scroll', () => { if (Date.now() - offeredAt > 250) hide(); }, { capture: true, passive: true });
+  // No 'resize' hide: WebView2 fires resize when the page regains focus. The chrome
+  // repositions the offer on layout changes instead.
+  window.addEventListener('pagehide', hide);
   const capture = () => {
     if (!hasAnyPw()) return;
     const pws = pwFields();
@@ -989,20 +1061,17 @@ fn content_initialization_script(
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && hasAnyPw()) setTimeout(capture, 60);
   }, true);
-  const start = () => ask();
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
-  let n = 0;
-  const iv = setInterval(() => { n++; ask(); if (n > 25) clearInterval(iv); }, 600);
 })();
 "#;
+    let pwd_key_json = serde_json::to_string(pwd_key).unwrap_or_else(|_| "\"\"".to_string());
+    let script = script.replace("__PWD_KEY__", &pwd_key_json);
     if ad_prefix.is_empty() && privacy_prefix.is_empty() {
-        return std::borrow::Cow::Borrowed(script);
+        return std::borrow::Cow::Owned(script);
     }
     let mut out = String::with_capacity(ad_prefix.len() + privacy_prefix.len() + script.len());
     out.push_str(&ad_prefix);
     out.push_str(&privacy_prefix);
-    out.push_str(script);
+    out.push_str(&script);
     std::borrow::Cow::Owned(out)
 }
 
@@ -1110,7 +1179,7 @@ mod content_menu_tests {
     use super::*;
 
     fn script() -> String {
-        content_initialization_script(1.0, "", false, "test-seed").into_owned()
+        content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key").into_owned()
     }
 
     #[test]

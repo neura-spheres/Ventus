@@ -143,6 +143,8 @@ fn build_content_webview_once(
     let tab_id_ipc = tab_id.to_string();
     let media_key = uuid::Uuid::new_v4().to_string();
     let media_key_ipc = media_key.clone();
+    let pwd_key = uuid::Uuid::new_v4().to_string();
+    let pwd_key_ipc = pwd_key.clone();
     #[cfg(not(windows))]
     let tab_id_str = tab_id.to_string();
     let _ = &download_dir;
@@ -156,6 +158,7 @@ fn build_content_webview_once(
             state.ad_block_engine.init_script(),
             privacy.fingerprint_protection,
             state.fingerprint_seed(incognito),
+            &pwd_key,
         ));
     #[cfg(windows)]
     let builder = builder
@@ -364,46 +367,64 @@ fn build_content_webview_once(
                     let _ = proxy_ipc.send_event(AppEvent::CopyImageData { ok, data, src });
                     return;
                 }
-                // Password messages use the URL WebView2 reports, never an origin the page claims.
+                // Password messages use the URL WebView2 reports and a per-tab token kept out of page scripts.
                 let page_origin =
                     || crate::storage::passwords::page_origin(&req.uri().to_string());
+                let pwd_authorized =
+                    || value.get("key").and_then(|v| v.as_str()) == Some(pwd_key_ipc.as_str());
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_fill_request") {
-                    if let Some(origin) = page_origin() {
-                        let _ = proxy_ipc.send_event(AppEvent::PwdFillRequest {
-                            tab_id: tab_id_ipc.clone(),
-                            origin,
-                        });
+                    if pwd_authorized() {
+                        if let Some(origin) = page_origin() {
+                            let _ = proxy_ipc.send_event(AppEvent::PwdFillRequest {
+                                tab_id: tab_id_ipc.clone(),
+                                origin,
+                                field: ui::events::FieldRect::from_page(&value["field"]),
+                            });
+                        }
                     }
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_signup_form") {
-                    if let Some(origin) = page_origin() {
-                        let _ = proxy_ipc.send_event(AppEvent::PwdSignupForm {
+                    if pwd_authorized() {
+                        if let Some(origin) = page_origin() {
+                            let _ = proxy_ipc.send_event(AppEvent::PwdSignupForm {
+                                tab_id: tab_id_ipc.clone(),
+                                origin,
+                                field: ui::events::FieldRect::from_page(&value["field"]),
+                            });
+                        }
+                    }
+                    return;
+                }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_offer_hide") {
+                    if pwd_authorized() {
+                        let _ = proxy_ipc.send_event(AppEvent::PwdOfferHide {
                             tab_id: tab_id_ipc.clone(),
-                            origin,
                         });
                     }
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("pwd_capture") {
-                    let origin = page_origin().unwrap_or_default();
-                    let username = value
-                        .get("username")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let password = value
-                        .get("password")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    if !origin.is_empty() {
-                        let _ = proxy_ipc.send_event(AppEvent::PwdCapture {
-                            tab_id: tab_id_ipc.clone(),
-                            origin,
-                            username,
-                            password,
-                        });
+                    if pwd_authorized() {
+                        let origin = page_origin().unwrap_or_default();
+                        let username = value
+                            .get("username")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        let password = value
+                            .get("password")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        if !origin.is_empty() {
+                            let _ = proxy_ipc.send_event(AppEvent::PwdCapture {
+                                tab_id: tab_id_ipc.clone(),
+                                origin,
+                                username,
+                                password,
+                            });
+                        }
                     }
                     return;
                 }
@@ -975,6 +996,12 @@ fn attach_context_menu_handler(
             if let Ok(target) = args.ContextMenuTarget() {
                 let _ = target.IsRequestedForMainFrame(&mut is_main_frame);
                 let _ = target.Kind(&mut kind);
+                // The WebView2 159 runtime reports false even for the top frame.
+                let frame_url = read_pwstr(|p| target.FrameUri(p));
+                page_url = read_pwstr(|p| target.PageUri(p));
+                if same_frame_url(&frame_url, &page_url) {
+                    is_main_frame = BOOL::from(true);
+                }
 
                 let mut has_link = BOOL::default();
                 if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
@@ -995,7 +1022,6 @@ fn attach_context_menu_handler(
                         .take(300)
                         .collect();
                 }
-                page_url = read_pwstr(|p| target.PageUri(p));
             }
 
             clear_native_save_as_for_tab(&tab_id);
@@ -1047,6 +1073,24 @@ fn attach_context_menu_handler(
         if let Ok(settings) = unsafe { core.Settings() } {
             let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
         }
+    }
+}
+
+/// True when a context-menu frame URL is the page's own, ignoring the fragment.
+/// shortcut: an iframe that loads the page's exact URL counts as the top frame and gets no menu.
+fn same_frame_url(frame: &str, page: &str) -> bool {
+    !frame.is_empty() && frame.split('#').next() == page.split('#').next()
+}
+
+#[cfg(test)]
+mod same_frame_url_tests {
+    #[test]
+    fn only_the_page_url_is_the_top_frame() {
+        let page = "https://web.whatsapp.com/#chat";
+        assert!(super::same_frame_url("https://web.whatsapp.com/", page));
+        assert!(!super::same_frame_url("https://web.whatsapp.com/frame.html", page));
+        assert!(!super::same_frame_url("about:srcdoc", page));
+        assert!(!super::same_frame_url("", ""));
     }
 }
 

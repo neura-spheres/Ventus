@@ -19,6 +19,7 @@ use crate::ui::events::{AppEvent, ChromeCommand, PageTextEdit};
 
 const WEB_ERROR_UNKNOWN: i32 = 0;
 const WEB_ERROR_CONNECTION_ABORTED: i32 = 9;
+const WEB_ERROR_CANNOT_CONNECT: i32 = 12;
 const WEB_ERROR_OPERATION_CANCELED: i32 = 14;
 
 // How many times to rebuild the controller for a tab that is uncommitted AND has NO native
@@ -201,7 +202,8 @@ pub struct AppState {
     /// update the title row when a better title arrives after the initial save.
     pub history_last_saved: HashMap<String, (String, i64)>,
     pub pwd_key: [u8; 32],
-    pub pending_pwd_save: Option<(String, String, String)>,
+    /// Pending credential save offer: (tab_id, origin, username, password).
+    pub pending_pwd_save: Option<(String, String, String, String)>,
     /// Saved passwords can be shown without a new Windows Hello check until this time.
     pub pwd_unlocked_until: Option<std::time::Instant>,
     /// Strong password offered for a sign-up form: (tab id, origin, password).
@@ -776,26 +778,6 @@ impl AppState {
             && self.active_is_new_tab()
             && self.can_hold(&held.tab_id, held.is_incognito))
         .then_some(held.tab_id.as_str())
-    }
-
-    /// Titles of tabs in this window that are audibly playing (not muted), for the close prompt.
-    pub fn audible_tab_titles(&self) -> Vec<String> {
-        self.tab_manager
-            .tabs
-            .iter()
-            .filter(|t| t.is_audio_playing && !t.is_muted)
-            .map(|t| {
-                let title = t.title.trim();
-                if !title.is_empty() {
-                    title.to_string()
-                } else {
-                    url::Url::parse(&t.url)
-                        .ok()
-                        .and_then(|u| u.host_str().map(str::to_string))
-                        .unwrap_or_else(|| "A tab".to_string())
-                }
-            })
-            .collect()
     }
 
     /// Updates `held_content` after an event mutates tab/workspace state.
@@ -1446,6 +1428,7 @@ pub fn handle_chrome_command(
             Some(TabAction::Create { tab_id, url })
         }
         ChromeCommand::CloseTab { id } => {
+            clear_pending_pwd_save_for_tab(state, chrome, &id);
             state.tab_manager.close_tab(&id);
             state.load_progress.remove(&id);
             state.native_loads.remove(&id);
@@ -1534,6 +1517,7 @@ pub fn handle_chrome_command(
                 return None;
             }
             for tab_id in &tab_ids {
+                clear_pending_pwd_save_for_tab(state, chrome, tab_id);
                 state.load_progress.remove(tab_id);
                 state.native_loads.remove(tab_id);
                 state.native_nav_ids.remove(tab_id);
@@ -2294,7 +2278,7 @@ pub fn handle_chrome_command(
             panic!("test crash triggered from developer settings");
         }
         ChromeCommand::PwdSaveConfirm => {
-            if let Some((origin, username, password)) = state.pending_pwd_save.take() {
+            if let Some((_, origin, username, password)) = state.pending_pwd_save.take() {
                 let _ = passwords::save(&state.conn, &state.pwd_key, &origin, &username, &password);
             }
             let _ = chrome.evaluate_script("window.__neura && window.__neura.hideSavePassword()");
@@ -3201,7 +3185,62 @@ fn navigate_current_tab(url: String, state: &mut AppState, chrome: &WebView) -> 
     if !target.is_search && legacy_allowed(state, &target.url, true) {
         return open_legacy(target.url, state, chrome);
     }
-    navigate_resolved(target.url, state, chrome, state.settings.privacy.https_only)
+    let https_only = state.settings.privacy.https_only;
+    let action = navigate_resolved(target.url.clone(), state, chrome, https_only);
+    if !https_only && !target.is_search {
+        if let Some(tab_id) = state.tab_manager.active_tab_id.clone() {
+            track_typed_https_fallback(state, &tab_id, &url, &target.url);
+        }
+    }
+    action
+}
+
+/// Chromium tries a typed address without a scheme over https first and falls back to http
+/// if that fails; HttpsUpgradeFailed does the fallback for the entry recorded here.
+fn track_typed_https_fallback(state: &mut AppState, tab_id: &str, input: &str, resolved: &str) {
+    if input.trim().to_ascii_lowercase().starts_with("https:") {
+        return;
+    }
+    let Ok(mut url) = url::Url::parse(resolved) else {
+        return;
+    };
+    if url.scheme() != "https" {
+        return;
+    }
+    let clean_https = crate::utils::url::clean_tracking_url(url.as_str());
+    let key = load_key(tab_id, &clean_https);
+    if url.set_scheme("http").is_ok() {
+        state.https_upgrades.insert(key, url.into());
+    }
+}
+
+fn clear_pending_pwd_save_for_tab(state: &mut AppState, chrome: &WebView, tab_id: &str) {
+    if state
+        .pending_pwd_save
+        .as_ref()
+        .is_some_and(|(saved_tab, _, _, _)| saved_tab == tab_id)
+    {
+        state.pending_pwd_save = None;
+        let _ = chrome.evaluate_script("window.__neura && window.__neura.hideSavePassword()");
+    }
+}
+
+fn clear_pending_pwd_save_if_origin_changed(
+    state: &mut AppState,
+    chrome: &WebView,
+    tab_id: &str,
+    url: &str,
+) {
+    let Some((saved_tab, saved_origin, _, _)) = state.pending_pwd_save.as_ref() else {
+        return;
+    };
+    if saved_tab != tab_id {
+        return;
+    }
+    let next_origin = crate::storage::passwords::page_origin(url);
+    if next_origin.as_deref() != Some(saved_origin.as_str()) {
+        clear_pending_pwd_save_for_tab(state, chrome, tab_id);
+    }
 }
 
 fn navigate_standard(
@@ -3232,6 +3271,7 @@ fn navigate_resolved(
         track_https_upgrade(state, &tab_id, &raw_url, &resolved_url);
         capture_pre_nav_snapshot(state, &tab_id);
         clear_loading_favicon_if_host_changed(state, &tab_id, &resolved_url);
+        clear_pending_pwd_save_if_origin_changed(state, chrome, &tab_id, &resolved_url);
         state.tab_manager.visit_tab(&tab_id, &resolved_url, "");
         if finish_internal_nav(&tab_id, &resolved_url, state, chrome) {
             return Some(TabAction::ContentNavigate(resolved_url));
@@ -4197,6 +4237,93 @@ fn resolve_download_nav(
 
 /// Undoes a navigation that became a download: the page it started from stays, and a tab that
 /// was opened only for the download closes.
+#[derive(Debug, PartialEq, Eq)]
+enum NavFailureBranch {
+    BlockedPage,
+    RecentCrash,
+    SuppressForHttpsUpgrade,
+    Canceled,
+    Recover(i32),
+}
+
+fn resolve_nav_failure_branch(
+    state: &mut AppState,
+    tab_id: &str,
+    clean_url: &str,
+    status: i32,
+    error_page: bool,
+) -> NavFailureBranch {
+    if canceled_nav_status(status) {
+        if should_show_blocked_page(state, tab_id, clean_url, status) {
+            return NavFailureBranch::BlockedPage;
+        }
+        let recent_crash = state
+            .network_crash_age(tab_id)
+            .is_some_and(|age| age.as_millis() < CRASH_RELOAD_WINDOW_MS);
+        if recent_crash && status == WEB_ERROR_CONNECTION_ABORTED {
+            return NavFailureBranch::RecentCrash;
+        }
+    }
+    // WebView2 reports some real failures (localhost ERR_CONNECTION_REFUSED) as
+    // UNKNOWN/ABORTED, but a true abort never commits its built-in error page.
+    let status = if error_page && canceled_nav_status(status) {
+        WEB_ERROR_CANNOT_CONNECT
+    } else {
+        status
+    };
+    let key = load_key(tab_id, clean_url);
+    // HttpsUpgradeFailed handles it: an HTTPS-only warning, or a typed-address http fallback.
+    if state.https_upgrades.contains_key(&key) {
+        if state.settings.privacy.https_only || !canceled_nav_status(status) {
+            return NavFailureBranch::SuppressForHttpsUpgrade;
+        }
+        // A canceled load (download, block page, page handoff) is not an https failure.
+        state.https_upgrades.remove(&key);
+    }
+    if canceled_nav_status(status) {
+        NavFailureBranch::Canceled
+    } else {
+        NavFailureBranch::Recover(status)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HttpsUpgradeOutcome {
+    FallbackHttp(String),
+    ShowWarning(String),
+}
+
+fn evaluate_https_upgrade_failed(
+    state: &mut AppState,
+    tab_id: &str,
+    https_url: &str,
+    http_url: &str,
+) -> Option<HttpsUpgradeOutcome> {
+    if !https_url.starts_with("https://") || !http_url.starts_with("http://") {
+        return None;
+    }
+    let clean_https = crate::utils::url::clean_tracking_url(https_url);
+    let key = load_key(tab_id, &clean_https);
+    let upgraded_url = state.https_upgrades.remove(&key)?;
+    let clean_http = crate::utils::url::clean_tracking_url(http_url);
+    if !same_nav(&upgraded_url, &clean_http) {
+        return None;
+    }
+    if !state.settings.privacy.https_only {
+        // Never redirect a tab that has since moved on to another load.
+        if !state
+            .pending_nav_urls
+            .get(tab_id)
+            .is_some_and(|pending| same_nav(pending, &clean_https))
+        {
+            return None;
+        }
+        state.load_recoveries.remove(&key);
+        return Some(HttpsUpgradeOutcome::FallbackHttp(upgraded_url));
+    }
+    Some(HttpsUpgradeOutcome::ShowWarning(upgraded_url))
+}
+
 fn finish_download_nav(
     tab_id: String,
     url: String,
@@ -5304,6 +5431,7 @@ pub fn handle_app_event_inner(
                 );
             }
             clear_https_upgrades(state, &tab_id);
+            clear_pending_pwd_save_if_origin_changed(state, chrome, &tab_id, &clean_url);
             state.tab_manager.set_tab_loading(&tab_id, false);
             if let Some(tab) = state.tab_manager.get_tab_mut(&tab_id) {
                 if tab.favicon.is_none() {
@@ -5440,6 +5568,7 @@ pub fn handle_app_event_inner(
             tab_id,
             url,
             status,
+            error_page,
             nav_id,
         } => {
             tracing::debug!("navigation failed for {} with status {}", url, status);
@@ -5454,68 +5583,69 @@ pub fn handle_app_event_inner(
                 }
             }
             let key = load_key(&tab_id, &clean_url);
-            if state.settings.privacy.https_only && state.https_upgrades.contains_key(&key) {
-                return None;
-            }
-            if canceled_nav_status(status) {
-                if should_show_blocked_page(state, &tab_id, &clean_url, status) {
-                    return show_blocked_page(tab_id, clean_url, state, chrome);
-                }
-                let superseded = nav_superseded(state.native_loads.get(&tab_id), &clean_url);
-                if superseded {
-                    tracing::debug!(
-                        target: "ventus::nav",
-                        tab = %tab_id,
-                        aborted = %crate::utils::url::log_url(&clean_url),
-                        "abort was a redirect handoff — leaving the new navigation alone"
-                    );
-                    return None;
-                }
-                let recent_crash = state
-                    .network_crash_age(&tab_id)
-                    .is_some_and(|age| age.as_millis() < CRASH_RELOAD_WINDOW_MS);
-                if recent_crash && status == WEB_ERROR_CONNECTION_ABORTED {
-                    if state.native_nav_ids.get(&tab_id) != Some(&nav_id)
-                        || !state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
-                            tab.status == crate::browser::tab::TabStatus::Loading
-                        })
-                    {
-                        return None;
+            let status =
+                match resolve_nav_failure_branch(state, &tab_id, &clean_url, status, error_page) {
+                    NavFailureBranch::BlockedPage => {
+                        return show_blocked_page(tab_id, clean_url, state, chrome);
                     }
-                    if let Some(retry_url) = &original_get {
-                        if let Some(action) =
-                            crash_reload_aborted_nav(state, &tab_id, &clean_url, retry_url)
+                    NavFailureBranch::RecentCrash => {
+                        if state.native_nav_ids.get(&tab_id) != Some(&nav_id)
+                            || !state.tab_manager.get_tab(&tab_id).is_some_and(|tab| {
+                                tab.status == crate::browser::tab::TabStatus::Loading
+                            })
                         {
-                            return Some(action);
+                            return None;
                         }
+                        state.https_upgrades.remove(&key);
+                        if let Some(retry_url) = &original_get {
+                            if let Some(action) =
+                                crash_reload_aborted_nav(state, &tab_id, &clean_url, retry_url)
+                            {
+                                return Some(action);
+                            }
+                        }
+                        return show_error_page(
+                            tab_id,
+                            original_get.unwrap_or(url),
+                            status,
+                            state,
+                            chrome,
+                        );
                     }
-                    return show_error_page(
-                        tab_id,
-                        original_get.unwrap_or(url),
-                        status,
-                        state,
-                        chrome,
-                    );
-                }
-                if let Some(retry_url) = original_get
-                    .as_deref()
-                    .or_else(|| url.starts_with("blob:").then_some(url.as_str()))
-                {
-                    if let Some(action) =
-                        retry_fresh_aborted_nav(state, &tab_id, &clean_url, retry_url)
-                    {
-                        return Some(action);
+                    NavFailureBranch::SuppressForHttpsUpgrade => return None,
+                    NavFailureBranch::Canceled => {
+                        let superseded =
+                            nav_superseded(state.native_loads.get(&tab_id), &clean_url);
+                        if superseded {
+                            tracing::debug!(
+                                target: "ventus::nav",
+                                tab = %tab_id,
+                                aborted = %crate::utils::url::log_url(&clean_url),
+                                "abort was a redirect handoff — leaving the new navigation alone"
+                            );
+                            return None;
+                        }
+                        if let Some(retry_url) = original_get
+                            .as_deref()
+                            .or_else(|| url.starts_with("blob:").then_some(url.as_str()))
+                        {
+                            if let Some(action) =
+                                retry_fresh_aborted_nav(state, &tab_id, &clean_url, retry_url)
+                            {
+                                return Some(action);
+                            }
+                        }
+                        // An explicit abort (ERR_ABORTED / canceled) of an uncommitted load is almost
+                        // always the site superseding its own navigation — an SPA/redirect handoff
+                        // (YouTube, OAuth, SSO). Do NOT rebuild the controller here: tearing the
+                        // WebView down mid-handoff aborts the replacement nav too, which loops and the
+                        // page never settles. Just stop the spinner and leave the live WebView alone so
+                        // its follow-up navigation lands. A genuinely wedged controller (no nav in
+                        // flight at all) is still recovered by the recover_loading_tab watchdog.
+                        return stop_failed_load(state, chrome, &tab_id, &key);
                     }
-                }
-                // An explicit abort (ERR_ABORTED / canceled) of an uncommitted load is almost
-                // always the site superseding its own navigation — an SPA/redirect handoff
-                // (YouTube, OAuth, SSO). Do NOT rebuild the controller here: tearing the
-                // WebView down mid-handoff aborts the replacement nav too, which loops and the
-                // page never settles. Just stop the spinner and leave the live WebView alone so
-                // its follow-up navigation lands. A genuinely wedged controller (no nav in
-                // flight at all) is still recovered by the recover_loading_tab watchdog.
-                return stop_failed_load(state, chrome, &tab_id, &key);
-            }
+                    NavFailureBranch::Recover(status) => status,
+                };
             let action =
                 recover_loading_tab(tab_id.clone(), clean_url, true, status, state, chrome);
             state.native_loads.remove(&tab_id);
@@ -5569,19 +5699,26 @@ pub fn handle_app_event_inner(
             https_url,
             http_url,
         } => {
-            if !state.settings.privacy.https_only {
-                return None;
-            }
-            if !https_url.starts_with("https://") || !http_url.starts_with("http://") {
-                return None;
-            }
-            let key = load_key(&tab_id, &https_url);
-            let Some(upgraded_url) = state.https_upgrades.remove(&key) else {
-                return None;
-            };
-            if !same_nav(&upgraded_url, &http_url) {
-                return None;
-            }
+            let upgraded_url =
+                match evaluate_https_upgrade_failed(state, &tab_id, &https_url, &http_url)? {
+                    HttpsUpgradeOutcome::FallbackHttp(upgraded_url) => {
+                        tracing::info!(
+                            target: "ventus::nav",
+                            tab = %tab_id,
+                            http = %crate::utils::url::log_url(&upgraded_url),
+                            "typed https attempt failed — falling back to http"
+                        );
+                        state
+                            .tab_manager
+                            .replace_tab_nav(&tab_id, &upgraded_url, "");
+                        state.push_state_to_chrome(chrome);
+                        return Some(TabAction::ReloadContent {
+                            tab_id,
+                            url: upgraded_url,
+                        });
+                    }
+                    HttpsUpgradeOutcome::ShowWarning(upgraded_url) => upgraded_url,
+                };
             tracing::warn!(
                 target: "ventus::autolog",
                 https = %crate::utils::url::log_url(&https_url),
@@ -6600,9 +6737,10 @@ fn track_https_upgrade(state: &mut AppState, tab_id: &str, before: &str, after: 
     if a.scheme() != "http" || b.scheme() != "https" {
         return;
     }
-    state
-        .https_upgrades
-        .insert(load_key(tab_id, after), before.to_string());
+    state.https_upgrades.insert(
+        load_key(tab_id, &crate::utils::url::clean_tracking_url(after)),
+        before.to_string(),
+    );
 }
 
 #[cfg(test)]
@@ -7687,6 +7825,157 @@ mod held_content_tests {
     }
 
     #[test]
+    fn only_scheme_less_typed_https_gets_an_http_fallback() {
+        use super::{
+            evaluate_https_upgrade_failed, load_key, track_typed_https_fallback,
+            HttpsUpgradeOutcome,
+        };
+        let mut state = test_state();
+        state.settings.privacy.https_only = false;
+        track_typed_https_fallback(&mut state, "t", "example.com", "https://example.com");
+        assert_eq!(
+            state
+                .https_upgrades
+                .get(&load_key("t", "https://example.com/")),
+            Some(&"http://example.com/".to_string())
+        );
+
+        // Tracking query params must match across ContentNavigationFailed and HttpsUpgradeFailed.
+        state.https_upgrades.clear();
+        track_typed_https_fallback(
+            &mut state,
+            "t",
+            "intranet.local/page?utm_source=mail",
+            "https://intranet.local/page?utm_source=mail",
+        );
+        state.pending_nav_urls.insert(
+            "t".into(),
+            "https://intranet.local/page?utm_source=mail".into(),
+        );
+        assert_eq!(
+            evaluate_https_upgrade_failed(
+                &mut state,
+                "t",
+                "https://intranet.local/page?utm_source=mail",
+                "http://intranet.local/page?utm_source=mail",
+            ),
+            Some(HttpsUpgradeOutcome::FallbackHttp(
+                "http://intranet.local/page?utm_source=mail".into()
+            ))
+        );
+
+        // Stale pending_nav_urls must never fall back to http.
+        track_typed_https_fallback(&mut state, "t", "example.com", "https://example.com");
+        state
+            .pending_nav_urls
+            .insert("t".into(), "https://other.example/".into());
+        assert_eq!(
+            evaluate_https_upgrade_failed(
+                &mut state,
+                "t",
+                "https://example.com/",
+                "http://example.com/",
+            ),
+            None
+        );
+
+        state.https_upgrades.clear();
+        track_typed_https_fallback(
+            &mut state,
+            "t",
+            " HTTPS://example.com",
+            "https://example.com",
+        );
+        track_typed_https_fallback(&mut state, "t", "192.168.1.1", "http://192.168.1.1");
+        assert!(state.https_upgrades.is_empty());
+    }
+
+    #[test]
+    fn error_page_status_preserves_strictblock_and_crash_reload_precedence() {
+        use super::{
+            load_key, resolve_nav_failure_branch, track_typed_https_fallback, NavFailureBranch,
+            WEB_ERROR_CANNOT_CONNECT, WEB_ERROR_CONNECTION_ABORTED,
+        };
+        let mut state = test_state();
+        state.settings.privacy.https_only = false;
+        let blocked_url = "https://doubleclick.net/";
+        let tab_id = state.tab_manager.new_tab(Some(blocked_url)).id.clone();
+
+        // Even if an error page was committed with ABORTED, strictblock takes precedence.
+        track_typed_https_fallback(&mut state, &tab_id, "doubleclick.net", blocked_url);
+        assert_eq!(
+            resolve_nav_failure_branch(
+                &mut state,
+                &tab_id,
+                blocked_url,
+                WEB_ERROR_CONNECTION_ABORTED,
+                true,
+            ),
+            NavFailureBranch::BlockedPage
+        );
+
+        // Recent network crash + ABORTED also takes precedence over error-page remapping.
+        let crash_url = "https://app.example/home";
+        state.tab_manager.visit_tab(&tab_id, crash_url, "");
+        state.network_crash_at[0] = Some(std::time::Instant::now());
+        assert_eq!(
+            resolve_nav_failure_branch(
+                &mut state,
+                &tab_id,
+                crash_url,
+                WEB_ERROR_CONNECTION_ABORTED,
+                true,
+            ),
+            NavFailureBranch::RecentCrash
+        );
+
+        // Ordinary error-page ABORTED (e.g. connection refused) remaps to CANNOT_CONNECT and
+        // suppresses for HttpsUpgradeFailed when a fallback entry is present.
+        state.network_crash_at[0] = None;
+        track_typed_https_fallback(&mut state, &tab_id, "app.example/home", crash_url);
+        assert_eq!(
+            resolve_nav_failure_branch(
+                &mut state,
+                &tab_id,
+                crash_url,
+                WEB_ERROR_CONNECTION_ABORTED,
+                true,
+            ),
+            NavFailureBranch::SuppressForHttpsUpgrade
+        );
+        assert!(state
+            .https_upgrades
+            .contains_key(&load_key(&tab_id, crash_url)));
+
+        // Without error_page, a genuine cancel removes the fallback entry and stays Canceled.
+        assert_eq!(
+            resolve_nav_failure_branch(
+                &mut state,
+                &tab_id,
+                crash_url,
+                WEB_ERROR_CONNECTION_ABORTED,
+                false,
+            ),
+            NavFailureBranch::Canceled
+        );
+        assert!(!state
+            .https_upgrades
+            .contains_key(&load_key(&tab_id, crash_url)));
+
+        // Without fallback entry, error_page ABORTED recovers as CANNOT_CONNECT.
+        assert_eq!(
+            resolve_nav_failure_branch(
+                &mut state,
+                &tab_id,
+                crash_url,
+                WEB_ERROR_CONNECTION_ABORTED,
+                true,
+            ),
+            NavFailureBranch::Recover(WEB_ERROR_CANNOT_CONNECT)
+        );
+    }
+
+    #[test]
     #[cfg(windows)]
     fn legacy_requires_explicit_current_local_permission() {
         use super::{edit_trust, legacy_allowed};
@@ -8576,29 +8865,5 @@ mod held_content_tests {
         assert!(!beta_after_clear
             .iter()
             .any(|i| i.url.contains("beta.example")));
-    }
-
-    #[test]
-    fn audible_tab_titles_excludes_muted_and_falls_back_to_host() {
-        let mut state = test_state();
-        assert!(state.audible_tab_titles().is_empty());
-
-        state.tab_manager.tabs[0].is_audio_playing = true;
-        state.tab_manager.tabs[0].title = "YouTube Music".to_string();
-        assert_eq!(
-            state.audible_tab_titles(),
-            vec!["YouTube Music".to_string()]
-        );
-
-        state.tab_manager.tabs[0].is_muted = true;
-        assert!(state.audible_tab_titles().is_empty());
-
-        state.tab_manager.tabs[0].is_muted = false;
-        state.tab_manager.tabs[0].title = "  ".to_string();
-        state.tab_manager.tabs[0].url = "https://music.youtube.com/watch?v=x".to_string();
-        assert_eq!(
-            state.audible_tab_titles(),
-            vec!["music.youtube.com".to_string()]
-        );
     }
 }

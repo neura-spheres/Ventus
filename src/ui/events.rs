@@ -53,6 +53,27 @@ fn default_true() -> bool {
     true
 }
 
+/// A form field's box in the page's own CSS pixels, so a password offer can hang under it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct FieldRect {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl FieldRect {
+    /// Page-supplied, so only sane boxes are kept; the chrome still clamps it to the content.
+    pub fn from_page(value: &serde_json::Value) -> Option<Self> {
+        let rect: Self = serde_json::from_value(value.clone()).ok()?;
+        let coord = |v: f64| v.is_finite() && v.abs() <= 1e5;
+        let width = |v: f64| v.is_finite() && (1.0..=1e4).contains(&v);
+        let height = |v: f64| v.is_finite() && (1.0..=300.0).contains(&v);
+        (coord(rect.left) && coord(rect.top) && width(rect.width) && height(rect.height))
+            .then_some(rect)
+    }
+}
+
 /// Page coordinates only. A content message cannot authorize a download.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MediaHover {
@@ -927,6 +948,7 @@ pub enum AppEvent {
         tab_id: String,
         url: String,
         status: i32,
+        error_page: bool,
         nav_id: u64,
     },
     ContentStrictBlocked {
@@ -1014,9 +1036,18 @@ pub enum AppEvent {
         auth_origin: Option<String>,
         payload: serde_json::Value,
     },
+    /// A tab answered a window- or tab-close `beforeunload` probe, or the probe timed out
+    /// (`tab_id: None` for window close; `prompt: false` on timeout).
+    BeforeUnloadProbed {
+        window: bool,
+        gen: u64,
+        tab_id: Option<String>,
+        prompt: bool,
+    },
     PwdFillRequest {
         tab_id: String,
         origin: String,
+        field: Option<FieldRect>,
     },
     PwdCapture {
         tab_id: String,
@@ -1028,6 +1059,11 @@ pub enum AppEvent {
     PwdSignupForm {
         tab_id: String,
         origin: String,
+        field: Option<FieldRect>,
+    },
+    /// The page field a password offer hangs under lost focus, scrolled or went away.
+    PwdOfferHide {
+        tab_id: String,
     },
     /// Windows Hello finished; `error` is None when the user was verified.
     PwdRevealVerified {
@@ -1383,10 +1419,12 @@ impl AppEvent {
             AppEvent::PermissionRequested { .. } => "permission_requested",
             AppEvent::PermissionPrompt { .. } => "permission_prompt",
             AppEvent::NativeDialogPrompt { .. } => "native_dialog_prompt",
+            AppEvent::BeforeUnloadProbed { .. } => "before_unload_probed",
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",
             AppEvent::PwdSignupForm { .. } => "pwd_signup_form",
+            AppEvent::PwdOfferHide { .. } => "pwd_offer_hide",
             AppEvent::AiChunk { .. } => "ai_chunk",
             AppEvent::AiError { .. } => "ai_error",
             AppEvent::ContentBlurReady(_) => "content_blur_ready",
@@ -1455,6 +1493,30 @@ impl AppEvent {
             AppEvent::MediaSessionUpdate(_) => "media_session_update",
             AppEvent::MediaArtworkReady { .. } => "media_artwork_ready",
             AppEvent::MediaKeyAction { .. } => "media_key_action",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FieldRect;
+    use serde_json::json;
+
+    #[test]
+    fn field_rect_from_page_keeps_only_sane_boxes() {
+        let ok = FieldRect::from_page(
+            &json!({"left": -4.0, "top": 120.5, "width": 200.0, "height": 28.0}),
+        );
+        assert!(ok.is_some_and(|r| r.top == 120.5 && r.left == -4.0));
+        for bad in [
+            json!(null),
+            json!({"left": 0, "top": 0, "width": 0, "height": 20}),
+            json!({"left": 1e9, "top": 0, "width": 20, "height": 20}),
+            json!({"left": 0, "top": 0, "width": 200, "height": 500}),
+            json!({"left": 0, "top": 0, "width": 20}),
+            json!({"left": "0", "top": 0, "width": 20, "height": 20}),
+        ] {
+            assert!(FieldRect::from_page(&bad).is_none(), "{bad}");
         }
     }
 }

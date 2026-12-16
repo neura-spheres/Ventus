@@ -1096,6 +1096,7 @@ pub fn run() {
     let mut fullscreen_restore_maximized: Option<bool> = None;
     let mut restore_maximized_after_fullscreen = false;
     let mut custom_maximized = false;
+    let mut close_gate = CloseGate::default();
     if cloud::config::is_configured() {
         let proxy_restore = proxy.clone();
         let region = state.settings.region.clone();

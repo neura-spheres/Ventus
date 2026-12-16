@@ -388,13 +388,14 @@ fn stale_canceled_nav_failure(state: &AppState, event: &AppEvent) -> bool {
     let AppEvent::ContentNavigationFailed {
         tab_id,
         status,
+        error_page,
         nav_id,
         ..
     } = event
     else {
         return false;
     };
-    if !canceled_web_error_status(*status) {
+    if *error_page || !canceled_web_error_status(*status) {
         return false;
     }
     state.is_stale_nav_id(tab_id, *nav_id)

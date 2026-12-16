@@ -3019,17 +3019,18 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 [data-theme="light"] .toast.error{background:#b42318}
 [data-theme="light"] .toast.info{background:#315ab8}
 
+/* Password prompts: popovers hanging off the key button in the address bar. */
 .pwd-save-bar{
-  position:fixed;bottom:0;left:0;right:0;z-index:460;
-  display:flex;align-items:center;gap:10px;
-  padding:10px 16px;background:var(--bg-elevated);
-  border-top:1px solid var(--border);font-size:13px;color:var(--text);
+  position:fixed;flex-direction:column;gap:12px;
+  width:320px;max-width:calc(100vw - 16px);
+  background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;
+  box-shadow:var(--popover-shadow);
+  z-index:295;padding:14px;color:var(--text);font-size:13px;
+  transform-origin:top right;animation:dlPanelIn .2s cubic-bezier(.16,1,.3,1);
 }
-.pwd-save-bar svg{color:var(--accent);flex-shrink:0}
-#pwd-save-text{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#pwd-fill-text{flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pwd-fill-select{flex:1;min-width:0;max-width:280px}
-.pwd-save-actions{display:flex;gap:6px;flex-shrink:0}
+.pwd-save-bar .perm-prompt-body{overflow-wrap:anywhere}
+.pwd-fill-select{width:100%;min-width:0}
+.pwd-save-actions{display:flex;gap:8px;justify-content:flex-end}
 .pwd-save-btn{padding:5px 12px;border-radius:var(--radius-sm);border:1px solid var(--border);
   background:var(--bg-hover);color:var(--text);font-size:12px;cursor:pointer}
 .pwd-save-btn:hover{background:var(--bg-active)}
@@ -4924,6 +4925,9 @@ svg{display:block;flex-shrink:0}
     </button>
     <button class="ab-icon-btn" id="legacy-badge" style="display:none" title="Exit Legacy Mode and reload in WebView2" onclick="event.stopPropagation();switchLegacy(false)">Legacy ×</button>
     <button class="ab-icon-btn" id="btn-legacy" style="display:none" title="Open in Microsoft Edge" onclick="event.stopPropagation();openCompatibility('edge')">Edge ↗</button>
+    <button class="ab-icon-btn" id="btn-password" onclick="event.stopPropagation();toggleSavePasswordPopover()" title="Save password" aria-label="Save password" style="display:none">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>
+    </button>
     <button class="ab-icon-btn" id="btn-bookmark" onclick="event.stopPropagation();toggleBookmark()" title="Bookmark (Ctrl+D)">
       <svg id="bm-icon-empty" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
       <svg id="bm-icon-filled" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;color:var(--accent)"><path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/></svg>
@@ -6884,30 +6888,39 @@ svg{display:block;flex-shrink:0}
 
 <!-- TOAST CONTAINER -->
 <div id="toast-container"></div>
-<div id="pwd-save-bar" class="pwd-save-bar" style="display:none">
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-  <span id="pwd-save-text"></span>
+<div id="pwd-save-bar" class="pwd-save-bar" role="dialog" aria-labelledby="pwd-save-title" aria-describedby="pwd-save-text" style="display:none">
+  <div class="perm-prompt-head">
+    <span class="perm-prompt-title" id="pwd-save-title">Save password?</span>
+    <button type="button" class="perm-prompt-close" aria-label="Close" onclick="closeSavePasswordPopover()">&times;</button>
+  </div>
+  <div class="perm-prompt-body" id="pwd-save-text"></div>
   <div class="pwd-save-actions">
-    <button class="pwd-save-btn primary" onclick="confirmSavePassword()">Save</button>
     <button class="pwd-save-btn" onclick="dismissSavePassword()">Not now</button>
+    <button class="pwd-save-btn primary" onclick="confirmSavePassword()">Save</button>
   </div>
 </div>
-<div id="pwd-fill-bar" class="pwd-save-bar" style="display:none">
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/></svg>
-  <span id="pwd-fill-text"></span>
+<div id="pwd-fill-bar" class="pwd-save-bar" role="dialog" aria-labelledby="pwd-fill-title" aria-describedby="pwd-fill-text" style="display:none">
+  <div class="perm-prompt-head">
+    <span class="perm-prompt-title" id="pwd-fill-title">Use saved password?</span>
+    <button type="button" class="perm-prompt-close" aria-label="Close" onclick="hideFillPasswordBanner()">&times;</button>
+  </div>
+  <div class="perm-prompt-body" id="pwd-fill-text"></div>
   <select id="pwd-fill-account" class="pwd-fill-select" aria-label="Saved account"></select>
   <div class="pwd-save-actions">
-    <button class="pwd-save-btn primary" onclick="fillSavedPassword()">Fill</button>
     <button class="pwd-save-btn" onclick="hideFillPasswordBanner()">Not now</button>
+    <button class="pwd-save-btn primary" onclick="fillSavedPassword()">Fill</button>
   </div>
 </div>
-<div id="pwd-gen-bar" class="pwd-save-bar" style="display:none">
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-  <span id="pwd-gen-text"></span>
+<div id="pwd-gen-bar" class="pwd-save-bar" role="dialog" aria-labelledby="pwd-gen-title" aria-describedby="pwd-gen-text" style="display:none">
+  <div class="perm-prompt-head">
+    <span class="perm-prompt-title" id="pwd-gen-title">Use a strong password?</span>
+    <button type="button" class="perm-prompt-close" aria-label="Close" onclick="hideGeneratedPasswordBanner()">&times;</button>
+  </div>
+  <div class="perm-prompt-body" id="pwd-gen-text"></div>
   <code id="pwd-gen-value" class="pwd-gen-value"></code>
-  <div class="pwd-save-actions" style="margin-left:auto">
-    <button class="pwd-save-btn primary" onclick="useGeneratedPassword()">Use password</button>
+  <div class="pwd-save-actions">
     <button class="pwd-save-btn" onclick="hideGeneratedPasswordBanner()">Not now</button>
+    <button class="pwd-save-btn primary" onclick="useGeneratedPassword()">Use password</button>
   </div>
 </div>
 <div id="pwd-manager-overlay" class="pwd-manager-overlay" style="display:none" onclick="if(event.target===this)closePasswordManager()">
@@ -7776,7 +7789,12 @@ window.__neura = {
     if (mediaListButton.hidden !== hideList) mediaListButton.hidden = hideList;
     if (findOpen && (tabChanged || urlChanged)) closeFindBar(true, prevTab || findLastTabId);
     if (tabChanged || urlChanged) translateLang = null;
-    if (tabChanged || urlChanged) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
+    if (tabChanged || urlChanged || prevZoom !== activeZoomLevel()) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
+    if (urlChanged && pwdSaveTabId && pwdSaveTabId === state.active_tab_id) {
+      let nextOrigin = '';
+      try { nextOrigin = new URL(state.active_url).origin; } catch (_) {}
+      if (!nextOrigin || nextOrigin === 'null' || nextOrigin !== pwdSaveOrigin) hideSavePasswordBanner();
+    }
     if (urlChanged && nativeDialogActive && nativeDialogActive.kind === 'basic_auth' && nativeDialogActive.tabId === state.active_tab_id) {
       let prevOrigin = '', nextOrigin = '';
       try { prevOrigin = new URL(prevUrl).origin; } catch (_) {}
@@ -7791,6 +7809,8 @@ window.__neura = {
   },
   setActiveZoom(level) {
     setLocalZoom(level);
+    hideFillPasswordBanner();
+    hideGeneratedPasswordBanner();
     updateMoreMenuZoom();
     renderZoomBtn();
     syncZoomModal();
@@ -7819,6 +7839,7 @@ window.__neura = {
     mediaContentLeft = sidebarW;
     positionMediaDownload();
     positionNativeDialog();
+    positionPasswordPopovers();
   },
   setWindowMaximized(v) { setWindowMaximized(!!v); },
   focusSpotlight() { focusSpotlightSoon(); },
@@ -7925,10 +7946,11 @@ window.__neura = {
   },
   showSuccess(msg) { toast(msg, 'success'); },
   restartNeeded() { markRestartPending(); },
-  showSavePassword(origin, username, isUpdate) { showSavePasswordBanner(origin, username, isUpdate); },
+  showSavePassword(origin, username, isUpdate, tabId) { showSavePasswordBanner(origin, username, isUpdate, tabId); },
   hideSavePassword() { hideSavePasswordBanner(); },
-  showFillPassword(tabId, origin, accounts) { showFillPasswordBanner(tabId, origin, accounts); },
-  showGeneratedPassword(tabId, origin, password) { showGeneratedPasswordBanner(tabId, origin, password); },
+  showFillPassword(tabId, origin, accounts, field) { showFillPasswordBanner(tabId, origin, accounts, field); },
+  showGeneratedPassword(tabId, origin, password, field) { showGeneratedPasswordBanner(tabId, origin, password, field); },
+  hidePasswordOffer(tabId) { hidePasswordOffer(tabId); },
   setPasswords(list) { renderPasswords(list || []); },
   revealPassword(id, password) { revealPasswordRow(id, password); },
   setAccount(a) {
@@ -8328,6 +8350,7 @@ function render() {
   renderAddressBar();
   renderTrustSettings();
   syncPermissionPrompt();
+  syncPasswordKey();
   syncNativeDialog();
   renderIncognitoBadge();
   renderToolbarButtons();
@@ -11457,15 +11480,52 @@ function setAddressLoading(loading) {
 // ============================================================
 // ADDRESS BAR
 // ============================================================
-function showSavePasswordBanner(origin, username, isUpdate) {
+// Like Chromium, closing the save popover keeps the offer behind the key button in the
+// address bar of the tab it came from; only Save or Not now ends it.
+let pwdSaveTabId = null;
+let pwdSaveOrigin = '';
+function showSavePasswordBanner(origin, username, isUpdate, tabId) {
   const bar = document.getElementById('pwd-save-bar');
   if (!bar) return;
-  const host = passwordSiteLabel(origin);
-  document.getElementById('pwd-save-text').textContent =
-    (isUpdate ? 'Update password for ' : 'Save password for ') + host + (username ? '  ' + username : '');
+  document.getElementById('pwd-save-title').textContent = isUpdate ? 'Update password?' : 'Save password?';
+  const text = document.getElementById('pwd-save-text');
+  text.replaceChildren();
+  if (username) {
+    const user = document.createElement('span');
+    user.className = 'perm-prompt-host';
+    user.textContent = username;
+    text.append(user, ' on ');
+  }
+  text.append(passwordSiteLabel(origin));
+  pwdSaveTabId = tabId || state.active_tab_id;
+  pwdSaveOrigin = origin || '';
+  syncPasswordKey();
+  if (pwdSaveTabId === state.active_tab_id) openSavePasswordPopover();
+}
+function openSavePasswordPopover() {
   hideFillPasswordBanner();
   hideGeneratedPasswordBanner();
-  showBottomBar(bar, 'password-save');
+  showPasswordPopover(document.getElementById('pwd-save-bar'), 'password-save');
+}
+function toggleSavePasswordPopover() {
+  const bar = document.getElementById('pwd-save-bar');
+  if (bar && bar.style.display !== 'none') closeSavePasswordPopover();
+  else openSavePasswordPopover();
+}
+function closeSavePasswordPopover() {
+  const bar = document.getElementById('pwd-save-bar');
+  if (bar) bar.style.display = 'none';
+  clearChromeOverlay('password-save');
+}
+function syncPasswordKey() {
+  const btn = document.getElementById('btn-password');
+  const show = !!pwdSaveTabId && pwdSaveTabId === state.active_tab_id;
+  if (btn) btn.style.display = show ? 'flex' : 'none';
+  if (!show) closeSavePasswordPopover();
+  // Fill and strong-password offers belong to a field in one tab's page.
+  if (pwdFillTabId && pwdFillTabId !== state.active_tab_id) hideFillPasswordBanner();
+  if (pwdGenTabId && pwdGenTabId !== state.active_tab_id) hideGeneratedPasswordBanner();
+  positionPasswordPopovers();
 }
 // Keeps the port and http:// so a login saved for one site can't pass for another.
 function passwordSiteLabel(origin) {
@@ -11474,20 +11534,81 @@ function passwordSiteLabel(origin) {
     return (u.protocol === 'http:' ? 'http://' : '') + u.host.replace(/^www\./, '');
   } catch (_) { return origin; }
 }
-// Bottom bars sit over web content, so the chrome clip must include them to take clicks.
-function showBottomBar(bar, owner) {
-  bar.style.display = 'flex';
-  setChromeOverlay(owner, {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
+function showPasswordPopover(pop, owner) {
+  if (!pop) return;
+  pop.style.display = 'flex';
+  pop._shownAt = performance.now();
+  positionPasswordPopover(pop, owner);
+}
+// A click this soon after an offer appears may have been aimed at the page under it
+// (clickjacking), so it does not fill.
+function passwordOfferTooFresh(id) {
+  const pop = document.getElementById(id);
+  return !pop || performance.now() - (pop._shownAt || 0) < 500;
+}
+// Fill and strong-password offers hang under the page field that asked, like Chromium's
+// dropdown; the box is in page CSS px, so scale by page zoom and offset by the content view.
+let pwdFieldAnchor = null;
+// Save hangs under the key button, else the right end of the address bar (hidden toolbar: top right).
+function positionPasswordPopover(pop, owner) {
+  if (!pop || pop.style.display === 'none') return;
+  let w, left, top;
+  if (owner !== 'password-save' && pwdFieldAnchor) {
+    const area = document.getElementById('content-area').getBoundingClientRect();
+    const zoom = activeZoomLevel();
+    const cLeft = area.left + mediaContentLeft;
+    const fLeft = cLeft + pwdFieldAnchor.left * zoom;
+    const fTop = area.top + pwdFieldAnchor.top * zoom;
+    const fBottom = fTop + pwdFieldAnchor.height * zoom;
+    const fRight = fLeft + pwdFieldAnchor.width * zoom;
+    if (pwdFieldAnchor.height * zoom > area.height || fBottom < area.top || fTop > area.bottom || fRight < cLeft || fLeft > area.right) {
+      return hidePasswordOffer(state.active_tab_id);
+    }
+    w = Math.max(0, Math.min(320, area.right - cLeft - 16));
+    pop.style.width = w + 'px';
+    const h = pop.offsetHeight;
+    left = Math.max(cLeft + 8, Math.min(fLeft, area.right - w - 8));
+    top = fBottom + 4;
+    if (top + h > area.bottom - 8 && fTop - h - 4 >= area.top + 8) top = fTop - h - 4;
+    else top = Math.max(area.top + 8, Math.min(top, area.bottom - h - 8));
+    if (w < 120 || h <= 0 || top < area.top || top + h > area.bottom) {
+      return hidePasswordOffer(state.active_tab_id);
+    }
+    pop.style.transformOrigin = top < fTop ? 'bottom left' : 'top left';
+    if (pop._posLeft != null && (Math.abs(left - pop._posLeft) > 4 || Math.abs(top - pop._posTop) > 4)) {
+      pop._shownAt = performance.now();
+    }
+    pop._posLeft = left;
+    pop._posTop = top;
+  } else {
+    pop.style.transformOrigin = '';
+    const key = document.getElementById('btn-password');
+    const bar = document.getElementById('address-bar');
+    const visible = el => el && el.getClientRects().length > 0;
+    const anchor = visible(key) ? key.getBoundingClientRect()
+      : visible(bar) ? bar.getBoundingClientRect()
+      : {right: window.innerWidth - 8, bottom: 8};
+    w = Math.min(320, window.innerWidth - 16);
+    pop.style.width = w + 'px';
+    left = Math.max(8, Math.min(anchor.right - w, window.innerWidth - w - 8));
+    top = anchor.bottom + 8;
+  }
+  pop.style.left = left + 'px';
+  pop.style.top = top + 'px';
+  // Popovers over web content need a clip rect or they are cut off and can't take clicks.
+  setChromeOverlayForEl(owner, pop);
   requestAnimationFrame(() => {
-    if (bar.style.display === 'none') return;
-    const r = bar.getBoundingClientRect();
-    const top = Math.max(0, r.top - 8);
-    setChromeOverlay(owner, {x:0, y:top, width:window.innerWidth, height:window.innerHeight - top});
+    if (pop.style.display !== 'none') setChromeOverlayForEl(owner, pop);
   });
+}
+function positionPasswordPopovers() {
+  for (const [id, owner] of [['pwd-save-bar', 'password-save'], ['pwd-fill-bar', 'password-fill'], ['pwd-gen-bar', 'password-generate']]) {
+    positionPasswordPopover(document.getElementById(id), owner);
+  }
 }
 // Saved logins are offered here, outside the page; the page gets a password only after a pick.
 let pwdFillTabId = null;
-function showFillPasswordBanner(tabId, origin, accounts) {
+function showFillPasswordBanner(tabId, origin, accounts, field) {
   if (!accounts || !accounts.length || tabId !== state.active_tab_id) return;
   const bar = document.getElementById('pwd-fill-bar');
   if (!bar) return;
@@ -11495,48 +11616,66 @@ function showFillPasswordBanner(tabId, origin, accounts) {
   document.getElementById('pwd-fill-account').innerHTML = accounts.map(a =>
     '<option value="' + escAttr(a.id) + '">' + escHtml(a.username || '(no username)') + '</option>').join('');
   pwdFillTabId = tabId;
-  showBottomBar(bar, 'password-fill');
+  pwdFieldAnchor = field || null;
+  hideGeneratedPasswordBanner();
+  closeSavePasswordPopover();
+  showPasswordPopover(bar, 'password-fill');
 }
 function hideFillPasswordBanner() {
   pwdFillTabId = null;
+  if (_selTarget && _selTarget.id === 'pwd-fill-account') closeSelectMenu();
   const bar = document.getElementById('pwd-fill-bar');
-  if (bar) bar.style.display = 'none';
+  if (bar) {
+    bar.style.display = 'none';
+    bar._posLeft = bar._posTop = null;
+  }
   clearChromeOverlay('password-fill');
 }
 // Strong password for a sign-up form. Made in Rust; the page gets it only after "Use password".
 let pwdGenTabId = null;
-function showGeneratedPasswordBanner(tabId, origin, password) {
+function showGeneratedPasswordBanner(tabId, origin, password, field) {
   if (tabId !== state.active_tab_id) return;
   const bar = document.getElementById('pwd-gen-bar');
   if (!bar) return;
   hideFillPasswordBanner();
-  document.getElementById('pwd-gen-text').textContent = 'Use a strong password for ' + passwordSiteLabel(origin) + '?';
+  closeSavePasswordPopover();
+  document.getElementById('pwd-gen-text').textContent = 'For ' + passwordSiteLabel(origin);
   document.getElementById('pwd-gen-value').textContent = password;
   pwdGenTabId = tabId;
-  showBottomBar(bar, 'password-generate');
+  pwdFieldAnchor = field || null;
+  showPasswordPopover(bar, 'password-generate');
 }
 function hideGeneratedPasswordBanner() {
   pwdGenTabId = null;
   const bar = document.getElementById('pwd-gen-bar');
-  if (bar) bar.style.display = 'none';
+  if (bar) {
+    bar.style.display = 'none';
+    bar._posLeft = bar._posTop = null;
+  }
   const value = document.getElementById('pwd-gen-value');
   if (value) value.textContent = '';
   clearChromeOverlay('password-generate');
 }
+function hidePasswordOffer(tabId) {
+  if (pwdFillTabId && pwdFillTabId === tabId) hideFillPasswordBanner();
+  if (pwdGenTabId && pwdGenTabId === tabId) hideGeneratedPasswordBanner();
+}
 function useGeneratedPassword() {
+  if (passwordOfferTooFresh('pwd-gen-bar')) return;
   if (pwdGenTabId) send('PwdUseGenerated', {tab_id: pwdGenTabId});
   hideGeneratedPasswordBanner();
   toast('Password filled in. Ventus will offer to save it when you submit the form.', 'success');
 }
 function fillSavedPassword() {
+  if (passwordOfferTooFresh('pwd-fill-bar')) return;
   const id = document.getElementById('pwd-fill-account').value;
   if (pwdFillTabId && id) send('PwdFill', {tab_id: pwdFillTabId, id});
   hideFillPasswordBanner();
 }
 function hideSavePasswordBanner() {
-  const bar = document.getElementById('pwd-save-bar');
-  if (bar) bar.style.display = 'none';
-  clearChromeOverlay('password-save');
+  pwdSaveTabId = null;
+  pwdSaveOrigin = '';
+  syncPasswordKey();
 }
 function confirmSavePassword() { send('PwdSaveConfirm'); }
 function dismissSavePassword() { send('PwdSaveDismiss'); }
@@ -11648,7 +11787,9 @@ let nativeDialogGuardUntil = 0;
 
 function showNativeDialog(dialog) {
   if (!dialog || !dialog.id) return;
-  nativeDialogQueue.push(dialog);
+  const idx = nativeDialogQueue.findIndex(item => item.id === dialog.id);
+  if (idx >= 0) nativeDialogQueue[idx] = dialog;
+  else nativeDialogQueue.push(dialog);
   syncNativeDialog();
 }
 
@@ -13937,6 +14078,7 @@ function refreshSuggestionOverlayBounds() {
   if (_activeFolderId && folderModal && folderModal.classList.contains('open')) syncFolderModalClip();
   const perm = document.getElementById('perm-prompt');
   if (perm && perm.classList.contains('open')) positionPermPrompt();
+  positionPasswordPopovers();
   const nativeDlg = document.getElementById('native-dialog');
   if (nativeDlg && nativeDlg.classList.contains('open')) positionNativeDialog();
   const updateToast = document.getElementById('update-toast');
@@ -17883,7 +18025,7 @@ function closeChromePopovers(target) {
   }
 
   const pwdBar = document.getElementById('pwd-save-bar');
-  if (pwdBar && pwdBar.style.display !== 'none' && !inside('#pwd-save-bar')) dismissSavePassword();
+  if (pwdBar && pwdBar.style.display !== 'none' && !inside('#pwd-save-bar') && !inside('#btn-password')) closeSavePasswordPopover();
   if (pwdFillTabId && !inside('#pwd-fill-bar')) hideFillPasswordBanner();
   if (pwdGenTabId && !inside('#pwd-gen-bar')) hideGeneratedPasswordBanner();
 }
@@ -20402,6 +20544,9 @@ document.addEventListener('keydown', e => {
   else if (ctrl && e.key === '0') { e.preventDefault(); zoomReset(); }
   else if (e.key === 'Escape') {
     if (nativeDialogActive) { e.preventDefault(); cancelNativeDialog(); }
+    else if (pwdFillTabId) hideFillPasswordBanner();
+    else if (pwdGenTabId) hideGeneratedPasswordBanner();
+    else if (document.getElementById('pwd-save-bar')?.style.display !== 'none') closeSavePasswordPopover();
     else if (_bmEditId || _folderEditId) closeBmEdit();
     else if (_bmOverflowOpen) closeBmOverflowPanel();
     else if (_activeFolderId) closeFolderModal();

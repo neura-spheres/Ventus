@@ -40,6 +40,26 @@ pub fn resolve_input(input: &str, search_engine_url: &str) -> NavigationResult {
         };
     }
 
+    // Like Chromium, typed IPs and localhost default to http: they rarely have a valid cert.
+    // HTTPS-Only mode still upgrades them later when it is on.
+    if !trimmed.contains(' ') {
+        let with_http = format!("http://{trimmed}");
+        if let Ok(url) = Url::parse(&with_http) {
+            let host = url.host_str().unwrap_or("");
+            // Bracketed IPv6 is unambiguous even when Url::parse canonicalizes zeroes;
+            // IPv4/localhost require literal host prefix so "1.5" is not treated as 1.0.0.5.
+            let local = matches!(url.host(), Some(url::Host::Ipv6(_)))
+                || ((matches!(url.host(), Some(url::Host::Ipv4(_))) || host == "localhost")
+                    && trimmed.to_ascii_lowercase().starts_with(host));
+            if local {
+                return NavigationResult {
+                    url: with_http,
+                    is_search: false,
+                };
+            }
+        }
+    }
+
     if !trimmed.contains(' ') && trimmed.contains('.') {
         let with_scheme = format!("https://{}", trimmed);
         if Url::parse(&with_scheme).is_ok() {
@@ -48,16 +68,6 @@ pub fn resolve_input(input: &str, search_engine_url: &str) -> NavigationResult {
                 is_search: false,
             };
         }
-    }
-
-    if trimmed.starts_with("localhost")
-        || trimmed.starts_with("127.0.0.1")
-        || trimmed.starts_with("0.0.0.0")
-    {
-        return NavigationResult {
-            url: format!("http://{}", trimmed),
-            is_search: false,
-        };
     }
 
     let query = urlencoding_encode(trimmed);
@@ -132,5 +142,32 @@ mod tests {
             assert!(!result.is_search);
         }
         assert!(resolve_input("data:text/html,<h1>hi</h1>", search).is_search);
+    }
+
+    #[test]
+    fn typed_ips_and_localhost_default_to_http() {
+        let search = "https://www.google.com/search?q={query}";
+        for input in [
+            "192.168.1.1",
+            "10.0.0.5:8080/admin",
+            "127.0.0.1:3000",
+            "[::1]:8080",
+            "[2001:0db8::1]",
+            "[2001:0db8::1]:8080/path",
+            "localhost",
+            "LOCALHOST:5173",
+        ] {
+            assert_eq!(resolve_input(input, search).url, format!("http://{input}"));
+        }
+        assert_eq!(
+            resolve_input("example.com", search).url,
+            "https://example.com"
+        );
+        assert_eq!(resolve_input("1.5", search).url, "https://1.5");
+        assert!(resolve_input("hello", search).is_search);
+        assert_eq!(
+            resolve_input("https://192.168.1.1", search).url,
+            "https://192.168.1.1"
+        );
     }
 }

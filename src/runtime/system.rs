@@ -1002,32 +1002,551 @@ mod clipboard_tests {
     }
 }
 
-/// Ask before closing a window that is still playing audio. `true` = go ahead and close.
-fn confirm_close_with_playing_media(window: &tao::window::Window, state: &AppState) -> bool {
-    let titles = state.audible_tab_titles();
-    if titles.is_empty() {
-        return true;
+/// Dialog id of the window-close "Leave site?" prompt; it has no WebView2 deferral behind it.
+const CLOSE_UNLOAD_DIALOG_ID: &str = "close-beforeunload";
+/// Dialog id prefix of a tab-close "Leave site?" prompt; the tab id follows it.
+const TAB_CLOSE_DIALOG_PREFIX: &str = "close-tab-beforeunload:";
+/// A page that doesn't answer in time doesn't hold the window open.
+const CLOSE_UNLOAD_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Runs the page's `beforeunload` handlers without unloading it and returns whether it wants
+/// "Leave site?", as Chromium decides: only after user activation, and only on
+/// `preventDefault()`, a `returnValue` assignment or a non-null `onbeforeunload` result.
+/// shortcut: top frame only, iframes' handlers aren't asked; add them if a site needs it.
+const BEFOREUNLOAD_PROBE_JS: &str = r#"(() => {
+  try {
+    if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return false;
+    const ev = new Event('beforeunload', {cancelable: true});
+    let assigned = false;
+    let rv = '';
+    Object.defineProperty(ev, 'returnValue', {
+      configurable: true,
+      get() { return rv; },
+      set(v) { rv = v; assigned = true; }
+    });
+    const attr = window.onbeforeunload;
+    let returned = null;
+    if (typeof attr === 'function') window.onbeforeunload = null;
+    try { window.dispatchEvent(ev); } catch (_) {}
+    if (typeof attr === 'function') {
+      if (window.onbeforeunload === null) window.onbeforeunload = attr;
+      try { returned = attr.call(window, ev); } catch (_) {}
     }
-    let mut list = titles
-        .iter()
-        .take(3)
-        .map(|t| format!("• {t}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if titles.len() > 3 {
-        list.push_str(&format!("\n• and {} more", titles.len() - 3));
+    return ev.defaultPrevented || assigned || (returned !== undefined && returned !== null);
+  } catch (_) {
+    return false;
+  }
+})()"#;
+
+fn tab_close_dialog_id(tab_id: &str) -> String {
+    format!("{TAB_CLOSE_DIALOG_PREFIX}{tab_id}")
+}
+
+#[derive(Default)]
+struct WindowCloseState {
+    gen: u64,
+    /// Tabs still being asked.
+    waiting: HashSet<String>,
+    /// Tabs that want "Leave site?" and haven't been asked yet.
+    prompts: HashSet<String>,
+    /// Tab whose "Leave site?" is on screen.
+    prompting: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum GateEffect {
+    PromptWindow { tab_id: String },
+    CompleteWindowClose,
+    PromptTab { tab_id: String },
+    CompleteTabClose { tab_id: String },
+    ForgetDialogs(Vec<String>),
+}
+
+/// Coordinates window-close and tab-close `beforeunload` probes and sequential prompts.
+#[derive(Default)]
+struct CloseGate {
+    gen: u64,
+    window: Option<WindowCloseState>,
+    window_cleared: bool,
+    /// Tab -> generation of the close probe still out.
+    tab_asking: HashMap<String, u64>,
+    /// Tabs queued sequentially when closing multiple tabs at once.
+    tab_prompts: std::collections::VecDeque<String>,
+    /// Tab whose "Leave site?" is currently on screen.
+    tab_prompting: Option<String>,
+    /// Tabs whose page allowed the close: their next `CloseTab` goes through.
+    tab_cleared: HashSet<String>,
+}
+
+impl CloseGate {
+    fn has_active_prompt_for(&self, tab_id: &str) -> bool {
+        self.tab_prompting.as_deref() == Some(tab_id)
+            || self
+                .window
+                .as_ref()
+                .and_then(|w| w.prompting.as_deref())
+                == Some(tab_id)
     }
-    let description = format!(
-        "Media is still playing:\n\n{list}\n\nClosing Ventus will stop playback. Close anyway?"
-    );
-    rfd::MessageDialog::new()
-        .set_title("Close Ventus?")
-        .set_description(description)
-        .set_level(rfd::MessageLevel::Warning)
-        .set_buttons(rfd::MessageButtons::OkCancel)
-        .set_parent(window)
-        .show()
-        == rfd::MessageDialogResult::Ok
+
+    fn cancel_window_effects(&mut self) -> Vec<GateEffect> {
+        self.window_cleared = false;
+        let Some(w) = self.window.take() else {
+            return vec![];
+        };
+        if w.prompting.is_some() {
+            vec![GateEffect::ForgetDialogs(vec![CLOSE_UNLOAD_DIALOG_ID.to_string()])]
+        } else {
+            vec![]
+        }
+    }
+
+    fn clear_tab_closes_effects(&mut self) -> Vec<GateEffect> {
+        self.tab_asking.clear();
+        self.tab_prompts.clear();
+        if let Some(tab_id) = self.tab_prompting.take() {
+            vec![GateEffect::ForgetDialogs(vec![tab_close_dialog_id(&tab_id)])]
+        } else {
+            vec![]
+        }
+    }
+
+    fn advance_window_effects(&mut self, state: &AppState) -> Vec<GateEffect> {
+        let Some(w) = self.window.as_mut() else {
+            return vec![];
+        };
+        if w.prompting.is_some() || !w.waiting.is_empty() {
+            return vec![];
+        }
+        if let Some(id) = state
+            .tab_manager
+            .tabs
+            .iter()
+            .find_map(|t| w.prompts.take(&t.id))
+        {
+            w.prompting = Some(id.clone());
+            return vec![GateEffect::PromptWindow { tab_id: id }];
+        }
+        self.window = None;
+        self.window_cleared = true;
+        vec![GateEffect::CompleteWindowClose]
+    }
+
+    fn advance_tab_effects(&mut self, state: &AppState) -> Vec<GateEffect> {
+        if self.tab_prompting.is_some() {
+            return vec![];
+        }
+        while let Some(id) = self.tab_prompts.pop_front() {
+            if state.tab_manager.get_tab(&id).is_some() {
+                self.tab_prompting = Some(id.clone());
+                return vec![GateEffect::PromptTab { tab_id: id }];
+            }
+        }
+        vec![]
+    }
+
+    fn record_probe(
+        &mut self,
+        is_window: bool,
+        gen: u64,
+        tab_id: Option<String>,
+        prompt: bool,
+        state: &AppState,
+    ) -> Vec<GateEffect> {
+        if is_window {
+            let Some(w) = self.window.as_mut().filter(|w| w.gen == gen) else {
+                return vec![];
+            };
+            match tab_id {
+                Some(id) => {
+                    if w.waiting.remove(&id) && prompt && w.prompting.as_deref() != Some(id.as_str())
+                    {
+                        w.prompts.insert(id);
+                    }
+                }
+                None => w.waiting.clear(),
+            }
+            return self.advance_window_effects(state);
+        }
+        let Some(id) = tab_id else {
+            return vec![];
+        };
+        if self.tab_asking.get(&id) != Some(&gen) {
+            return vec![];
+        }
+        self.tab_asking.remove(&id);
+        if state.tab_manager.get_tab(&id).is_none() {
+            return vec![];
+        }
+        if prompt {
+            if self.tab_prompting.as_deref() != Some(id.as_str())
+                && !self.tab_prompts.iter().any(|queued| queued == &id)
+            {
+                self.tab_prompts.push_back(id);
+            }
+            self.advance_tab_effects(state)
+        } else {
+            self.tab_cleared.insert(id.clone());
+            vec![GateEffect::CompleteTabClose { tab_id: id }]
+        }
+    }
+
+    fn record_dialog_decision(
+        &mut self,
+        dialog_id: &str,
+        accept: bool,
+        state: &AppState,
+    ) -> Option<Vec<GateEffect>> {
+        if dialog_id == CLOSE_UNLOAD_DIALOG_ID {
+            if let Some(w) = self.window.as_mut() {
+                w.prompting = None;
+                if accept {
+                    return Some(self.advance_window_effects(state));
+                }
+                tracing::info!(
+                    target: "ventus::window",
+                    action = "close_cancelled",
+                    "window close cancelled by a page"
+                );
+                self.window = None;
+                self.window_cleared = false;
+            }
+            return Some(vec![]);
+        }
+        let tab_id = dialog_id.strip_prefix(TAB_CLOSE_DIALOG_PREFIX)?;
+        let was_prompting = self.tab_prompting.as_deref() == Some(tab_id);
+        if was_prompting {
+            self.tab_prompting = None;
+        }
+        let mut effects = Vec::new();
+        if was_prompting && accept && state.tab_manager.get_tab(tab_id).is_some() {
+            self.tab_cleared.insert(tab_id.to_string());
+            effects.push(GateEffect::CompleteTabClose {
+                tab_id: tab_id.to_string(),
+            });
+        }
+        effects.extend(self.advance_tab_effects(state));
+        Some(effects)
+    }
+
+    fn record_tab_removed(&mut self, tab_id: &str, state: &AppState) -> Vec<GateEffect> {
+        self.tab_asking.remove(tab_id);
+        self.tab_cleared.remove(tab_id);
+        self.tab_prompts.retain(|id| id != tab_id);
+        let mut forget = Vec::new();
+        let mut effects = Vec::new();
+        if self.tab_prompting.as_deref() == Some(tab_id) {
+            self.tab_prompting = None;
+            forget.push(tab_close_dialog_id(tab_id));
+            effects.extend(self.advance_tab_effects(state));
+        }
+        if let Some(w) = self.window.as_mut() {
+            w.waiting.remove(tab_id);
+            w.prompts.remove(tab_id);
+            if w.prompting.as_deref() == Some(tab_id) {
+                w.prompting = None;
+                forget.push(CLOSE_UNLOAD_DIALOG_ID.to_string());
+            }
+            effects.extend(self.advance_window_effects(state));
+        }
+        if !forget.is_empty() {
+            effects.insert(0, GateEffect::ForgetDialogs(forget));
+        }
+        effects
+    }
+
+    fn record_tab_navigated(&mut self, tab_id: &str, state: &AppState) -> Vec<GateEffect> {
+        self.tab_asking.remove(tab_id);
+        self.tab_cleared.remove(tab_id);
+        self.tab_prompts.retain(|id| id != tab_id);
+        let mut forget = Vec::new();
+        let mut effects = Vec::new();
+        if self.tab_prompting.as_deref() == Some(tab_id) {
+            self.tab_prompting = None;
+            forget.push(tab_close_dialog_id(tab_id));
+            effects.extend(self.advance_tab_effects(state));
+        }
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|w| w.prompting.as_deref() == Some(tab_id))
+        {
+            self.window = None;
+            self.window_cleared = false;
+            forget.push(CLOSE_UNLOAD_DIALOG_ID.to_string());
+        }
+        if !forget.is_empty() {
+            effects.insert(0, GateEffect::ForgetDialogs(forget));
+        }
+        effects
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn window_close_must_wait(
+        &mut self,
+        state: &AppState,
+        content_views: &HashMap<String, WebView>,
+        suspended_tabs: &HashSet<String>,
+        window: &tao::window::Window,
+        chrome: &WebView,
+        rt: &tokio::runtime::Runtime,
+        proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    ) -> bool {
+        if self.window_cleared {
+            return false;
+        }
+        let clear_tabs = self.clear_tab_closes_effects();
+        apply_gate_effects(clear_tabs, state, window, chrome, proxy);
+        match self.window.as_mut() {
+            None => {
+                self.gen += 1;
+                let gen = self.gen;
+                let mut waiting = HashSet::new();
+                for tab in &state.tab_manager.tabs {
+                    if tab.is_neura_page() || suspended_tabs.contains(&tab.id) {
+                        continue;
+                    }
+                    let Some(wv) = content_views.get(&tab.id) else {
+                        continue;
+                    };
+                    if probe_beforeunload(wv, proxy, true, gen, Some(tab.id.clone())) {
+                        waiting.insert(tab.id.clone());
+                    }
+                }
+                if waiting.is_empty() {
+                    return false;
+                }
+                spawn_beforeunload_timeout(rt, proxy, true, gen, None);
+                self.window = Some(WindowCloseState {
+                    gen,
+                    waiting,
+                    ..Default::default()
+                });
+                true
+            }
+            Some(w) => {
+                if let Some(id) = w.prompting.clone() {
+                    if state.tab_manager.get_tab(&id).is_some() {
+                        show_close_prompt(&id, CLOSE_UNLOAD_DIALOG_ID, state, window, chrome, proxy);
+                    } else {
+                        w.prompting = None;
+                        let effects = self.advance_window_effects(state);
+                        apply_gate_effects(effects, state, window, chrome, proxy);
+                    }
+                }
+                self.window.is_some()
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tab_close_must_wait(
+        &mut self,
+        id: &str,
+        state: &AppState,
+        content_views: &HashMap<String, WebView>,
+        suspended_tabs: &HashSet<String>,
+        window: &tao::window::Window,
+        chrome: &WebView,
+        rt: &tokio::runtime::Runtime,
+        proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    ) -> bool {
+        if self.tab_cleared.remove(id) {
+            return false;
+        }
+        let cancel_win = self.cancel_window_effects();
+        apply_gate_effects(cancel_win, state, window, chrome, proxy);
+        if self.tab_prompting.as_deref() == Some(id) {
+            show_close_prompt(id, &tab_close_dialog_id(id), state, window, chrome, proxy);
+            return true;
+        }
+        if self.tab_asking.contains_key(id) || self.tab_prompts.iter().any(|t| t == id) {
+            return true;
+        }
+        let Some(tab) = state.tab_manager.get_tab(id) else {
+            return false;
+        };
+        if tab.is_neura_page() || suspended_tabs.contains(id) {
+            return false;
+        }
+        let Some(wv) = content_views.get(id) else {
+            return false;
+        };
+        self.gen += 1;
+        let gen = self.gen;
+        if !probe_beforeunload(wv, proxy, false, gen, Some(id.to_string())) {
+            return false;
+        }
+        self.tab_asking.insert(id.to_string(), gen);
+        spawn_beforeunload_timeout(rt, proxy, false, gen, Some(id.to_string()));
+        true
+    }
+
+    fn on_probed(
+        &mut self,
+        is_window: bool,
+        gen: u64,
+        tab_id: Option<String>,
+        prompt: bool,
+        state: &AppState,
+        window: &tao::window::Window,
+        chrome: &WebView,
+        proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    ) {
+        let effects = self.record_probe(is_window, gen, tab_id, prompt, state);
+        apply_gate_effects(effects, state, window, chrome, proxy);
+    }
+
+    fn resolve_dialog(
+        &mut self,
+        dialog_id: &str,
+        accept: bool,
+        state: &AppState,
+        window: &tao::window::Window,
+        chrome: &WebView,
+        proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    ) -> bool {
+        let Some(effects) = self.record_dialog_decision(dialog_id, accept, state) else {
+            return false;
+        };
+        apply_gate_effects(effects, state, window, chrome, proxy);
+        true
+    }
+
+    fn on_tab_removed(
+        &mut self,
+        tab_id: &str,
+        state: &AppState,
+        window: &tao::window::Window,
+        chrome: &WebView,
+        proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    ) {
+        let effects = self.record_tab_removed(tab_id, state);
+        apply_gate_effects(effects, state, window, chrome, proxy);
+    }
+
+    fn on_tab_navigated(
+        &mut self,
+        tab_id: &str,
+        state: &AppState,
+        window: &tao::window::Window,
+        chrome: &WebView,
+        proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    ) {
+        let effects = self.record_tab_navigated(tab_id, state);
+        apply_gate_effects(effects, state, window, chrome, proxy);
+    }
+}
+
+fn probe_beforeunload(
+    wv: &WebView,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    is_window: bool,
+    gen: u64,
+    tab_id: Option<String>,
+) -> bool {
+    let proxy = proxy.clone();
+    run_in_page(wv, BEFOREUNLOAD_PROBE_JS, false, move |value| {
+        let _ = proxy.send_event(AppEvent::BeforeUnloadProbed {
+            window: is_window,
+            gen,
+            tab_id: tab_id.clone(),
+            prompt: value == "true",
+        });
+    })
+    .is_ok()
+}
+
+fn spawn_beforeunload_timeout(
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    is_window: bool,
+    gen: u64,
+    tab_id: Option<String>,
+) {
+    let proxy = proxy.clone();
+    rt.spawn(async move {
+        tokio::time::sleep(CLOSE_UNLOAD_TIMEOUT).await;
+        let _ = proxy.send_event(AppEvent::BeforeUnloadProbed {
+            window: is_window,
+            gen,
+            tab_id,
+            prompt: false,
+        });
+    });
+}
+
+/// Brings `tab_id` (and its workspace) to the front with a "Leave site?" dialog.
+fn show_close_prompt(
+    tab_id: &str,
+    dialog_id: &str,
+    state: &AppState,
+    window: &tao::window::Window,
+    chrome: &WebView,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    window.set_minimized(false);
+    window.set_focus();
+    if let Some(tab) = state.tab_manager.get_tab(tab_id) {
+        if tab.workspace_id != state.tab_manager.active_workspace_id {
+            let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::SwitchWorkspace {
+                id: tab.workspace_id.clone(),
+            }));
+        }
+    }
+    let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::SwitchTab {
+        id: tab_id.to_string(),
+    }));
+    let payload = serde_json::json!({
+        "kind": "script_dialog",
+        "id": dialog_id,
+        "tabId": tab_id,
+        "dialogKind": "beforeunload",
+        "message": "",
+        "defaultText": "",
+        "canSuppress": false,
+    });
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura&&window.__neura.showNativeDialog({payload})"
+    ));
+    let _ = chrome.focus();
+}
+
+fn apply_gate_effects(
+    effects: Vec<GateEffect>,
+    state: &AppState,
+    window: &tao::window::Window,
+    chrome: &WebView,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    for effect in effects {
+        match effect {
+            GateEffect::PromptWindow { tab_id } => {
+                show_close_prompt(&tab_id, CLOSE_UNLOAD_DIALOG_ID, state, window, chrome, proxy);
+            }
+            GateEffect::CompleteWindowClose => {
+                let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::WindowClose));
+            }
+            GateEffect::PromptTab { tab_id } => {
+                show_close_prompt(
+                    &tab_id,
+                    &tab_close_dialog_id(&tab_id),
+                    state,
+                    window,
+                    chrome,
+                    proxy,
+                );
+            }
+            GateEffect::CompleteTabClose { tab_id } => {
+                let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::CloseTab { id: tab_id }));
+            }
+            GateEffect::ForgetDialogs(ids) => {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura?.forgetNativeDialogs({})",
+                    serde_json::json!(ids)
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1055,5 +1574,129 @@ mod memory_saver_policy_tests {
             assert!(mod_live >= bal_live);
             assert!(bal_live >= max_live);
         }
+    }
+}
+
+#[cfg(test)]
+mod close_gate_tests {
+    use super::*;
+
+    fn test_state_with_tabs(count: usize) -> (AppState, Vec<String>) {
+        let conn = rusqlite::Connection::open_in_memory().expect("in-memory sqlite");
+        let _ = crate::storage::migrations::run(&conn);
+        let dir = std::env::temp_dir().join(format!("ventus-gate-test-{}", uuid::Uuid::new_v4()));
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &dir,
+            "dev".into(),
+            "sess".into(),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut ids: Vec<String> = state.tab_manager.tabs.iter().map(|t| t.id.clone()).collect();
+        while ids.len() < count {
+            ids.push(state.tab_manager.new_tab(Some("https://example.com")).id.clone());
+        }
+        (state, ids)
+    }
+
+    #[test]
+    fn window_close_ignores_post_timeout_prompts_and_orders_leftmost_tab() {
+        let (mut state, ids) = test_state_with_tabs(3);
+        let mut gate = CloseGate {
+            gen: 1,
+            window: Some(WindowCloseState {
+                gen: 1,
+                waiting: ids.iter().cloned().collect(),
+                prompts: HashSet::new(),
+                prompting: None,
+            }),
+            ..Default::default()
+        };
+
+        // Tab 2 objects, tab 0 times out, tab 1 objects, then tab 0 answers late post-timeout.
+        assert_eq!(gate.record_probe(true, 1, Some(ids[2].clone()), true, &state), vec![]);
+        assert_eq!(gate.record_probe(true, 1, Some(ids[1].clone()), true, &state), vec![]);
+        // Timeout clears waiting and prompts leftmost objecting tab (ids[1]).
+        assert_eq!(
+            gate.record_probe(true, 1, None, false, &state),
+            vec![GateEffect::PromptWindow { tab_id: ids[1].clone() }]
+        );
+        // Late response for ids[0] after timeout must NOT enqueue another prompt.
+        assert_eq!(gate.record_probe(true, 1, Some(ids[0].clone()), true, &state), vec![]);
+
+        // Closing ids[2] before accepting ids[1] drops ids[2], so accepting ids[1] completes close.
+        state.tab_manager.close_tab(&ids[2]);
+        assert_eq!(gate.record_tab_removed(&ids[2], &state), vec![]);
+        assert_eq!(
+            gate.record_dialog_decision(CLOSE_UNLOAD_DIALOG_ID, true, &state),
+            Some(vec![GateEffect::CompleteWindowClose])
+        );
+        assert!(gate.window_cleared);
+    }
+
+    #[test]
+    fn bulk_tab_close_prompts_sequentially_and_ignores_missing_tabs() {
+        let (mut state, ids) = test_state_with_tabs(3);
+        let mut gate = CloseGate::default();
+        gate.tab_asking.insert(ids[0].clone(), 1);
+        gate.tab_asking.insert(ids[1].clone(), 2);
+        gate.tab_asking.insert(ids[2].clone(), 3);
+
+        // First prompt displays immediately; second queues behind it.
+        assert_eq!(
+            gate.record_probe(false, 1, Some(ids[0].clone()), true, &state),
+            vec![GateEffect::PromptTab { tab_id: ids[0].clone() }]
+        );
+        assert_eq!(gate.record_probe(false, 2, Some(ids[1].clone()), true, &state), vec![]);
+
+        // If ids[2] was already removed before its probe returned, it does not prompt or close.
+        state.tab_manager.close_tab(&ids[2]);
+        assert_eq!(gate.record_probe(false, 3, Some(ids[2].clone()), true, &state), vec![]);
+
+        // Accepting ids[0] clears it for close and advances to ids[1].
+        assert_eq!(
+            gate.record_dialog_decision(&tab_close_dialog_id(&ids[0]), true, &state),
+            Some(vec![
+                GateEffect::CompleteTabClose { tab_id: ids[0].clone() },
+                GateEffect::PromptTab { tab_id: ids[1].clone() },
+            ])
+        );
+        assert!(gate.has_active_prompt_for(&ids[1]));
+
+        // Navigating ids[1] dismisses its pending close dialog cleanly.
+        assert_eq!(
+            gate.record_tab_navigated(&ids[1], &state),
+            vec![GateEffect::ForgetDialogs(vec![tab_close_dialog_id(&ids[1])])]
+        );
+        assert!(!gate.has_active_prompt_for(&ids[1]));
+    }
+
+    #[test]
+    fn tab_close_cancels_window_close_and_window_close_clears_tab_prompts() {
+        let (state, ids) = test_state_with_tabs(2);
+        let mut gate = CloseGate {
+            window: Some(WindowCloseState {
+                gen: 1,
+                prompting: Some(ids[0].clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            gate.cancel_window_effects(),
+            vec![GateEffect::ForgetDialogs(vec![CLOSE_UNLOAD_DIALOG_ID.to_string()])]
+        );
+        assert!(gate.window.is_none());
+
+        gate.tab_prompting = Some(ids[1].clone());
+        gate.tab_prompts.push_back(ids[0].clone());
+        assert_eq!(
+            gate.clear_tab_closes_effects(),
+            vec![GateEffect::ForgetDialogs(vec![tab_close_dialog_id(&ids[1])])]
+        );
+        assert!(gate.tab_prompting.is_none());
+        assert!(gate.tab_prompts.is_empty());
+        let _ = state;
     }
 }
