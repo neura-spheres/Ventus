@@ -702,6 +702,10 @@
             }
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowClose)) => {
+                if !confirm_close_with_playing_media(&window, &state) {
+                    tracing::info!(target: "ventus::window", action = "close_cancelled", "window close cancelled: media playing");
+                    return;
+                }
                 tracing::info!(target: "ventus::window", action = "close", "window action");
                 let _ = window.set_visible(false);
                 #[cfg(windows)]
@@ -4373,7 +4377,7 @@
                             &chrome,
                             &content_views,
                             &app_panel_views,
-                            low_mem,
+                            &state,
                         );
                         if low_mem {
                             trim_working_set();
@@ -4385,6 +4389,16 @@
                 if state.minimized {
                     state.minimized = false;
                     let _ = chrome.set_visible(true);
+                    for (views, suspended) in [
+                        (&content_views, &suspended_tabs),
+                        (&app_panel_views, &app_panel_suspended),
+                    ] {
+                        for (k, wv) in views {
+                            if !suspended.contains(k) {
+                                set_content_memory_normal(wv);
+                            }
+                        }
+                    }
                 }
                 let is_maximized = window.is_maximized();
                 if is_maximized != custom_maximized {
@@ -4510,6 +4524,10 @@
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if !confirm_close_with_playing_media(&window, &state) {
+                    tracing::info!(target: "ventus::window", action = "close_cancelled", "window close cancelled: media playing");
+                    return;
+                }
                 context_menu_subframe_tab = None;
                 clear_pending_context_menu();
                 let _ = window.set_visible(false);

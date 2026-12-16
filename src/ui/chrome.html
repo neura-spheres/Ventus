@@ -6315,7 +6315,7 @@ svg{display:block;flex-shrink:0}
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Secure DNS</div>
-            <div class="toggle-desc">Use DNS-over-HTTPS for browser DNS lookups</div>
+            <div class="toggle-desc">Use DNS-over-HTTPS when available; falls back to your OS DNS by default</div>
           </div>
           <div class="toggle-switch" id="toggle-secure-dns-enabled" onclick="toggleSetting('secure_dns_enabled')"></div>
         </div>
@@ -6323,6 +6323,7 @@ svg{display:block;flex-shrink:0}
           <div class="settings-group" style="margin-bottom:12px">
             <label for="set-secure-dns-provider">Provider</label>
             <select class="settings-select" id="set-secure-dns-provider" onchange="saveSetting('secure_dns_provider',this.value)">
+              <option value="system">Current service provider (OS Default)</option>
               <option value="cloudflare">Cloudflare 1.1.1.1</option>
               <option value="cloudflare_malware">Cloudflare Malware Protection</option>
               <option value="cloudflare_family">Cloudflare Family Protection</option>
@@ -6332,7 +6333,7 @@ svg{display:block;flex-shrink:0}
               <option value="custom">Custom DoH Endpoint</option>
             </select>
           </div>
-          <div class="settings-group" style="margin-bottom:12px">
+          <div class="settings-group" id="secure-dns-mode-row" style="margin-bottom:12px">
             <label for="set-secure-dns-mode">Mode</label>
             <select class="settings-select" id="set-secure-dns-mode" onchange="saveSetting('secure_dns_mode',this.value)">
               <option value="secure">Strict, no local DNS fallback</option>
@@ -11085,7 +11086,7 @@ function populateSettingsPanel() {
   applyDevMode();
   renderDefaultPermissions();
   setToggleEl('toggle-secure-dns-enabled', !!priv.secure_dns_enabled);
-  setSelectValue('set-secure-dns-provider', priv.secure_dns_provider || 'cloudflare');
+  setSelectValue('set-secure-dns-provider', priv.secure_dns_provider || 'system');
   setSelectValue('set-secure-dns-mode', priv.secure_dns_mode || 'secure');
   setInputValue('set-secure-dns-template', priv.secure_dns_template || 'https://cloudflare-dns.com/dns-query');
   setToggleEl('toggle-new-tab-show-search', nt.show_search !== false);
@@ -11120,12 +11121,14 @@ function syncAiKeyPlaceholders() {
 function syncSecureDnsSettingsUI() {
   const priv = ((state.settings || {}).privacy) || {};
   const enabled = !!priv.secure_dns_enabled;
-  const provider = priv.secure_dns_provider || 'cloudflare';
+  const provider = priv.secure_dns_provider || 'system';
   const box = document.getElementById('secure-dns-options');
   if (box) {
     box.style.opacity = enabled ? '1' : '0.58';
     box.querySelectorAll('select,input').forEach(el => { el.disabled = !enabled; });
   }
+  const modeRow = document.getElementById('secure-dns-mode-row');
+  if (modeRow) modeRow.style.display = provider === 'system' ? 'none' : 'block';
   const custom = document.getElementById('secure-dns-custom-row');
   if (custom) custom.style.display = provider === 'custom' ? 'block' : 'none';
 }

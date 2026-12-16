@@ -1175,23 +1175,71 @@ fn wake_content_webview(wv: &WebView) {
     );
 }
 
+fn tab_keep_alive(
+    tab: &crate::browser::tab::Tab,
+    settings: &config::AppSettings,
+    now_ms: i64,
+) -> bool {
+    tab.native_audio
+        || tab.is_media_active
+        || (now_ms - tab.last_media_active_at) < MEDIA_GRACE_MS
+        || is_comm_app(&tab.url)
+        || config::host_matches_keep_active(
+            &tab.url,
+            &settings.performance.always_keep_active_sites,
+        )
+        || tab_notifications_allowed(&tab.url, settings)
+        || view_has_download(&tab.id)
+        // A blob: address dies with the page that made it, so it may not load again.
+        || tab.url.starts_with("blob:")
+}
+
+fn should_lower_tab_memory_on_minimize(
+    tab: Option<&crate::browser::tab::Tab>,
+    wv: &WebView,
+    settings: &config::AppSettings,
+    now_ms: i64,
+) -> bool {
+    webview_is_playing_audio(wv) != Some(true)
+        && !tab.is_some_and(|t| tab_keep_alive(t, settings, now_ms))
+}
+
 fn suspend_all_for_minimize(
     chrome: &WebView,
     content_views: &HashMap<String, WebView>,
     app_panel_views: &HashMap<String, WebView>,
-    low_memory: bool,
+    state: &AppState,
 ) {
     clear_all_content_visibility_cache();
     let _ = chrome.set_visible(false);
-    for wv in content_views.values() {
+    let low_memory = state.settings.performance.memory_saver_enabled;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for (id, wv) in content_views {
         let _ = wv.set_visible(false);
-        if low_memory {
+        if low_memory
+            && should_lower_tab_memory_on_minimize(
+                state.tab_manager.get_tab(id),
+                wv,
+                &state.settings,
+                now_ms,
+            )
+        {
             set_content_memory_low(wv);
         }
     }
     for wv in app_panel_views.values() {
         let _ = wv.set_visible(false);
-        if low_memory {
+        if low_memory
+            && webview_is_playing_audio(wv) != Some(true)
+            && !wv.url().is_ok_and(|url| {
+                is_comm_app(&url)
+                    || tab_notifications_allowed(&url, &state.settings)
+                    || config::host_matches_keep_active(
+                        &url,
+                        &state.settings.performance.always_keep_active_sites,
+                    )
+            })
+        {
             set_content_memory_low(wv);
         }
     }
@@ -1305,6 +1353,7 @@ fn trim_tab_memory(
             if let Some(wv) = content_views.get(&tab.id) {
                 match webview_is_playing_audio(wv) {
                     Some(true) => {
+                        set_content_memory_normal(wv);
                         if !tab.native_audio || !tab.is_audio_playing {
                             tracing::info!(
                                 target: "ventus::media",
@@ -1340,23 +1389,8 @@ fn trim_tab_memory(
         }
     }
 
-    let media_keep = |tab: &crate::browser::tab::Tab| {
-        tab.native_audio
-            || tab.is_media_active
-            || (now_ms - tab.last_media_active_at) < MEDIA_GRACE_MS
-    };
-    let keep_alive = |tab: &crate::browser::tab::Tab| {
-        media_keep(tab)
-            || is_comm_app(&tab.url)
-            || config::host_matches_keep_active(
-                &tab.url,
-                &state.settings.performance.always_keep_active_sites,
-            )
-            || tab_notifications_allowed(&tab.url, &state.settings)
-            || view_has_download(&tab.id)
-            // A blob: address dies with the page that made it, so it may not load again.
-            || tab.url.starts_with("blob:")
-    };
+    let keep_alive =
+        |tab: &crate::browser::tab::Tab| tab_keep_alive(tab, &state.settings, now_ms);
 
     if enabled && allow_idle {
         let sleep_idle = suspend_idle_ms(mode, free_mb);
@@ -1875,14 +1909,13 @@ fn webview_args(settings: &config::AppSettings) -> String {
     if settings.privacy.block_third_party_cookies {
         args.push("--webview-force-disable-3pcs".to_string());
     }
-    if let Some(url) = settings.privacy.secure_dns_endpoint() {
+    if let Some((mode, template)) = settings.privacy.secure_dns_config() {
         args.push("--enable-async-dns".to_string());
-        enable_features.push(doh_feature_arg(&url, &settings.privacy.secure_dns_mode));
-        args.push(format!(
-            "--dns-over-https-mode={}",
-            settings.privacy.secure_dns_mode.as_arg()
-        ));
-        args.push(format!("--dns-over-https-templates={}", url));
+        args.push(format!("--dns-over-https-mode={}", mode.as_arg()));
+        if let Some(url) = template {
+            enable_features.push(doh_feature_arg(&url, &mode));
+            args.push(format!("--dns-over-https-templates={}", url));
+        }
     }
     if !disable_features.is_empty() {
         args.push(format!("--disable-features={}", disable_features.join(",")));
@@ -2091,19 +2124,16 @@ fn apply_secure_dns_local_state(
     local_state: &mut serde_json::Value,
     settings: &config::AppSettings,
 ) {
-    let endpoint = settings.privacy.secure_dns_endpoint();
-    let enabled = endpoint.is_some();
-    let mode = if enabled {
-        settings.privacy.secure_dns_mode.as_arg()
-    } else {
-        "off"
+    let config = settings.privacy.secure_dns_config();
+    let enabled = config.is_some();
+    let (mode, templates, fallback) = match config {
+        Some((mode, template)) => {
+            let fallback =
+                template.is_some() && matches!(mode, config::SecureDnsMode::Automatic);
+            (mode.as_arg(), template.unwrap_or_default(), fallback)
+        }
+        None => ("off", String::new(), false),
     };
-    let templates = endpoint.unwrap_or_default();
-    let fallback = enabled
-        && matches!(
-            settings.privacy.secure_dns_mode,
-            config::SecureDnsMode::Automatic
-        );
 
     let dns_prefs = json_object_child(local_state, "dns_over_https");
     dns_prefs.insert("mode".into(), serde_json::Value::String(mode.to_string()));
@@ -2366,4 +2396,47 @@ fn background_tab_mute_survives_navigation_and_webview_recreation() -> anyhow::R
     drop(ctx);
     let _ = std::fs::remove_dir_all(root);
     Ok(())
+}
+
+#[cfg(test)]
+mod minimize_memory_tests {
+    use super::*;
+
+    fn sample_tab(url: &str) -> crate::browser::tab::Tab {
+        crate::browser::tab::Tab::new("ws", url)
+    }
+
+    #[test]
+    fn tab_keep_alive_protects_media_comm_and_always_active_sites() {
+        let now_ms = 1_000_000;
+        let mut settings = config::AppSettings::default();
+
+        let idle = sample_tab("https://example.com");
+        assert!(!tab_keep_alive(&idle, &settings, now_ms));
+
+        let mut native_audio = sample_tab("https://music.youtube.com/watch?v=1");
+        native_audio.native_audio = true;
+        assert!(tab_keep_alive(&native_audio, &settings, now_ms));
+
+        let mut media_active = sample_tab("https://music.youtube.com/watch?v=2");
+        media_active.is_media_active = true;
+        assert!(tab_keep_alive(&media_active, &settings, now_ms));
+
+        let mut in_grace = sample_tab("https://music.youtube.com/watch?v=3");
+        in_grace.last_media_active_at = now_ms - (MEDIA_GRACE_MS - 1);
+        assert!(tab_keep_alive(&in_grace, &settings, now_ms));
+
+        let mut past_grace = sample_tab("https://music.youtube.com/watch?v=4");
+        past_grace.last_media_active_at = now_ms - MEDIA_GRACE_MS;
+        assert!(!tab_keep_alive(&past_grace, &settings, now_ms));
+
+        settings.performance.always_keep_active_sites = vec!["music.youtube.com".into()];
+        assert!(tab_keep_alive(&past_grace, &settings, now_ms));
+
+        let comm = sample_tab("https://web.whatsapp.com/");
+        assert!(tab_keep_alive(&comm, &settings, now_ms));
+
+        let blob = sample_tab("blob:https://example.com/123");
+        assert!(tab_keep_alive(&blob, &settings, now_ms));
+    }
 }
