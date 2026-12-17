@@ -433,7 +433,13 @@ fn percent_decode(s: &str) -> Vec<u8> {
 async fn fetch_image_bytes(url: &str, referer: &str) -> anyhow::Result<Vec<u8>> {
     let client = shared_http_client().ok_or_else(|| anyhow::anyhow!("http client unavailable"))?;
     let mut req = client.get(url).timeout(std::time::Duration::from_secs(30));
-    if !referer.trim().is_empty() && referer.starts_with("http") {
+    if let Some(origin) = crate::storage::passwords::page_origin(referer) {
+        // Browser default (strict-origin-when-cross-origin): another site sees only the origin.
+        let referer = if crate::utils::url::same_origin(url, referer) {
+            referer.split('#').next().unwrap_or_default().to_string()
+        } else {
+            format!("{origin}/")
+        };
         req = req.header(reqwest::header::REFERER, referer);
     }
     let resp = req.send().await?;

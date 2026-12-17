@@ -1148,6 +1148,7 @@ pub enum AppEvent {
     /// `data` is a base64 data URL when `ok`; otherwise empty and `src` is the
     /// original image URL so the main loop can fall back to a server-side fetch.
     CopyImageData {
+        tab_id: String,
         ok: bool,
         data: String,
         src: String,

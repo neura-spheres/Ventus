@@ -28,12 +28,18 @@ pub fn init() {
         fmt::layer()
             .with_ansi(false)
             .with_target(true)
+            .fmt_fields(crate::utils::log_buffer::PrivateFields)
             .with_writer(writer)
     });
 
     tracing_subscriber::registry()
         .with(filter)
-        .with(fmt::layer().with_target(true).compact())
+        .with(
+            fmt::layer()
+                .with_target(true)
+                .compact()
+                .fmt_fields(crate::utils::log_buffer::PrivateFields),
+        )
         .with(file_layer)
         .with(crate::utils::log_buffer::BufferLayer)
         .init();

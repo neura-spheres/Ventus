@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::field::RecordFields;
+use tracing_subscriber::fmt::{format::Writer, FormatFields};
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::Layer;
 
@@ -45,22 +47,84 @@ pub fn take_auto_pending() -> Option<AutoLogKind> {
     }
 }
 
+/// Tabs whose WebView runs in the Incognito profile: what they visit stays out of ventus.log and
+/// out of this buffer, which crash reports upload.
+static PRIVATE_TABS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+// shortcut: ids are never removed (a closed tab's id is a dead UUID); prune on close if this grows.
+pub fn mark_private_tab(tab_id: &str) {
+    let set = PRIVATE_TABS.get_or_init(Default::default);
+    set.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(tab_id.to_string());
+}
+
+fn is_private_tab(tab_id: &str) -> bool {
+    PRIVATE_TABS.get().is_some_and(|set| {
+        set.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(tab_id.trim_matches('"'))
+    })
+}
+
+#[derive(Default)]
 struct MsgVisitor {
-    message: String,
-    extra: String,
+    fields: Vec<(&'static str, String)>,
 }
 
 impl Visit for MsgVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
-            self.message = format!("{:?}", value);
-            return;
+        self.fields.push((field.name(), format!("{:?}", value)));
+    }
+}
+
+impl MsgVisitor {
+    /// `message name=value …`, with an Incognito tab's addresses replaced.
+    fn line(self) -> String {
+        let private = self
+            .fields
+            .iter()
+            .any(|(name, value)| *name == "tab" && is_private_tab(value));
+        let mut message = String::new();
+        let mut extra = String::new();
+        for (name, value) in self.fields {
+            let hide = private && (matches!(name, "host" | "origin") || value.contains("://"));
+            let value = if hide {
+                "[incognito]".to_string()
+            } else {
+                value
+            };
+            if name == "message" {
+                message = value;
+                continue;
+            }
+            if !extra.is_empty() {
+                extra.push(' ');
+            }
+            extra.push_str(&format!("{name}={value}"));
         }
-        if !self.extra.is_empty() {
-            self.extra.push(' ');
+        if !extra.is_empty() {
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(&extra);
         }
-        self.extra
-            .push_str(&format!("{}={:?}", field.name(), value));
+        message
+    }
+}
+
+/// Field formatter for the console and ventus.log layers, so they hide Incognito tabs too.
+pub struct PrivateFields;
+
+impl<'w> FormatFields<'w> for PrivateFields {
+    fn format_fields<R: RecordFields>(
+        &self,
+        mut writer: Writer<'w>,
+        fields: R,
+    ) -> std::fmt::Result {
+        let mut v = MsgVisitor::default();
+        fields.record(&mut v);
+        writer.write_str(&v.line())
     }
 }
 
@@ -69,18 +133,9 @@ pub struct BufferLayer;
 impl<S: Subscriber> Layer<S> for BufferLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
-        let mut v = MsgVisitor {
-            message: String::new(),
-            extra: String::new(),
-        };
+        let mut v = MsgVisitor::default();
         event.record(&mut v);
-        let mut message = v.message;
-        if !v.extra.is_empty() {
-            if !message.is_empty() {
-                message.push(' ');
-            }
-            message.push_str(&v.extra);
-        }
+        let mut message = v.line();
         trim(&mut message, MAX_MSG);
         let level = *meta.level();
         if level == Level::ERROR {
@@ -158,4 +213,56 @@ fn dangerous_warning(target: &str, message: &str) -> bool {
         return true;
     }
     target == "ventus::startup" && text.contains("first content webview build failed")
+}
+
+#[cfg(test)]
+mod private_tab_tests {
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::prelude::*;
+
+    struct VecWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for VecWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn incognito_tabs_keep_their_addresses_out_of_logs() {
+        super::mark_private_tab("tab-private-1");
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let sink = out.clone();
+        let file = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .fmt_fields(super::PrivateFields)
+            .with_writer(move || VecWriter(sink.clone()));
+        let subscriber = tracing_subscriber::registry()
+            .with(file)
+            .with(super::BufferLayer);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(tab = %"tab-private-1", url = %"https://secret.example/path", host = %"secret.example", "nav private");
+            tracing::info!(tab = %"tab-normal-1", url = %"https://public.example/path", "nav normal");
+        });
+        let file = String::from_utf8(out.lock().unwrap().clone()).unwrap();
+        let buffered: String = super::snapshot(super::CAP)
+            .into_iter()
+            .map(|e| e.message + "\n")
+            .collect();
+        for log in [file, buffered] {
+            assert!(
+                log.contains("nav private tab=tab-private-1 url=[incognito] host=[incognito]"),
+                "{log}"
+            );
+            assert!(
+                log.contains("nav normal tab=tab-normal-1 url=https://public.example/path"),
+                "{log}"
+            );
+            assert!(!log.contains("secret.example"), "{log}");
+        }
+    }
 }

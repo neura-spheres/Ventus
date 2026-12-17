@@ -17,8 +17,13 @@ pub fn set_api_key(provider: &str, key: &str) -> Result<()> {
     let provider = canonical_provider(provider);
     let keyring_result =
         keyring::Entry::new(service(), provider).and_then(|entry| entry.set_password(key));
-    let fallback_result = set_fallback_api_key(provider, key);
-    if keyring_result.is_err() && fallback_result.is_err() {
+    // The fallback file is only Base64 in the roaming profile: write it only when the keychain
+    // refuses the key, and drop any older copy once the keychain holds it.
+    if keyring_result.is_ok() {
+        let _ = delete_fallback_api_key(provider);
+        return Ok(());
+    }
+    if set_fallback_api_key(provider, key).is_err() {
         keyring_result?;
     }
     Ok(())
@@ -30,10 +35,19 @@ pub fn get_api_key(provider: &str) -> Result<Option<String>> {
         keyring::Entry::new(service(), provider).and_then(|entry| entry.get_password());
     match keyring_result {
         Ok(key) => match non_empty_key(key) {
-            Some(key) => Ok(Some(key)),
-            None => get_fallback_api_key(provider),
+            Some(key) => {
+                // A fallback copy is the newer key: it is only written when the keychain refused
+                // an update (older builds wrote the same key to both).
+                if fallback_path().exists() {
+                    if let Ok(Some(newer)) = migrate_fallback_api_key(provider) {
+                        return Ok(Some(newer));
+                    }
+                }
+                Ok(Some(key))
+            }
+            None => migrate_fallback_api_key(provider),
         },
-        Err(keyring::Error::NoEntry) => get_fallback_api_key(provider),
+        Err(keyring::Error::NoEntry) => migrate_fallback_api_key(provider),
         Err(e) => match get_fallback_api_key(provider)? {
             Some(key) => Ok(Some(key)),
             None => Err(anyhow!("Keychain error: {}", e)),
@@ -47,6 +61,17 @@ pub fn delete_api_key(provider: &str) -> Result<()> {
     match keyring::Entry::new(service(), provider).and_then(|entry| entry.delete_password()) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(anyhow!("Keychain error: {}", e)),
+    }
+}
+
+/// Moves every key left in the fallback file into the keychain, so a provider that is never read
+/// again does not keep a Base64 copy on disk.
+pub fn migrate_fallback_api_keys() {
+    let Ok(keys) = load_fallback_keys() else {
+        return;
+    };
+    for provider in keys.keys() {
+        let _ = get_api_key(provider);
     }
 }
 
@@ -126,8 +151,36 @@ fn get_fallback_api_key(provider: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// Moves a fallback key into the keychain when the keychain works again.
+fn migrate_fallback_api_key(provider: &str) -> Result<Option<String>> {
+    let key = get_fallback_api_key(provider)?;
+    if let Some(key) = &key {
+        if keyring::Entry::new(service(), provider)
+            .and_then(|entry| entry.set_password(key))
+            .is_ok()
+        {
+            let _ = delete_fallback_api_key(provider);
+        }
+    }
+    Ok(key)
+}
+
 fn delete_fallback_api_key(provider: &str) -> Result<()> {
     let mut keys = load_fallback_keys()?;
+    let before = keys.len();
     keys.remove(provider);
+    for alias in provider_aliases(provider) {
+        keys.remove(*alias);
+    }
+    if keys.is_empty() {
+        let path = fallback_path();
+        return match fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    if keys.len() == before {
+        return Ok(());
+    }
     save_fallback_keys(&keys)
 }

@@ -351,7 +351,8 @@ impl AiProvider for GeminiProvider {
         let resp = self
             .client
             .post(self.url(&req.model, "generateContent"))
-            .query(&[("key", &self.api_key)])
+            // Header, not ?key=: a reqwest error prints its URL into logs and crash reports.
+            .header("x-goog-api-key", &self.api_key)
             .json(&body)
             .send()
             .await?;
@@ -375,7 +376,7 @@ impl AiProvider for GeminiProvider {
         let resp = self
             .client
             .post(self.url(&request.model, "generateContent"))
-            .query(&[("key", &self.api_key)])
+            .header("x-goog-api-key", &self.api_key)
             .json(&body)
             .send()
             .await?;
@@ -409,7 +410,8 @@ impl AiProvider for GeminiProvider {
         let resp = self
             .client
             .post(self.url(&request.model, "streamGenerateContent"))
-            .query(&[("alt", "sse"), ("key", &self.api_key)])
+            .query(&[("alt", "sse")])
+            .header("x-goog-api-key", &self.api_key)
             .json(&body)
             .send()
             .await?;

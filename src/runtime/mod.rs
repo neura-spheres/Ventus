@@ -583,7 +583,7 @@ pub fn run() {
                     tracing::debug!(
                         target: "ventus::session",
                         tab = %tab.id,
-                        url = %tab.url,
+                        url = %crate::utils::url::log_url(&tab.url),
                         neura_page = tab.is_neura_page(),
                         "[SESSION] restored tab"
                     );
@@ -604,7 +604,7 @@ pub fn run() {
                     saved_tab_count,
                     live_content_tabs = restored_tabs.len(),
                     active_tab = ?active_id,
-                    active_url = %active_url,
+                    active_url = %crate::utils::url::log_url(&active_url),
                     "[SESSION] restore complete: active tab will load eagerly at cold start, others stay sleeping"
                 );
             }
@@ -907,6 +907,8 @@ pub fn run() {
     };
     trash_incognito_dir(&incognito_data_dir);
     sweep_incognito_trash(&data_dir);
+    // Off the UI thread: Credential Manager calls can be slow.
+    std::thread::spawn(crate::storage::keychain::migrate_fallback_api_keys);
     std::fs::create_dir_all(&incognito_data_dir).ok();
     encrypt_app_storage(&incognito_data_dir);
     #[cfg(windows)]
@@ -949,6 +951,9 @@ pub fn run() {
     let mut error_report_at = Instant::now();
     let mut freeze_report_at = Instant::now();
     let mut renderer_report_at = Instant::now();
+    // (tab_id, src) of the one "Copy image" the user asked a page to fetch. A page cannot post
+    // copy_image_data on its own to fill the clipboard or make Ventus fetch a URL it chooses.
+    let mut copy_image_pending: Option<(String, String)> = None;
     // Pending wake-build (tab_id, url): a switched-to tab with no WebView yet. The actual build
     // is deferred to MainEventsCleared so a burst of switches coalesces to just the final tab.
     let mut pending_wake_build: Option<(String, String)> = None;
@@ -972,7 +977,7 @@ pub fn run() {
         tracing::info!(
             target: "ventus::startup",
             tab = %first_tab_id,
-            url = %first_url,
+            url = %crate::utils::url::log_url(&first_url),
             restored = restored_tabs.contains(&first_tab_id),
             "[STARTUP] building FIRST content WebView (eager cold-start load) — this is the moment most likely to hit a locked profile after a restore"
         );
@@ -1022,7 +1027,7 @@ pub fn run() {
                 tracing::error!(
                     target: "ventus::startup",
                     tab = %first_tab_id,
-                    url = %first_url,
+                    url = %crate::utils::url::log_url(&first_url),
                     error = %e,
                     "[STARTUP] FIRST content WebView build FAILED — tab will be blank/black. If error contains 0x800700AA the content profile was still locked by an orphaned msedgewebview2.exe"
                 );

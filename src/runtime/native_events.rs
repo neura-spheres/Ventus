@@ -183,7 +183,7 @@ fn attach_navigation_handler(
                         nav_id: id,
                     });
                 } else {
-                    tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, source = %url, "NavigationCompleted OK but non-recoverable URL (dropped)");
+                    tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, source = %crate::utils::url::log_url(&url), "NavigationCompleted OK but non-recoverable URL (dropped)");
                 }
                 return Ok(());
             }

@@ -210,6 +210,7 @@ fn attach_permission_handler(
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     tab_id: String,
     site_permissions: config::SitePermissionMap,
+    incognito: bool,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{
@@ -227,7 +228,11 @@ fn attach_permission_handler(
             Err(_) => return,
         }
     };
-    apply_profile_site_permissions(&webview, &site_permissions);
+    if incognito {
+        apply_profile_site_permissions(&webview, &without_allows(&site_permissions));
+    } else {
+        apply_profile_site_permissions(&webview, &site_permissions);
+    }
 
     let handler = PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
         let Some(args) = args else {
@@ -252,7 +257,10 @@ fn attach_permission_handler(
                     key: key.to_string(),
                 });
             }
-            let action = current_permission_action(&origin, key);
+            let mut action = current_permission_action(&origin, key);
+            if incognito && action == "allow" {
+                action = "ask".to_string();
+            }
             if action == "allow" {
                 args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
             } else if action == "block" {
@@ -337,6 +345,25 @@ struct PendingPermission {
 }
 
 #[cfg(windows)]
+fn permission_request_tab(id: &str) -> Option<String> {
+    PERMISSION_DEFERRALS.with(|pending| pending.borrow().get(id).map(|group| group.tab_id.clone()))
+}
+
+/// Like Chromium, Incognito keeps the regular profile's "block" but asks again where it allows.
+#[cfg(windows)]
+fn without_allows(site_permissions: &config::SitePermissionMap) -> config::SitePermissionMap {
+    let mut map = site_permissions.clone();
+    for perms in map.values_mut() {
+        for key in SITE_PERMISSION_KEYS {
+            if perms.get_explicit(key) == Some("allow") {
+                perms.set(key, "ask");
+            }
+        }
+    }
+    map
+}
+
+#[cfg(windows)]
 fn permission_request_matches(id: &str, origin: &str, key: &str) -> bool {
     PERMISSION_DEFERRALS.with(|pending| {
         pending.borrow().get(id).is_some_and(|group| group.origin == origin && group.key == key)
@@ -379,5 +406,22 @@ fn resolve_permission(id: &str, allow: bool) {
             let _ = args.SetState(state);
             let _ = deferral.Complete();
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod incognito_permission_tests {
+    #[test]
+    fn incognito_inherits_blocks_but_not_allows() {
+        let mut perms = crate::config::SitePermissions::default();
+        perms.set("camera", "allow");
+        perms.set("microphone", "block");
+        let mut map = crate::config::SitePermissionMap::new();
+        map.insert("https://meet.example".into(), perms);
+        let private = super::without_allows(&map);
+        let site = &private["https://meet.example"];
+        assert_eq!(site.get_explicit("camera"), Some("ask"));
+        assert_eq!(site.get_explicit("microphone"), Some("block"));
+        assert_eq!(map["https://meet.example"].get_explicit("camera"), Some("allow"));
     }
 }

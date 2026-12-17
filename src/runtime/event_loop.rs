@@ -585,7 +585,11 @@
                 }
             }
 
-            Event::UserEvent(AppEvent::CopyImageData { ok, data, src }) => {
+            Event::UserEvent(AppEvent::CopyImageData { tab_id, ok, data, src }) => {
+                if copy_image_pending.as_ref() != Some(&(tab_id.clone(), src.clone())) {
+                    return;
+                }
+                copy_image_pending = None;
                 let proxy_cp = proxy_main.clone();
                 if ok && data.starts_with("data:") {
                     rt.spawn(async move {
@@ -597,7 +601,7 @@
                 } else if src.starts_with("http") {
                     let referer = state
                         .tab_manager
-                        .active_tab()
+                        .get_tab(&tab_id)
                         .map(|t| t.url.clone())
                         .unwrap_or_default();
                     rt.spawn(async move {
@@ -1217,11 +1221,12 @@
                     } else {
                         "renderer_unresponsive"
                     };
-                    let msg = format!(
-                        "content process failed (fatal={}) on {}",
-                        fatal,
+                    let page = if state.tab_manager.tab_is_incognito(&tab_id) {
+                        "[incognito]".to_string()
+                    } else {
                         crate::utils::url::log_url(&url)
-                    );
+                    };
+                    let msg = format!("content process failed (fatal={fatal}) on {page}");
                     let report = app::build_report(&state, kind, msg, String::new());
                     rt.spawn(async move {
                         let _ = cloud::report::send(report).await;
@@ -2138,9 +2143,16 @@
                         | AppEvent::ContentNavigationFailed { .. }
                 );
                 #[cfg(windows)]
-                if let AppEvent::Chrome(ChromeCommand::PermissionDecision { id, origin, permission, .. }) = &app_event {
+                if let AppEvent::Chrome(ChromeCommand::PermissionDecision { id, origin, permission, decision }) = &mut app_event {
                     if !permission_request_matches(id, origin, permission) {
                         return;
+                    }
+                    // Like Chromium, an Incognito choice holds for this request only: saving it
+                    // would also list the site in the regular profile's permissions.
+                    let incognito = permission_request_tab(id)
+                        .is_some_and(|tab| state.tab_manager.tab_is_incognito(&tab));
+                    if incognito && (decision == "allow" || decision == "block") {
+                        decision.push_str("_once");
                     }
                 }
                 let auth_terminal = matches!(
@@ -3161,7 +3173,7 @@
                                 tracing::info!(
                                     target: "ventus::nav",
                                     tab = %tab_id,
-                                    url = %url,
+                                    url = %crate::utils::url::log_url(&url),
                                     "ExtendLoadWatch: re-arming stall watchdog, keeping the live connection"
                                 );
                                 let active = state.tab_manager.active_tab_id.as_deref()
@@ -3848,12 +3860,13 @@
                                     let _ = proxy_cp
                                         .send_event(AppEvent::CopyImageResult { success: ok });
                                 });
-                            } else if let Some(wv) = state
+                            } else if let Some((id, wv)) = state
                                 .tab_manager
                                 .active_tab_id
                                 .as_ref()
-                                .and_then(|id| content_views.get(id))
+                                .and_then(|id| content_views.get(id).map(|wv| (id, wv)))
                             {
+                                copy_image_pending = Some((id.clone(), url.clone()));
                                 eval_page(wv, &copy_image_fetch_script(&url));
                             } else {
                                 let referer = state

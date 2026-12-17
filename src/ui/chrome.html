@@ -7092,7 +7092,7 @@ function renderWsIconGrid() {
   if (!grid || grid.dataset.ready === '1') return;
   grid.dataset.ready = '1';
   grid.innerHTML = WS_ICONS.map(ic =>
-    `<button type="button" class="ws-emoji-opt" data-emoji="${escAttr(ic.id)}" title="${escAttr(ic.label)}" onclick="selectWsEmoji(this,'${escAttr(ic.id)}')">${wsIconSvg(ic.id, 16)}</button>`
+    `<button type="button" class="ws-emoji-opt" data-emoji="${escAttr(ic.id)}" title="${escAttr(ic.label)}" onclick="selectWsEmoji(this,${jsArg(ic.id)})">${wsIconSvg(ic.id, 16)}</button>`
   ).join('');
 }
 
@@ -8580,8 +8580,8 @@ function renderAdBlockExceptions(exceptions) {
   }
   list.innerHTML = exceptions.map(host => `
     <div style="display:flex;align-items:center;justify-content:space-between;padding:3px 0">
-      <span style="font-size:12px;color:var(--text)">${host}</span>
-      <button onclick="removeAdBlockException('${host}')" style="background:none;border:none;color:var(--text-muted);cursor:pointer;padding:2px 4px;font-size:11px;border-radius:3px" title="Remove exception">✕</button>
+      <span style="font-size:12px;color:var(--text)">${escHtml(host)}</span>
+      <button onclick="removeAdBlockException(${jsArg(host)})" style="background:none;border:none;color:var(--text-muted);cursor:pointer;padding:2px 4px;font-size:11px;border-radius:3px" title="Remove exception">✕</button>
     </div>`).join('');
 }
 
@@ -9925,9 +9925,8 @@ function sourceUrl(sources) {
 }
 
 function stripTags(text) {
-  const div = document.createElement('div');
-  div.innerHTML = String(text || '');
-  return div.textContent || div.innerText || '';
+  // A DOMParser document is inert: unlike a div in this document, its <img onerror> never runs.
+  return new DOMParser().parseFromString(String(text || ''), 'text/html').body.textContent || '';
 }
 
 function renderBookmarkIcon() {
@@ -10534,7 +10533,7 @@ function renderAppRail() {
   wrap.innerHTML = apps.map(a => {
     const name = a.name || shortcutDomain(a.url || '');
     const on = (a.url === active) ? ' active' : '';
-    return `<button class="app-rail-btn${on}" onclick="selectApp('${escAttr(a.url)}')" title="${escAttr(name)}"><img src="${escAttr(shortcutIconUrl(a.url))}" alt="" onerror="appIconError(this)"><span class="app-rail-letter" style="display:none;background:${gradientForUrl(a.url)}">${appRailLetter(name)}</span></button>`;
+    return `<button class="app-rail-btn${on}" onclick="selectApp(${jsArg(a.url)})" title="${escAttr(name)}"><img src="${escAttr(shortcutIconUrl(a.url))}" alt="" onerror="appIconError(this)"><span class="app-rail-letter" style="display:none;background:${gradientForUrl(a.url)}">${appRailLetter(name)}</span></button>`;
   }).join('');
   const has = !!active;
   const rb = document.getElementById('app-reload-btn');
@@ -10554,7 +10553,7 @@ function renderAppPanelBody() {
   }
   const tiles = apps.map(a => {
     const name = a.name || shortcutDomain(a.url || '');
-    return `<div class="app-empty-tile" onclick="selectApp('${escAttr(a.url)}')" title="${escAttr(name)}"><img src="${escAttr(shortcutIconUrl(a.url))}" alt="" onerror="appIconError(this)"><span class="app-empty-letter" style="display:none;background:${gradientForUrl(a.url)}">${appRailLetter(name)}</span><span>${escHtml(name)}</span></div>`;
+    return `<div class="app-empty-tile" onclick="selectApp(${jsArg(a.url)})" title="${escAttr(name)}"><img src="${escAttr(shortcutIconUrl(a.url))}" alt="" onerror="appIconError(this)"><span class="app-empty-letter" style="display:none;background:${gradientForUrl(a.url)}">${appRailLetter(name)}</span><span>${escHtml(name)}</span></div>`;
   }).join('');
   body.innerHTML = `<div class="app-empty"><div class="app-empty-title">Pick an app</div><div class="app-empty-sub">Your apps stay signed in and load instantly.</div><div class="app-empty-grid">${tiles}</div></div>`;
 }
@@ -12791,7 +12790,7 @@ function renderSiteInfoPopover() {
       return `<div class="site-pop-row">
         <div class="site-pop-icon info">${siteInfoSvg('info')}</div>
         <div class="site-pop-main"><div class="site-pop-label">${escHtml(label)}</div><div class="site-pop-sub">${escHtml(sitePermissionSub(origin, key))}</div></div>
-        <select class="site-perm-select" onchange="setSitePermission('${escAttr(origin)}','${escAttr(key)}',this.value)">
+        <select class="site-perm-select" onchange="setSitePermission(${jsArg(origin)},${jsArg(key)},this.value)">
           <option value="ask"${value === 'ask' ? ' selected' : ''}>Default</option>
           <option value="allow"${value === 'allow' ? ' selected' : ''}>Allow</option>
           <option value="block"${value === 'block' ? ' selected' : ''}>Block</option>
@@ -12853,7 +12852,7 @@ function renderDefaultPermissions() {
     const value = ['allow', 'block'].includes(defaults[key]) ? defaults[key] : 'ask';
     return `<div class="default-perm-row">
       <div class="default-perm-label">${escHtml(label)}</div>
-      <select class="site-perm-select" onchange="setDefaultPermission('${escAttr(key)}',this.value)">
+      <select class="site-perm-select" onchange="setDefaultPermission(${jsArg(key)},this.value)">
         <option value="ask"${value === 'ask' ? ' selected' : ''}>Default</option>
         <option value="allow"${value === 'allow' ? ' selected' : ''}>Allow</option>
         <option value="block"${value === 'block' ? ' selected' : ''}>Block</option>
@@ -13302,13 +13301,13 @@ function sectionHtml(s) {
 function appTile(it) {
   const letter = escHtml((it.n || '?').trim().charAt(0).toUpperCase());
   const remove = it.custom
-    ? `<button class="app-remove" title="Remove" onclick="event.stopPropagation();removeCustomApp('${escAttr(it.u)}')">${xIcon(11)}</button>`
+    ? `<button class="app-remove" title="Remove" onclick="event.stopPropagation();removeCustomApp(${jsArg(it.u)})">${xIcon(11)}</button>`
     : '';
   const cands = appIconCandidates(it);
   const primary = cands[0] || '';
   const rest = cands.slice(1);
   const fbs = rest.length ? ` data-fbs="${escAttr(rest.join('|'))}"` : '';
-  return `<div class="app-tile" onclick="openApp('${escAttr(it.u)}')" title="${escAttr(it.s || it.n)}">${remove}` +
+  return `<div class="app-tile" onclick="openApp(${jsArg(it.u)})" title="${escAttr(it.s || it.n)}">${remove}` +
     `<div class="app-icon" style="--g:${it.g}"><img src="${escAttr(primary)}" alt="" loading="lazy"${fbs} onerror="appIconError(this)"><span class="app-icon-letter">${letter}</span></div>` +
     `<div class="app-name">${escHtml(it.n)}</div></div>`;
 }
@@ -16474,9 +16473,9 @@ function evaluateMath(q) {
     expr = expr.replace(/\^/g, '**');
     // sin30 / cos45 style (no parens) → sin(30) / cos(45)
     expr = expr.replace(/(sin|cos|tan|asin|acos|atan|sqrt|log|ln|abs|ceil|floor|round)([0-9.]+)/g, '$1($2)');
-    // Validate: after substitution only math chars remain
-    const check = expr.replace(/[0-9+\-*\/().e%]/g, '').replace(/(sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|sqrt|log|ln|abs|floor|ceil|round|pow|max|min|pi)/g, '');
-    if (/[a-df-z_$]/i.test(check)) return null; // unexpected letters
+    // The caller's whitelist, checked here too: this runs in privileged chrome via new Function,
+    // and a blacklist of letters let JSFuck such as []()!+ through.
+    if (!isMathExpr(q)) return null;
     // Build safe scope: trig functions work in degrees
     const deg = Math.PI / 180;
     const result = new Function(
@@ -16962,7 +16961,7 @@ function renderConvCard(query) {
       disc = `<div class="tsp-conv-disclaimer">Live rates</div>`;
     }
   }
-  return `<div class="tsp-calc-card" onclick="tspCopyCalc(this,'${escAttr(copyVal)}')" title="Click to copy">
+  return `<div class="tsp-calc-card" onclick="tspCopyCalc(this,${jsArg(copyVal)})" title="Click to copy">
     <div class="tsp-conv-type">${escHtml(label)}</div>
     <div class="tsp-calc-expr">${escHtml(expr)}</div>
     <div class="tsp-calc-result">${escHtml(formatted)}</div>
@@ -17147,7 +17146,7 @@ function renderTspSuggestions(q) {
     const calcResult = evaluateMath(query);
     if (calcResult !== null) {
       const calcCopyVal = fmtCalcResult(calcResult);
-      html += `<div class="tsp-calc-card" onclick="tspCopyCalc(this,'${escAttr(calcCopyVal)}')" title="Click to copy">
+      html += `<div class="tsp-calc-card" onclick="tspCopyCalc(this,${jsArg(calcCopyVal)})" title="Click to copy">
         <div class="tsp-calc-expr">${escHtml(query)}</div>
         <div class="tsp-calc-result">= ${escHtml(calcCopyVal)}</div>
         <div class="tsp-calc-copy-hint">click to copy</div>
@@ -17475,8 +17474,8 @@ function renderBookmarks() {
   const upSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>';
   const downSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
   const reorder = (id, kind, isFirst, isLast) => `<div class="bm-reorder">
-      <button class="bm-reorder-btn" ${isFirst ? 'disabled' : ''} title="Move up" onclick="event.stopPropagation();bmMoveItem('${escAttr(id)}','${kind}',-1)">${upSvg}</button>
-      <button class="bm-reorder-btn" ${isLast ? 'disabled' : ''} title="Move down" onclick="event.stopPropagation();bmMoveItem('${escAttr(id)}','${kind}',1)">${downSvg}</button>
+      <button class="bm-reorder-btn" ${isFirst ? 'disabled' : ''} title="Move up" onclick="event.stopPropagation();bmMoveItem(${jsArg(id)},'${kind}',-1)">${upSvg}</button>
+      <button class="bm-reorder-btn" ${isLast ? 'disabled' : ''} title="Move down" onclick="event.stopPropagation();bmMoveItem(${jsArg(id)},'${kind}',1)">${downSvg}</button>
     </div>`;
   const newFolderRow = '<button class="bm-add-folder-row" onclick="newBookmarkFolder()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New folder</button>';
   const entries = computeBarEntries();
@@ -17488,7 +17487,7 @@ function renderBookmarks() {
   const bMap = new Map(unfiled.map(b => [b.id, b]));
   const folderRow = (f, isFirst, isLast) => {
     const count = bms.filter(b => b.folder_id === f.id).length;
-    return `<div class="bm-item bm-folder-item" draggable="true" data-kind="folder" data-folder-id="${escAttr(f.id)}" data-reorder-id="${escAttr(f.id)}" onclick="openFolderModal('${escAttr(f.id)}',this,false,true)" oncontextmenu="bmFolderContextMenu(event,this)">
+    return `<div class="bm-item bm-folder-item" draggable="true" data-kind="folder" data-folder-id="${escAttr(f.id)}" data-reorder-id="${escAttr(f.id)}" onclick="openFolderModal(${jsArg(f.id)},this,false,true)" oncontextmenu="bmFolderContextMenu(event,this)">
       <div class="bm-list-icon" style="color:var(--accent)">${folderSvg}</div>
       <div class="bm-item-info">
         <div class="bm-item-title">${escHtml(f.name)}</div>
@@ -18806,7 +18805,7 @@ function renderBookmarksBar(force) {
   const folderSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
   const folderChip = f => {
     const label = f.name.length > 18 ? f.name.slice(0,16)+'...' : f.name;
-    return `<div class="bm-bar-item" draggable="true" data-folder-id="${escAttr(f.id)}" data-label="${escAttr(f.name)}" title="${escAttr(f.name)}" onclick="openFolderModal('${escAttr(f.id)}',this,false,true)" onmouseenter="bmFolderHoverSwitch('${escAttr(f.id)}',this)" oncontextmenu="bmFolderContextMenu(event,this)">
+    return `<div class="bm-bar-item" draggable="true" data-folder-id="${escAttr(f.id)}" data-label="${escAttr(f.name)}" title="${escAttr(f.name)}" onclick="openFolderModal(${jsArg(f.id)},this,false,true)" onmouseenter="bmFolderHoverSwitch(${jsArg(f.id)},this)" oncontextmenu="bmFolderContextMenu(event,this)">
       <span style="display:flex;align-items:center;gap:4px;opacity:0.75">${folderSvg}</span>
       <span class="bm-bar-text">${escHtml(label)}</span>
     </div>`;
@@ -18818,7 +18817,7 @@ function renderBookmarksBar(force) {
     const img = icon ? `<img class="bm-bar-icon" src="${escAttr(icon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hidden')">` : '';
     const fallback = `<span class="bm-bar-fallback ${icon ? 'hidden' : ''}">${escHtml(siteInitial(title))}</span>`;
     const text = b.icon_only ? '' : `<span class="bm-bar-text">${escHtml(title.length > 24 ? title.slice(0,22)+'...' : title)}</span>`;
-    return `<div class="bm-bar-item ${b.icon_only ? 'icon-only' : ''}" draggable="true" data-reorder-id="${escAttr(b.id)}" data-label="${escAttr(title)}" title="${escAttr(tip)}" data-nav-url="${escAttr(b.url)}" onclick="navigateToUrl('${escAttr(b.url)}')" oncontextmenu="bmItemContextMenu(event,this)">
+    return `<div class="bm-bar-item ${b.icon_only ? 'icon-only' : ''}" draggable="true" data-reorder-id="${escAttr(b.id)}" data-label="${escAttr(title)}" title="${escAttr(tip)}" data-nav-url="${escAttr(b.url)}" onclick="navigateToUrl(${jsArg(b.url)})" oncontextmenu="bmItemContextMenu(event,this)">
       ${img}${fallback}${text}
     </div>`;
   };
@@ -18911,13 +18910,13 @@ function openBmOverflowPanel(btn) {
   panel.innerHTML = _bmOverflowData.map(d => {
     if (d.folderId) {
       const folderSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-      return `<div class="bm-overflow-item" onclick="const b=document.querySelector('.bm-bar-overflow-btn');closeBmOverflowPanel();openFolderModal('${escAttr(d.folderId)}',b)">
+      return `<div class="bm-overflow-item" onclick="const b=document.querySelector('.bm-bar-overflow-btn');closeBmOverflowPanel();openFolderModal(${jsArg(d.folderId)},b)">
         <span class="bm-overflow-fallback" style="color:var(--accent)">${folderSvg}</span>
         <span class="bm-overflow-label">${escHtml(d.label)}</span>
       </div>`;
     }
     const img = d.icon ? `<img class="bm-overflow-icon" src="${escAttr(d.icon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="bm-overflow-fallback" style="display:none">${escHtml(d.initial)}</span>` : `<span class="bm-overflow-fallback">${escHtml(d.initial)}</span>`;
-    return `<div class="bm-overflow-item" onclick="closeBmOverflowPanel();navigateToUrl('${escAttr(d.url)}')">
+    return `<div class="bm-overflow-item" onclick="closeBmOverflowPanel();navigateToUrl(${jsArg(d.url)})">
       ${img}
       <span class="bm-overflow-label">${escHtml(d.label)}</span>
     </div>`;
@@ -19298,7 +19297,7 @@ function renderFolderModalBody(folderId) {
   body.innerHTML = bms.map(b => {
     const icon = bookmarkIconUrl(b.url, b.favicon);
     const img = icon ? `<img style="width:14px;height:14px;border-radius:3px;flex-shrink:0" src="${escAttr(icon)}" alt="" onerror="this.style.display='none'">` : '';
-    return `<div class="fm-item" draggable="true" data-reorder-id="${escAttr(b.id)}" data-folder-source="${escAttr(folderId)}" data-nav-url="${escAttr(b.url)}" onclick="closeFolderModal();navigateToUrl('${escAttr(b.url)}')" oncontextmenu="bmItemContextMenu(event,this)">
+    return `<div class="fm-item" draggable="true" data-reorder-id="${escAttr(b.id)}" data-folder-source="${escAttr(folderId)}" data-nav-url="${escAttr(b.url)}" onclick="closeFolderModal();navigateToUrl(${jsArg(b.url)})" oncontextmenu="bmItemContextMenu(event,this)">
       ${img}
       <div class="fm-item-info">
         <div class="fm-item-title">${escHtml(b.title || b.url)}</div>
@@ -19763,7 +19762,7 @@ function obPopulateRegionList() {
   if (!list) return;
   const sorted = Object.entries(_COUNTRY_DATA).sort((a,b) => a[1].name.localeCompare(b[1].name));
   list.innerHTML = sorted.map(([code, c]) =>
-    `<div class="ob-region-row${code === obRegion ? ' selected' : ''}" data-name="${escAttr(c.name.toLowerCase())}" onclick="obPickRegion('${escAttr(code)}')">
+    `<div class="ob-region-row${code === obRegion ? ' selected' : ''}" data-name="${escAttr(c.name.toLowerCase())}" onclick="obPickRegion(${jsArg(code)})">
       <span class="ob-region-flag">${countryFlag(code)}</span><span>${escHtml(c.name)}</span>
     </div>`).join('');
 }
@@ -21050,6 +21049,11 @@ function escHtml(str) {
 }
 function escAttr(str) {
   return escHtml(str);
+}
+// A string literal for an inline handler: the HTML parser decodes &#39; back to ' before the JS
+// runs, so a quoted escAttr(x) lets a quote in x end the string. JSON quotes survive that decoding.
+function jsArg(value) {
+  return escAttr(JSON.stringify(String(value ?? '')));
 }
 
 // Minimal GitHub-flavored Markdown renderer for release notes. Remote content,

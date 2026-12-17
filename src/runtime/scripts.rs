@@ -905,10 +905,14 @@ fn content_initialization_script(
   if (window.__ventusPwd) return;
   const pwdKey = __PWD_KEY__;
   const toJson = JSON.stringify;
-  const sendIpc = window.ipc && typeof window.ipc.postMessage === 'function'
-    ? window.ipc.postMessage.bind(window.ipc)
+  // Post to WebView2 directly, captured before page scripts run: window.ipc looks up
+  // window.chrome.webview.postMessage on every send, so a page that replaced it would read the key.
+  const webview = window.chrome && window.chrome.webview;
+  const sendIpc = webview && typeof webview.postMessage === 'function'
+    ? webview.postMessage.bind(webview)
     : null;
-  const post = (o) => { try { sendIpc && sendIpc(toJson({ ...o, key: pwdKey })); } catch (_) {} };
+  // Null prototype: JSON.stringify must not call a page's Object.prototype.toJSON on the keyed message.
+  const post = (o) => { try { sendIpc && sendIpc(toJson({ __proto__: null, ...o, key: pwdKey })); } catch (_) {} };
   const vis = (el) => {
     if (!el) return false;
     const s = getComputedStyle(el);
@@ -1051,15 +1055,17 @@ fn content_initialization_script(
     const u = userFor(pw);
     post({ cmd: 'pwd_capture', username: u ? u.value : '', password: pw.value });
   };
-  document.addEventListener('submit', capture, true);
+  // Only the user's own submit, click or Enter: a page's synthetic events must not raise the
+  // save-password offer with values it chose.
+  document.addEventListener('submit', (e) => { if (e.isTrusted) capture(); }, true);
   document.addEventListener('click', (e) => {
-    if (!hasAnyPw()) return;
+    if (!e.isTrusted || !hasAnyPw()) return;
     const t = e.target;
     const b = t && t.closest && t.closest('button, input[type=submit], input[type=button], [role=button]');
     if (b) setTimeout(capture, 60);
   }, true);
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && hasAnyPw()) setTimeout(capture, 60);
+    if (e.isTrusted && e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && hasAnyPw()) setTimeout(capture, 60);
   }, true);
 })();
 "#;

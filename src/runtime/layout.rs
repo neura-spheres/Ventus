@@ -950,7 +950,7 @@ fn load_ubol_pending_pages(
             continue;
         }
         if load_url_and_watch(views, &tab_id, &url, rt, proxy, watches, next) {
-            tracing::info!(target: "ventus::ubol", tab = %tab_id, url = %url, "ubol: starting queued navigation after initialization");
+            tracing::info!(target: "ventus::ubol", tab = %tab_id, url = %crate::utils::url::log_url(&url), "ubol: starting queued navigation after initialization");
         }
     }
 }

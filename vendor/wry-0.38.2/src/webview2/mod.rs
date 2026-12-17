@@ -776,7 +776,13 @@ impl InnerWebView {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("wry::ipc::handle").entered();
         let uri = url.parse::<http::Uri>().unwrap_or_default();
-        ipc_handler(Request::builder().uri(uri).body(js).unwrap());
+        // Ventus patch: http::Uri turns file:///C:/… and blob: URLs into "/", so the handler
+        // also gets WebView2's Source as is.
+        let mut request = Request::builder().uri(uri);
+        if let Ok(source) = http::HeaderValue::from_str(&url) {
+          request = request.header("x-webview2-source", source);
+        }
+        ipc_handler(request.body(js).unwrap());
 
         Ok(())
       })),

@@ -225,7 +225,9 @@ fn notification_icon_url(raw: &str, base: &str) -> Option<String> {
     let url = url::Url::parse(raw)
         .or_else(|_| url::Url::parse(base).and_then(|base| base.join(raw)))
         .ok()?;
-    if !matches!(url.scheme(), "http" | "https" | "file") {
+    // No file://: Windows would open `file://host/share` itself and send the user's NTLM hash.
+    // Like Chromium, only web icons, which Ventus downloads and hands to the toast as its own file.
+    if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
     Some(url.to_string())
@@ -278,9 +280,6 @@ fn shared_http_client() -> Option<&'static reqwest::Client> {
 
 async fn cache_notification_icon_url(icon: &str) -> Option<String> {
     let url = url::Url::parse(icon).ok()?;
-    if url.scheme() == "file" {
-        return Some(icon.to_string());
-    }
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
@@ -410,4 +409,23 @@ fn save_window_size(window: &tao::window::Window, state: &mut AppState, maxed: b
     state.settings.window_width = (size.width as f64 / scale).round() as u32;
     state.settings.window_height = (size.height as f64 / scale).round() as u32;
     state.save_settings();
+}
+
+#[cfg(test)]
+mod notification_icon_tests {
+    #[test]
+    fn page_icons_never_point_windows_at_files() {
+        let origin = "https://example.com/app/";
+        let icons = super::notification_icons(
+            "file://attacker/share/x.png",
+            origin,
+            Some("file:///C:/Windows/x.ico"),
+        );
+        assert!(icons.iter().all(|i| i.starts_with("https://")), "{icons:?}");
+        assert_eq!(
+            super::notification_icon_url("img/bell.png", origin).as_deref(),
+            Some("https://example.com/app/img/bell.png")
+        );
+        assert_eq!(super::notification_icon_url("\\\\attacker\\share\\x.png", "file:///C:/page.html"), None);
+    }
 }

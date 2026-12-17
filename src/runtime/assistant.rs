@@ -497,9 +497,10 @@ fn auth_google(
             return None;
         }
     };
-    let html = cloud::google::auth_page_html();
+    let auth_state = uuid::Uuid::new_v4().to_string();
+    let html = cloud::google::auth_page_html(&auth_state);
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
-    rt.spawn(cloud::local_server::serve(listener, html, tx));
+    rt.spawn(cloud::local_server::serve(listener, port, auth_state, html, tx));
     let proxy_done = proxy.clone();
     let region = state.settings.region.clone();
     let cached = settings_store::get::<cloud::UserProfile>(&state.conn, cloud::PROFILE_CACHE_KEY)

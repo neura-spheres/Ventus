@@ -133,6 +133,9 @@ fn build_content_webview_once(
     browser_args: &str,
     load_now: bool,
 ) -> anyhow::Result<WebView> {
+    if incognito {
+        crate::utils::log_buffer::mark_private_tab(tab_id);
+    }
     let global_zoom = tab_zoom(state, tab_id);
     let theme = webview_theme(&state.settings.appearance.theme);
     let privacy = &state.settings.privacy;
@@ -204,7 +207,9 @@ fn build_content_webview_once(
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .to_string();
-                    if !url.trim().is_empty() {
+                    // shortcut: a page can still forge a drop and open http(s) tabs without a
+                    // gesture; handle drops natively if that gets abused.
+                    if crate::utils::url::is_droppable_link(&url) {
                         let _ = proxy_ipc
                             .send_event(AppEvent::Chrome(ChromeCommand::OpenInNewTab { url }));
                     }
@@ -311,7 +316,11 @@ fn build_content_webview_once(
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .to_string();
-                    if is_internal_error_url(&url) {
+                    // The page writes this URL; pushState can only stay on the document's origin,
+                    // so a different origin is a spoofed address bar.
+                    if is_internal_error_url(&url)
+                        || !crate::utils::url::same_origin(&url, &ipc_source(&req))
+                    {
                         return;
                     }
                     let title = value
@@ -364,7 +373,12 @@ fn build_content_webview_once(
                         .and_then(|v| v.as_str())
                         .unwrap_or_default()
                         .to_string();
-                    let _ = proxy_ipc.send_event(AppEvent::CopyImageData { ok, data, src });
+                    let _ = proxy_ipc.send_event(AppEvent::CopyImageData {
+                        tab_id: tab_id_ipc.clone(),
+                        ok,
+                        data,
+                        src,
+                    });
                     return;
                 }
                 // Password messages use the URL WebView2 reports and a per-tab token kept out of page scripts.
@@ -434,11 +448,8 @@ fn build_content_webview_once(
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("translate_unavailable") {
-                    let host = value
-                        .get("host")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
+                    // The host WebView2 reports, not the one the page names.
+                    let host = ipc_source_host(&req);
                     let silent = value
                         .get("silent")
                         .and_then(|v| v.as_bool())
@@ -450,11 +461,8 @@ fn build_content_webview_once(
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("translate_available") {
-                    let host = value
-                        .get("host")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
+                    // The host WebView2 reports, not the one the page names.
+                    let host = ipc_source_host(&req);
                     if !host.is_empty() {
                         let _ = proxy_ipc.send_event(AppEvent::TranslateAvailable { host });
                     }
@@ -694,12 +702,12 @@ fn build_content_webview_once(
             Some(tab_id.to_string()),
         );
         attach_native_dialog_handlers(&wv, proxy.clone(), tab_id.to_string());
-        attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), privacy.site_permissions.clone());
+        attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), privacy.site_permissions.clone(), incognito);
         attach_download_handler(&wv, proxy.clone(), tab_id.to_string(), (!incognito).then(||state.trust.clone()));
         attach_audio_playing_handler(&wv, proxy.clone(), tab_id.to_string());
     }
 
-    tracing::info!(target: "ventus::nav", tab = %tab_id, url = %url, load_now, incognito, "content WebView built");
+    tracing::info!(target: "ventus::nav", tab = %tab_id, url = %crate::utils::url::log_url(&url), load_now, incognito, "content WebView built");
     Ok(wv)
 }
 
@@ -1078,6 +1086,26 @@ fn attach_context_menu_handler(
 
 /// True when a context-menu frame URL is the page's own, ignoring the fragment.
 /// shortcut: an iframe that loads the page's exact URL counts as the top frame and gets no menu.
+/// Set by the patched vendor/wry on every IPC request.
+const IPC_SOURCE_HEADER: &str = "x-webview2-source";
+
+/// The page URL WebView2 reports for an IPC message. wry's `req.uri()` is "/" for
+/// file:///C:/… and blob: pages, which http::Uri cannot parse.
+fn ipc_source(req: &wry::http::Request<String>) -> String {
+    req.headers()
+        .get(IPC_SOURCE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| req.uri().to_string())
+}
+
+fn ipc_source_host(req: &wry::http::Request<String>) -> String {
+    url::Url::parse(&ipc_source(req))
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 fn same_frame_url(frame: &str, page: &str) -> bool {
     !frame.is_empty() && frame.split('#').next() == page.split('#').next()
 }
@@ -1091,6 +1119,26 @@ mod same_frame_url_tests {
         assert!(!super::same_frame_url("https://web.whatsapp.com/frame.html", page));
         assert!(!super::same_frame_url("about:srcdoc", page));
         assert!(!super::same_frame_url("", ""));
+    }
+
+    #[test]
+    fn ipc_source_reads_the_raw_page_url() {
+        let src = include_str!("../../vendor/wry-0.38.2/src/webview2/mod.rs");
+        assert!(src.contains(&format!("\"{}\"", super::IPC_SOURCE_HEADER)), "vendor/wry lost the source header patch");
+        let page = "file:///C:/Users/me/page.html";
+        let req = wry::http::Request::builder()
+            .uri(page.parse::<wry::http::Uri>().unwrap_or_default())
+            .header(super::IPC_SOURCE_HEADER, page)
+            .body(String::new())
+            .unwrap();
+        assert_eq!(req.uri().to_string(), "/");
+        assert_eq!(super::ipc_source(&req), page);
+
+        let req = wry::http::Request::builder()
+            .header(super::IPC_SOURCE_HEADER, "https://news.example/a?b")
+            .body(r#"{"cmd":"translate_unavailable","host":"bank.example"}"#.to_string())
+            .unwrap();
+        assert_eq!(super::ipc_source_host(&req), "news.example");
     }
 }
 
@@ -1871,7 +1919,7 @@ fn build_woken_content_tab(
             tracing::info!(
                 target: "ventus::session",
                 tab = %tab_id,
-                url = %url,
+                url = %crate::utils::url::log_url(&url),
                 "[SESSION] woke sleeping/restored tab: content WebView built OK (deferred)"
             );
             load_url_or_gate_ubol(
@@ -1895,7 +1943,7 @@ fn build_woken_content_tab(
         Err(e) => tracing::error!(
             target: "ventus::session",
             tab = %tab_id,
-            url = %url,
+            url = %crate::utils::url::log_url(&url),
             error = %e,
             "[SESSION] deferred wake build FAILED — tab stays black. 0x800700AA = profile still locked"
         ),

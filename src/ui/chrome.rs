@@ -102,6 +102,19 @@ mod tests {
     }
 
     #[test]
+    fn inline_handlers_never_quote_escaped_values() {
+        let html = chrome_html();
+        // The HTML parser turns &#39; back into ' before an inline handler runs.
+        assert!(
+            !html.contains("'${esc"),
+            "use jsArg() for inline handler arguments"
+        );
+        assert!(html.contains("${escHtml(host)}</span>"));
+        assert!(html.contains("removeAdBlockException(${jsArg(host)})"));
+        assert!(!html.contains("div.innerHTML = String(text"));
+    }
+
+    #[test]
     fn assistant_mark_is_embedded_once_and_shared() {
         let html = chrome_html();
         assert!(!html.contains("__ASSISTANT_MARK__"));
@@ -203,7 +216,7 @@ mod tests {
     #[test]
     fn bookmark_folder_icons_toggle_the_modal() {
         let html = chrome_html();
-        assert!(html.contains("openFolderModal('${escAttr(f.id)}',this,false,true)"));
+        assert!(html.contains("openFolderModal(${jsArg(f.id)},this,false,true)"));
         assert!(html.contains("if (toggle && !rename && _activeFolderId === folderId"));
         assert!(html.contains("closeFolderModal();\n    return;"));
     }
