@@ -134,6 +134,29 @@ fn allowed_notification_origin(
     (current == origin && tab_notifications_allowed(&origin, settings)).then_some(origin)
 }
 
+const NOTIFICATION_BURST_LIMIT: usize = 8;
+const NOTIFICATION_BURST_WINDOW: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct NotificationRateLimiter {
+    buckets: HashMap<String, Vec<Instant>>,
+}
+
+impl NotificationRateLimiter {
+    fn allow(&mut self, origin: &str, now: Instant) -> bool {
+        self.buckets.retain(|_, times| {
+            times.retain(|t| now.saturating_duration_since(*t) <= NOTIFICATION_BURST_WINDOW);
+            !times.is_empty()
+        });
+        let times = self.buckets.entry(origin.to_string()).or_default();
+        if times.len() >= NOTIFICATION_BURST_LIMIT {
+            return false;
+        }
+        times.push(now);
+        true
+    }
+}
+
 fn notification_origin(raw: &str) -> Option<String> {
     let url = url::Url::parse(raw).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
@@ -427,5 +450,20 @@ mod notification_icon_tests {
             Some("https://example.com/app/img/bell.png")
         );
         assert_eq!(super::notification_icon_url("\\\\attacker\\share\\x.png", "file:///C:/page.html"), None);
+    }
+
+    #[test]
+    fn notification_rate_limiter_caps_bursts_and_recovers_after_window() {
+        let mut limiter = super::NotificationRateLimiter::default();
+        let start = std::time::Instant::now();
+        for _ in 0..super::NOTIFICATION_BURST_LIMIT {
+            assert!(limiter.allow("https://web.whatsapp.com", start));
+        }
+        assert!(!limiter.allow("https://web.whatsapp.com", start));
+        // Other origins remain unaffected.
+        assert!(limiter.allow("https://mail.google.com", start));
+        // Recovers once the sliding window elapses.
+        let later = start + super::NOTIFICATION_BURST_WINDOW + std::time::Duration::from_millis(1);
+        assert!(limiter.allow("https://web.whatsapp.com", later));
     }
 }

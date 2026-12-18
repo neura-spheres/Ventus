@@ -39,6 +39,27 @@ impl TaskbarAttention {
     }
 }
 
+#[cfg(any(windows, test))]
+const MAX_TOAST_TITLE_CHARS: usize = 200;
+#[cfg(any(windows, test))]
+const MAX_TOAST_BODY_CHARS: usize = 500;
+#[cfg(any(windows, test))]
+const MAX_TOAST_SITE_CHARS: usize = 100;
+
+/// Strips XML-1.0-illegal control/non-character codepoints and caps length before toast XML escaping.
+#[cfg(any(windows, test))]
+fn sanitize_toast_text(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars().filter(|&c| {
+        (!c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+            && !matches!(c, '\u{FFFE}' | '\u{FFFF}')
+    });
+    let mut out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
@@ -161,8 +182,11 @@ mod imp {
         mut on_close: Box<dyn FnMut() + Send + 'static>,
     ) {
         let Some(notifier) = notifier() else { return };
+        let title = super::sanitize_toast_text(title, super::MAX_TOAST_TITLE_CHARS);
+        let body = super::sanitize_toast_text(body, super::MAX_TOAST_BODY_CHARS);
+        let site = super::sanitize_toast_text(site, super::MAX_TOAST_SITE_CHARS);
         let image = image_xml(icon);
-        let site = site_xml(site);
+        let site = site_xml(&site);
         let audio = if silent {
             "<audio silent=\"true\"/>"
         } else {
@@ -171,8 +195,8 @@ mod imp {
         let xml = format!(
             "<toast><visual><binding template=\"ToastGeneric\">{}<text>{}</text><text>{}</text>{}</binding></visual>{}</toast>",
             image,
-            esc(title),
-            esc(body),
+            esc(&title),
+            esc(&body),
             site,
             audio
         );
@@ -283,5 +307,23 @@ mod tests {
         assert!(attention.stop());
         assert!(!attention.stop());
         assert!(attention.start(false, false));
+    }
+
+    #[test]
+    fn sanitize_toast_text_strips_xml_control_chars_and_caps_length() {
+        assert_eq!(
+            super::sanitize_toast_text("hi\0\x07\x1b\u{FFFE}\u{FFFF}\nthere\t!", 50),
+            "hi\nthere\t!"
+        );
+        let exact = "a".repeat(super::MAX_TOAST_TITLE_CHARS);
+        assert_eq!(
+            super::sanitize_toast_text(&exact, super::MAX_TOAST_TITLE_CHARS),
+            exact
+        );
+        let long = "a".repeat(250);
+        let capped = super::sanitize_toast_text(&long, super::MAX_TOAST_TITLE_CHARS);
+        assert_eq!(capped.chars().count(), super::MAX_TOAST_TITLE_CHARS + 1);
+        assert!(capped.ends_with('…'));
+        assert_eq!(super::sanitize_toast_text("🔥🔥🔥🔥🔥", 3), "🔥🔥🔥…");
     }
 }

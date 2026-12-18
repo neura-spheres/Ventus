@@ -1564,10 +1564,35 @@
                 origin,
                 silent,
             }) => {
+                if state.tab_manager.tab_is_incognito(&tab_id) {
+                    tracing::info!(
+                        target: "ventus::notifications",
+                        tab = %tab_id,
+                        reason = "incognito",
+                        "web notification ignored"
+                    );
+                    return;
+                }
                 let view = notification_view(&tab_id, &content_views, &app_panel_views);
                 let Some(origin) = allowed_notification_origin(&origin, view, &state.settings) else {
+                    tracing::info!(
+                        target: "ventus::notifications",
+                        tab = %tab_id,
+                        reason = "permission_or_origin",
+                        "web notification ignored"
+                    );
                     return;
                 };
+                if !notification_limiter.allow(&origin, Instant::now()) {
+                    tracing::warn!(
+                        target: "ventus::notifications",
+                        tab = %tab_id,
+                        origin = %origin,
+                        reason = "rate_limited",
+                        "web notification ignored"
+                    );
+                    return;
+                }
                 taskbar_attention.request(&window, silent);
                 tracing::info!(
                     target: "ventus::notifications",
@@ -1625,6 +1650,9 @@
                 }
             }
             Event::UserEvent(AppEvent::ChatGptResponseReady { tab_id, origin }) => {
+                if state.tab_manager.tab_is_incognito(&tab_id) {
+                    return;
+                }
                 let view = notification_view(&tab_id, &content_views, &app_panel_views);
                 if allowed_notification_origin(&origin, view, &state.settings).as_deref()
                     == Some("https://chatgpt.com")
@@ -1642,6 +1670,9 @@
                 origin,
                 silent,
             }) => {
+                if state.tab_manager.tab_is_incognito(&tab_id) {
+                    return;
+                }
                 let view = notification_view(&tab_id, &content_views, &app_panel_views);
                 if allowed_notification_origin(&origin, view, &state.settings).is_none() {
                     return;
@@ -2166,8 +2197,11 @@
                     AppEvent::Chrome(
                         ChromeCommand::SetSitePermission { .. }
                             | ChromeCommand::SetDefaultPermission { .. }
-                            | ChromeCommand::PermissionDecision { .. }
                     ) | AppEvent::SyncPulled { .. }
+                ) || matches!(
+                    &app_event,
+                    AppEvent::Chrome(ChromeCommand::PermissionDecision { decision, .. })
+                        if decision == "allow" || decision == "block"
                 ) || matches!(
                     &app_event,
                     AppEvent::Chrome(ChromeCommand::SaveSettings { key, .. })
@@ -2364,6 +2398,7 @@
                 #[cfg(windows)]
                 if permission_settings_changed {
                     set_permission_policy(&state.settings);
+                    sync_live_profile_permissions(&chrome, &content_views, &state);
                 }
                 #[cfg(windows)]
                 if auth_terminal {
@@ -4547,7 +4582,10 @@
                     }
                     // The permission handler reads this process-local copy, not state.settings.
                     #[cfg(windows)]
-                    set_permission_policy(&state.settings);
+                    {
+                        set_permission_policy(&state.settings);
+                        sync_live_profile_permissions(&chrome, &content_views, &state);
+                    }
                     let zoom = state.settings.appearance.zoom_level;
                     if zoom != zoom_before {
                         // Same as SetDefaultZoom: tabs with their own zoom keep it.

@@ -400,6 +400,16 @@ mod webview_arg_tests {
                 &sites,
                 &defaults,
                 "https://meet.google.com",
+                "notifications"
+            ),
+            "ask"
+        );
+        assert_eq!(
+            permission_action(
+                true,
+                &sites,
+                &defaults,
+                "https://meet.google.com",
                 "geolocation"
             ),
             "block"

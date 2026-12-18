@@ -6374,7 +6374,7 @@ svg{display:block;flex-shrink:0}
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Strict site permissions</div>
-            <div class="toggle-desc">Ask for camera and mic. Block location and clipboard reads by default.</div>
+            <div class="toggle-desc">Ask for camera, mic, and notifications. Block location and clipboard reads by default.</div>
           </div>
           <div class="toggle-switch on" id="toggle-strict-permissions" onclick="toggleSetting('strict_permissions')"></div>
         </div>
@@ -12705,7 +12705,7 @@ function sitePermissionSub(origin, key) {
   const dflt = (priv.default_permissions || {})[key];
   if (dflt === 'allow') return 'Default: Allow';
   if (dflt === 'block') return 'Default: Block';
-  if (key === 'camera' || key === 'microphone') return 'Default: Ask';
+  if (key === 'camera' || key === 'microphone' || key === 'notifications') return 'Default: Ask';
   const strict = priv.strict_permissions !== false;
   return strict ? 'Default: Block' : 'Default: Ask';
 }

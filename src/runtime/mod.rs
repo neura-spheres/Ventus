@@ -891,6 +891,8 @@ pub fn run() {
     let chrome_hwnd = webview_hwnd(&chrome);
     #[cfg(windows)]
     attach_process_failed_handler(&chrome, proxy.clone(), "__chrome__".to_string(), false);
+    #[cfg(windows)]
+    reconcile_profile_site_permissions(&chrome, false);
     #[cfg(not(windows))]
     let chrome_hwnd = None;
 
@@ -919,6 +921,7 @@ pub fn run() {
     let mut app_panel_views: HashMap<String, WebView> = HashMap::new();
     let mut app_panel_suspended: HashSet<String> = HashSet::new();
     let mut taskbar_attention = notify::TaskbarAttention::default();
+    let mut notification_limiter = NotificationRateLimiter::default();
     // App panels built before uBOL is ready; loaded once its sync finishes.
     let mut held_app_panels: HashSet<String> = HashSet::new();
     let mut suspended_tabs: std::collections::HashSet<String> = std::collections::HashSet::new();
