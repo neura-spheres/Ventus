@@ -11413,8 +11413,11 @@ function addressLoadFrame(now) {
   const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
   if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
   const ctx = cv.getContext('2d');
+  // Clear in backing-store pixels: under fractional DPR (125%/150%), Math.round(h * dpr)
+  // can exceed h * dpr by 0.5px, leaving the last row/column stale across frames.
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, pw, ph);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, w, h);
   const p = abPill(w, h);
   const rgb = abRgb || (abRgb = abRingRgb());
   const still = document.documentElement.classList.contains('reduce-motion');

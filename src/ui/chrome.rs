@@ -586,4 +586,15 @@ mod tests {
             "syncNativeDialog must close #native-dialog when queue becomes empty"
         );
     }
+
+    #[test]
+    fn address_load_canvas_clears_full_backing_buffer() {
+        let html = chrome_html();
+        assert!(html.contains(
+            "ctx.setTransform(1, 0, 0, 1, 0, 0);\n  ctx.clearRect(0, 0, pw, ph);\n  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);"
+        ));
+        assert!(
+            !html.contains("ctx.setTransform(dpr, 0, 0, dpr, 0, 0);\n  ctx.clearRect(0, 0, w, h);")
+        );
+    }
 }
