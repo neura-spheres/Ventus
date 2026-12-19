@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cloud::{AuthSession, UserProfile};
 
+fn default_corner_alpha() -> u8 {
+    255
+}
+
 /// One prior turn of the spotlight Quick-AI conversation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpotlightTurn {
@@ -19,13 +23,105 @@ pub struct BarOrderRef {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextEditContext {
+    pub id: String,
+    pub writable: bool,
+    pub can_copy: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageTextEdit {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAction {
+    Save,
+    Idm,
+    List,
+    Qualities,
+    Height(u32),
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A form field's box in the page's own CSS pixels, so a password offer can hang under it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct FieldRect {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl FieldRect {
+    /// Page-supplied, so only sane boxes are kept; the chrome still clamps it to the content.
+    pub fn from_page(value: &serde_json::Value) -> Option<Self> {
+        let rect: Self = serde_json::from_value(value.clone()).ok()?;
+        let coord = |v: f64| v.is_finite() && v.abs() <= 1e5;
+        let width = |v: f64| v.is_finite() && (1.0..=1e4).contains(&v);
+        let height = |v: f64| v.is_finite() && (1.0..=300.0).contains(&v);
+        (coord(rect.left) && coord(rect.top) && width(rect.width) && height(rect.height))
+            .then_some(rect)
+    }
+}
+
+/// Page coordinates only. A content message cannot authorize a download.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaHover {
+    pub token: u32,
+    pub right: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+    pub audio: bool,
+    #[serde(default = "default_true")]
+    pub audio_above: bool,
+    pub stream: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum ChromeCommand {
+    MediaButtonHover {
+        tab_id: String,
+        token: u32,
+        active: bool,
+    },
+    DownloadMedia {
+        tab_id: String,
+        token: u32,
+        action: MediaAction,
+    },
     Navigate {
         url: String,
     },
     NavigateFromOverlay {
         url: String,
+    },
+    EditTrust {
+        #[serde(default)]
+        validate_only: bool,
+        kind: String,
+        value: String,
+        #[serde(default)]
+        remove: bool,
+    },
+    LegacyMode {
+        tab_id: String,
+        url: String,
+        enabled: bool,
+    },
+    OpenCompatibility {
+        target: String,
     },
     ContinueHttp {
         url: String,
@@ -41,6 +137,11 @@ pub enum ChromeCommand {
     OmniboxPaste,
     WriteClipboard {
         text: String,
+    },
+    EditPageText {
+        tab_id: String,
+        editor_id: String,
+        action: PageTextEdit,
     },
     NewTab,
     CloseTab {
@@ -104,6 +205,8 @@ pub enum ChromeCommand {
     },
     AiMessage {
         text: String,
+        #[serde(default)]
+        browse: bool,
     },
     AiProviderChange {
         provider: String,
@@ -117,6 +220,13 @@ pub enum ChromeCommand {
         action: String,
     },
     AiStop,
+    AiPause {
+        paused: bool,
+    },
+    AiDecision {
+        id: String,
+        allow: bool,
+    },
     AiClearChat,
     GetAiSessions,
     LoadAiSession {
@@ -276,6 +386,11 @@ pub enum ChromeCommand {
         q: String,
         id: u64,
     },
+    /// Ask for the Windows shell icons of download rows. A key is either a file type
+    /// (".pdf") or the full path of a file whose icon is its own (an .exe or a shortcut).
+    GetFileIcons {
+        keys: Vec<String>,
+    },
     OmniboxPick {
         q: String,
         url: String,
@@ -353,6 +468,10 @@ pub enum ChromeCommand {
         radius: f64,
         #[serde(default)]
         flat_top: bool,
+        #[serde(default)]
+        border_rgb: Option<u32>,
+        #[serde(default = "default_corner_alpha")]
+        corner_alpha: u8,
     },
     CheckForUpdate,
     LoadNeuraFeed,
@@ -362,9 +481,15 @@ pub enum ChromeCommand {
     ZoomSet {
         level: f64,
     },
-    ZoomReset,
+    // `from_tab` is the content tab that asked; Rust overwrites whatever the page sent.
+    ZoomReset {
+        #[serde(default)]
+        from_tab: Option<String>,
+    },
     ZoomDelta {
         delta: f64,
+        #[serde(default)]
+        from_tab: Option<String>,
     },
     ZoomGlobal {
         level: f64,
@@ -396,6 +521,7 @@ pub enum ChromeCommand {
     ContextMenuSaveImage {
         url: String,
     },
+    CloseContextMenu,
     CopyImage {
         url: String,
     },
@@ -435,7 +561,6 @@ pub enum ChromeCommand {
     /// Toggle the ad blocker exception for the currently active tab's site.
     /// Rust adds/removes the host from exceptions and reloads the tab.
     AdBlockToggleSite,
-    XLoginCompatibilityToggle,
     /// Reported by the content WebView init script: how many DOM elements were hidden/removed.
     AdBlockStats {
         killed: u32,
@@ -470,15 +595,47 @@ pub enum ChromeCommand {
         new_password: String,
     },
     GetAccountState,
+    GetOllamaModels,
+    ChatGptAccount {
+        action: crate::ai::chatgpt::AccountAction,
+        #[serde(default)]
+        profile: Option<String>,
+    },
     PermissionDecision {
         id: String,
         origin: String,
         permission: String,
         decision: String,
     },
+    ExternalProtocolDecision {
+        id: String,
+        open: bool,
+        #[serde(default)]
+        always_allow: bool,
+    },
+    ScriptDialogDecision {
+        id: String,
+        accept: bool,
+        #[serde(default)]
+        result_text: String,
+        #[serde(default)]
+        suppress: bool,
+    },
+    BasicAuthDecision {
+        id: String,
+        submit: bool,
+        #[serde(default)]
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
     SendReport {
         message: String,
     },
+    NewtabPainted {
+        id: u64,
+    },
+    ChromeReady,
 }
 
 impl ChromeCommand {
@@ -487,15 +644,24 @@ impl ChromeCommand {
             ChromeCommand::GetHistory { .. }
             | ChromeCommand::OmniboxSuggest { .. }
             | ChromeCommand::FetchSearchSuggestions { .. }
+            | ChromeCommand::GetFileIcons { .. }
             | ChromeCommand::SearchTabs { .. }
             | ChromeCommand::FindInPage { .. }
             | ChromeCommand::SidebarPeek { .. }
             | ChromeCommand::SidebarAutoClose
             | ChromeCommand::SidebarClipWidth { .. }
             | ChromeCommand::SuggestionOverlay { .. }
-            | ChromeCommand::ContentPointerDown => None,
+            | ChromeCommand::MediaButtonHover { .. }
+            | ChromeCommand::ChromeReady
+            | ChromeCommand::ContentPointerDown
+            | ChromeCommand::CloseContextMenu
+            | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
+            ChromeCommand::DownloadMedia { .. } => Some("download_media"),
             ChromeCommand::NavigateFromOverlay { .. } => Some("navigate_overlay"),
+            ChromeCommand::EditTrust { .. } => Some("edit_trust"),
+            ChromeCommand::LegacyMode { .. } => Some("legacy_mode"),
+            ChromeCommand::OpenCompatibility { .. } => Some("open_compatibility"),
             ChromeCommand::ContinueHttp { .. } => Some("continue_http"),
             ChromeCommand::ProceedBlockedSite { .. } => Some("proceed_blocked_site"),
             ChromeCommand::Back => Some("back"),
@@ -505,6 +671,7 @@ impl ChromeCommand {
             ChromeCommand::Stop => Some("stop"),
             ChromeCommand::OmniboxPaste => Some("omnibox_paste"),
             ChromeCommand::WriteClipboard { .. } => Some("write_clipboard"),
+            ChromeCommand::EditPageText { .. } => Some("edit_page_text"),
             ChromeCommand::NewTab => Some("new_tab"),
             ChromeCommand::CloseTab { .. } => Some("close_tab"),
             ChromeCommand::SwitchTab { .. } => Some("switch_tab"),
@@ -528,6 +695,8 @@ impl ChromeCommand {
             ChromeCommand::AiProviderChange { .. } => Some("ai_provider_change"),
             ChromeCommand::AiModelChange { .. } => Some("ai_model_change"),
             ChromeCommand::AiQuickAction { .. } => Some("ai_quick_action"),
+            ChromeCommand::AiPause { .. } => Some("ai_pause"),
+            ChromeCommand::AiDecision { .. } => Some("ai_decision"),
             ChromeCommand::AiStop => Some("ai_stop"),
             ChromeCommand::AiClearChat => Some("ai_clear_chat"),
             ChromeCommand::GetAiSessions => Some("get_ai_sessions"),
@@ -608,7 +777,7 @@ impl ChromeCommand {
             ChromeCommand::InstallUpdate => Some("install_update"),
             ChromeCommand::RestartToUpdate => Some("restart_to_update"),
             ChromeCommand::ZoomSet { .. } => Some("zoom_set"),
-            ChromeCommand::ZoomReset => Some("zoom_reset"),
+            ChromeCommand::ZoomReset { .. } => Some("zoom_reset"),
             ChromeCommand::ZoomDelta { .. } => Some("zoom_delta"),
             ChromeCommand::ZoomGlobal { .. } => Some("zoom_global"),
             ChromeCommand::ToggleFullscreen => Some("toggle_fullscreen"),
@@ -634,7 +803,6 @@ impl ChromeCommand {
             ChromeCommand::MuteTab { .. } => Some("mute_tab"),
             ChromeCommand::BeginResize { .. } => Some("begin_resize"),
             ChromeCommand::AdBlockToggleSite => Some("adblock_toggle_site"),
-            ChromeCommand::XLoginCompatibilityToggle => Some("x_login_compatibility_toggle"),
             ChromeCommand::AdBlockStats { .. } => Some("adblock_stats"),
             ChromeCommand::FetchCurrencyRates => Some("fetch_currency_rates"),
             ChromeCommand::OpenIncognito => Some("open_incognito"),
@@ -646,7 +814,12 @@ impl ChromeCommand {
             ChromeCommand::AccountSetPhoto { .. } => Some("account_set_photo"),
             ChromeCommand::AccountChangePassword { .. } => Some("account_change_password"),
             ChromeCommand::GetAccountState => Some("get_account_state"),
+            ChromeCommand::ChatGptAccount { .. } => Some("chatgpt_account"),
+            ChromeCommand::GetOllamaModels => Some("get_ollama_models"),
             ChromeCommand::PermissionDecision { .. } => Some("permission_decision"),
+            ChromeCommand::ExternalProtocolDecision { .. } => Some("external_protocol_decision"),
+            ChromeCommand::ScriptDialogDecision { .. } => Some("script_dialog_decision"),
+            ChromeCommand::BasicAuthDecision { .. } => Some("basic_auth_decision"),
             ChromeCommand::SendReport { .. } => Some("send_report"),
         }
     }
@@ -654,7 +827,39 @@ impl ChromeCommand {
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
+    #[cfg(windows)]
+    LegacyDialog {
+        tab_id: String,
+        instance: uuid::Uuid,
+        popup: Option<isize>,
+    },
+    LegacyUpdate {
+        tab_id: String,
+        instance: uuid::Uuid,
+        page: Option<(String, String, bool, bool)>,
+    },
+    MediaHover {
+        tab_id: String,
+        hover: Option<MediaHover>,
+    },
+    MediaSource {
+        tab_id: String,
+        page: String,
+        url: String,
+        token: u32,
+        action: MediaAction,
+        stream: bool,
+    },
+    MediaChoices {
+        tab_id: String,
+        page: String,
+        token: u32,
+        choices: serde_json::Value,
+    },
+    MediaStopped(u32, Option<&'static str>),
+    MediaPrompting(u32),
     Chrome(ChromeCommand),
+    ChromeLoadStarted,
     ChromeReady,
     DevtoolsCommand {
         tab_id: String,
@@ -670,6 +875,8 @@ pub enum AppEvent {
         tab_id: String,
         generation: String,
     },
+    ChatGptAccountState(u64, crate::ai::chatgpt::AccountState),
+    OllamaModels(Vec<String>),
     SaveSession {
         id: u64,
     },
@@ -684,6 +891,11 @@ pub enum AppEvent {
     /// arrive. `id` is matched against the latest armed watchdog so stale timers
     /// no-op.
     CoverWatchdog {
+        id: u64,
+    },
+    /// Timer-driven fallback for `held_content` in case `NewtabPainted` never arrives
+    /// (e.g. `rAF` paused while occluded). Stale `id`s no-op.
+    NewtabHoldTimeout {
         id: u64,
     },
     Shortcut {
@@ -723,11 +935,6 @@ pub enum AppEvent {
         url: String,
         watch: u64,
     },
-    ContentSpaStalled {
-        tab_id: String,
-        url: String,
-        watch: u64,
-    },
     /// Early "is this tab black?" probe, fired sooner than the full stall timeout.
     /// Only rebuilds the controller if the active tab never committed a document
     /// (pure black). A committed-but-slow page is left for the gentle stall path.
@@ -737,9 +944,11 @@ pub enum AppEvent {
         watch: u64,
     },
     ContentNavigationFailed {
+        original_get: Option<String>,
         tab_id: String,
         url: String,
         status: i32,
+        error_page: bool,
         nav_id: u64,
     },
     ContentStrictBlocked {
@@ -765,11 +974,16 @@ pub enum AppEvent {
         generation: u64,
         incognito: bool,
     },
+    UpgradeHttp {
+        tab_id: String,
+        url: String,
+    },
     HttpsUpgradeFailed {
         tab_id: String,
         https_url: String,
         http_url: String,
     },
+    ClearCertificateDecisions,
     ContentMetadata {
         tab_id: String,
         url: String,
@@ -807,12 +1021,33 @@ pub enum AppEvent {
     /// a deferral keyed by `id`; chrome shows a prompt and replies with PermissionDecision.
     PermissionPrompt {
         id: String,
+        tab_id: String,
         origin: String,
         key: String,
+    },
+    /// A content tab or app panel triggered a custom Ventus chrome dialog (external
+    /// protocol, JS alert/confirm/prompt/beforeunload, or HTTP auth). Authoritative
+    /// URIs and WebView2 deferrals stay in Rust under `id`; `payload` carries display
+    /// metadata forwarded to `window.__neura.showNativeDialog`.
+    NativeDialogPrompt {
+        id: String,
+        tab_id: String,
+        /// Canonical `scheme://host[:port]` origin for `basic_auth` cross-origin checks.
+        auth_origin: Option<String>,
+        payload: serde_json::Value,
+    },
+    /// A tab answered a window- or tab-close `beforeunload` probe, or the probe timed out
+    /// (`tab_id: None` for window close; `prompt: false` on timeout).
+    BeforeUnloadProbed {
+        window: bool,
+        gen: u64,
+        tab_id: Option<String>,
+        prompt: bool,
     },
     PwdFillRequest {
         tab_id: String,
         origin: String,
+        field: Option<FieldRect>,
     },
     PwdCapture {
         tab_id: String,
@@ -824,6 +1059,11 @@ pub enum AppEvent {
     PwdSignupForm {
         tab_id: String,
         origin: String,
+        field: Option<FieldRect>,
+    },
+    /// The page field a password offer hangs under lost focus, scrolled or went away.
+    PwdOfferHide {
+        tab_id: String,
     },
     /// Windows Hello finished; `error` is None when the user was verified.
     PwdRevealVerified {
@@ -881,8 +1121,9 @@ pub enum AppEvent {
     /// Delayed retry of a first load that aborted. A download aborts its navigation too, so the
     /// retry waits to learn whether one started.
     AbortedNavRetry {
+        nav_id: u64,
+        retry_url: String,
         tab_id: String,
-        url: String,
     },
     /// A native download reached a terminal state. `canceled` distinguishes a user
     /// cancel from a real failure.
@@ -907,6 +1148,7 @@ pub enum AppEvent {
     /// `data` is a base64 data URL when `ok`; otherwise empty and `src` is the
     /// original image URL so the main loop can fall back to a server-side fetch.
     CopyImageData {
+        tab_id: String,
         ok: bool,
         data: String,
         src: String,
@@ -947,6 +1189,11 @@ pub enum AppEvent {
         id: u64,
         items: Vec<String>,
     },
+    /// Shell icons for `GetFileIcons` keys, as PNG data URLs. An empty URL means
+    /// Windows had none, so the row keeps its file type label.
+    FileIconsLoaded {
+        icons: Vec<(String, String)>,
+    },
     UpdateDownloadProgress {
         received: u64,
         total: u64,
@@ -979,18 +1226,10 @@ pub enum AppEvent {
         selected_text: String,
         page_url: String,
         can_back: bool,
+        editor: Option<TextEditContext>,
+        from_subframe: bool,
     },
-    /// Agent loop → main thread: execute JS in the active content WebView, result posted back via IPC
-    AiExecutePageJs {
-        call_id: String,
-        tab_id: String,
-        js: String,
-    },
-    /// Content WebView IPC → main thread: result of an AI page-tool JS execution
-    AiToolResult {
-        call_id: String,
-        result: String,
-    },
+    AgentRequest(crate::runtime::AgentRequest),
     /// Agent loop → chrome UI: display a tool call in the AI sidebar
     AiToolCallDisplay {
         label: String,
@@ -1020,8 +1259,19 @@ pub enum AppEvent {
         tab_id: String,
         fatal: bool,
     },
-    ContentSubprocessCrashed {
+    /// Shared WebView2 browser process (`msedgewebview2.exe`) exited unexpectedly (`kind=0`).
+    /// For normal tabs, save session and relaunch cleanly with `--restore-session`; for
+    /// incognito tabs, reset only the isolated incognito context.
+    BrowserProcessExited {
+        exit_code: i32,
+        incognito: bool,
+    },
+    /// A page lost files it was downloading when the network process crashed
+    ContentLostFiles {
         tab_id: String,
+    },
+    NetworkServiceExited {
+        incognito: bool,
     },
     /// A sized popup (OAuth, share, payment) was requested. The main loop drains the
     /// pending-popup queue and builds a Ventus-wrapped window for each.
@@ -1071,6 +1321,7 @@ pub enum AppEvent {
         body: String,
         icon: String,
         origin: String,
+        silent: bool,
     },
     WebNotificationReady {
         tab_id: String,
@@ -1079,12 +1330,27 @@ pub enum AppEvent {
         body: String,
         site: String,
         icon: String,
+        origin: String,
+        silent: bool,
     },
+    ChatGptResponseReady {
+        tab_id: String,
+        origin: String,
+    },
+    /// The cursor (or a link drag) reached the left edge of a content page. The runtime
+    /// opens the auto-hide sidebar only if that page is the active tab at the window edge.
+    ContentEdgePeek {
+        tab_id: String,
+    },
+    /// The edge watch saw the cursor arrive at the window's left edge, below the toolbar.
+    WindowEdgePeek,
     /// The page called notification.close() — dismiss the matching toast.
     WebNotificationClose {
         tab_id: String,
         id: String,
     },
+    /// Another launch (a double-clicked file or link) handed its page to this window.
+    ShowWindow,
     /// The user clicked a native toast — focus the tab and fire the notification's onclick.
     NotificationClicked {
         tab_id: String,
@@ -1095,19 +1361,38 @@ pub enum AppEvent {
         tab_id: String,
         id: String,
     },
+    /// Content tab reported updated MediaSession / HTML5 media metadata for Windows SMTC.
+    MediaSessionUpdate(crate::smtc::MediaSessionUpdate),
+    /// Sanitized SMTC artwork bytes fetched asynchronously in Rust.
+    MediaArtworkReady {
+        tab_id: String,
+        url: String,
+        png: Option<Vec<u8>>,
+    },
+    /// User pressed a Windows SMTC media button (play, pause, nexttrack, previoustrack, stop).
+    MediaKeyAction {
+        action: String,
+    },
 }
 
 impl AppEvent {
     pub fn label(&self) -> &'static str {
         match self {
             AppEvent::Chrome(_) => "chrome_cmd",
+            AppEvent::ChromeLoadStarted => "chrome_load_started",
             AppEvent::ChromeReady => "chrome_ready",
+            #[cfg(windows)]
+            AppEvent::LegacyDialog { .. } => "legacy_dialog",
+            AppEvent::LegacyUpdate { .. } => "legacy_update",
             AppEvent::DevtoolsCommand { .. } => "devtools_command",
             AppEvent::DevtoolsEvent { .. } => "devtools_event",
             AppEvent::DevtoolsReady { .. } => "devtools_ready",
             AppEvent::SaveSession { .. } => "save_session",
+            AppEvent::ChatGptAccountState(..) => "chatgpt_account_state",
+            AppEvent::OllamaModels(_) => "ollama_models",
             AppEvent::AppPanelSleep { .. } => "app_panel_sleep",
             AppEvent::CoverWatchdog { .. } => "cover_watchdog",
+            AppEvent::NewtabHoldTimeout { .. } => "newtab_hold_timeout",
             AppEvent::Shortcut { .. } => "shortcut",
             AppEvent::FindResult { .. } => "find_result",
             AppEvent::ContentNav { .. } => "content_nav",
@@ -1116,7 +1401,6 @@ impl AppEvent {
             AppEvent::ContentLoadEnd { .. } => "content_load_end",
             AppEvent::ContentLoadProgress { .. } => "content_load_progress",
             AppEvent::ContentLoadStalled { .. } => "content_load_stalled",
-            AppEvent::ContentSpaStalled { .. } => "content_spa_stalled",
             AppEvent::ContentBlackProbe { .. } => "content_black_probe",
             AppEvent::ContentNavigationFailed { .. } => "content_navigation_failed",
             AppEvent::ContentStrictBlocked { .. } => "content_strict_blocked",
@@ -1124,7 +1408,9 @@ impl AppEvent {
             AppEvent::UbolExtensionEnabled { .. } => "ubol_extension_enabled",
             AppEvent::UbolSyncTimeout { .. } => "ubol_sync_timeout",
             AppEvent::UbolDisabled { .. } => "ubol_disabled",
+            AppEvent::UpgradeHttp { .. } => "upgrade_http",
             AppEvent::HttpsUpgradeFailed { .. } => "https_upgrade_failed",
+            AppEvent::ClearCertificateDecisions => "clear_certificate_decisions",
             AppEvent::ContentMetadata { .. } => "content_metadata",
             AppEvent::FaviconCached { .. } => "favicon_cached",
             AppEvent::ContentTitle { .. } => "content_title",
@@ -1133,10 +1419,13 @@ impl AppEvent {
             AppEvent::TranslateAvailable { .. } => "translate_available",
             AppEvent::PermissionRequested { .. } => "permission_requested",
             AppEvent::PermissionPrompt { .. } => "permission_prompt",
+            AppEvent::NativeDialogPrompt { .. } => "native_dialog_prompt",
+            AppEvent::BeforeUnloadProbed { .. } => "before_unload_probed",
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",
             AppEvent::PwdSignupForm { .. } => "pwd_signup_form",
+            AppEvent::PwdOfferHide { .. } => "pwd_offer_hide",
             AppEvent::AiChunk { .. } => "ai_chunk",
             AppEvent::AiError { .. } => "ai_error",
             AppEvent::ContentBlurReady(_) => "content_blur_ready",
@@ -1145,6 +1434,11 @@ impl AppEvent {
             AppEvent::DownloadPaused { .. } => "download_paused",
             AppEvent::DownloadResume { .. } => "download_resume",
             AppEvent::DownloadRequested { .. } => "download_requested",
+            AppEvent::MediaHover { .. } => "media_hover",
+            AppEvent::MediaSource { .. } => "media_source",
+            AppEvent::MediaChoices { .. } => "media_choices",
+            AppEvent::MediaStopped(..) => "media_stopped",
+            AppEvent::MediaPrompting(..) => "media_prompting",
             AppEvent::DownloadReady { .. } => "download_ready",
             AppEvent::DownloadNavigation { .. } => "download_navigation",
             AppEvent::AbortedNavRetry { .. } => "aborted_nav_retry",
@@ -1160,14 +1454,14 @@ impl AppEvent {
             AppEvent::TrendsLoaded { .. } => "trends_loaded",
             AppEvent::TrendsFailed { .. } => "trends_failed",
             AppEvent::SearchSuggestionsLoaded { .. } => "search_suggestions_loaded",
+            AppEvent::FileIconsLoaded { .. } => "file_icons_loaded",
             AppEvent::UpdateDownloadProgress { .. } => "update_download_progress",
             AppEvent::UpdateDownloaded { .. } => "update_downloaded",
             AppEvent::UpdateDownloadFailed { .. } => "update_download_failed",
             AppEvent::ContentNavState { .. } => "content_nav_state",
             AppEvent::ContentAudioPlaying { .. } => "content_audio_playing",
             AppEvent::ContentContextMenu { .. } => "content_context_menu",
-            AppEvent::AiExecutePageJs { .. } => "ai_execute_page_js",
-            AppEvent::AiToolResult { .. } => "ai_tool_result",
+            AppEvent::AgentRequest(_) => "agent_request",
             AppEvent::AiToolCallDisplay { .. } => "ai_tool_call_display",
             AppEvent::AiSaveMessages { .. } => "ai_save_messages",
             AppEvent::SpotlightAiChunk { .. } => "spotlight_ai_chunk",
@@ -1175,7 +1469,9 @@ impl AppEvent {
             AppEvent::CurrencyRatesLoaded { .. } => "currency_rates_loaded",
             AppEvent::CurrencyRatesFailed => "currency_rates_failed",
             AppEvent::ContentProcessFailed { .. } => "content_process_failed",
-            AppEvent::ContentSubprocessCrashed { .. } => "content_subprocess_crashed",
+            AppEvent::BrowserProcessExited { .. } => "browser_process_exited",
+            AppEvent::ContentLostFiles { .. } => "content_lost_files",
+            AppEvent::NetworkServiceExited { .. } => "network_service_exited",
             AppEvent::CreatePopupWindow => "create_popup_window",
             AppEvent::CreateTabFromHandoff => "create_tab_from_handoff",
             AppEvent::PopupClose { .. } => "popup_close",
@@ -1188,9 +1484,40 @@ impl AppEvent {
             AppEvent::ReportSent { .. } => "report_sent",
             AppEvent::WebNotification { .. } => "web_notification",
             AppEvent::WebNotificationReady { .. } => "web_notification_ready",
+            AppEvent::ChatGptResponseReady { .. } => "chatgpt_response_ready",
+            AppEvent::ContentEdgePeek { .. } => "content_edge_peek",
+            AppEvent::WindowEdgePeek => "window_edge_peek",
             AppEvent::WebNotificationClose { .. } => "web_notification_close",
+            AppEvent::ShowWindow => "show_window",
             AppEvent::NotificationClicked { .. } => "notification_clicked",
             AppEvent::NotificationClosed { .. } => "notification_closed",
+            AppEvent::MediaSessionUpdate(_) => "media_session_update",
+            AppEvent::MediaArtworkReady { .. } => "media_artwork_ready",
+            AppEvent::MediaKeyAction { .. } => "media_key_action",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FieldRect;
+    use serde_json::json;
+
+    #[test]
+    fn field_rect_from_page_keeps_only_sane_boxes() {
+        let ok = FieldRect::from_page(
+            &json!({"left": -4.0, "top": 120.5, "width": 200.0, "height": 28.0}),
+        );
+        assert!(ok.is_some_and(|r| r.top == 120.5 && r.left == -4.0));
+        for bad in [
+            json!(null),
+            json!({"left": 0, "top": 0, "width": 0, "height": 20}),
+            json!({"left": 1e9, "top": 0, "width": 20, "height": 20}),
+            json!({"left": 0, "top": 0, "width": 200, "height": 500}),
+            json!({"left": 0, "top": 0, "width": 20}),
+            json!({"left": "0", "top": 0, "width": 20, "height": 20}),
+        ] {
+            assert!(FieldRect::from_page(&bad).is_none(), "{bad}");
         }
     }
 }

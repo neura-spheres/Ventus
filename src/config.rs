@@ -130,6 +130,8 @@ pub struct AppearanceSettings {
     pub bookmarks_bar_new_tab_only: bool,
     #[serde(default)]
     pub reduce_motion: bool,
+    #[serde(default = "default_true")]
+    pub workspace_glow: bool,
     pub corner_radius: String,
     pub font_size: String,
     #[serde(default = "default_font_family")]
@@ -157,6 +159,7 @@ impl Default for AppearanceSettings {
             show_bookmarks_bar: false,
             bookmarks_bar_new_tab_only: false,
             reduce_motion: false,
+            workspace_glow: true,
             corner_radius: "soft".to_string(),
             font_size: "medium".to_string(),
             font_family: default_font_family(),
@@ -324,6 +327,7 @@ pub const OPENDNS_FAMILY_DOH: &str = "https://familyshield.opendns.com/dns-query
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum SecureDnsProvider {
+    System,
     Cloudflare,
     CloudflareMalware,
     CloudflareFamily,
@@ -337,13 +341,14 @@ pub enum SecureDnsProvider {
 
 impl Default for SecureDnsProvider {
     fn default() -> Self {
-        Self::Cloudflare
+        Self::System
     }
 }
 
 impl SecureDnsProvider {
     pub fn from_id(id: &str) -> Self {
         match id {
+            "system" => Self::System,
             "cloudflare_malware" => Self::CloudflareMalware,
             "cloudflare_family" => Self::CloudflareFamily,
             "google" => Self::Google,
@@ -356,6 +361,7 @@ impl SecureDnsProvider {
 
     pub fn endpoint(&self, custom: &str) -> Option<String> {
         match self {
+            Self::System => None,
             Self::Cloudflare => Some(CLOUDFLARE_DOH.to_string()),
             Self::CloudflareMalware => Some(CLOUDFLARE_MALWARE_DOH.to_string()),
             Self::CloudflareFamily => Some(CLOUDFLARE_FAMILY_DOH.to_string()),
@@ -557,7 +563,7 @@ impl Default for PrivacySettings {
             ad_blocker_exceptions: Vec::new(),
             site_permissions: BTreeMap::new(),
             default_permissions: SitePermissions::default(),
-            secure_dns_enabled: false,
+            secure_dns_enabled: true,
             secure_dns_provider: SecureDnsProvider::default(),
             secure_dns_mode: SecureDnsMode::default(),
             secure_dns_template: CLOUDFLARE_DOH.to_string(),
@@ -567,11 +573,18 @@ impl Default for PrivacySettings {
 }
 
 impl PrivacySettings {
-    pub fn secure_dns_endpoint(&self) -> Option<String> {
+    /// `None` = Secure DNS off (plain OS DNS). `Some((Automatic, None))` = Chromium's
+    /// "current service provider": OS resolver, upgraded to DoH when the provider supports it.
+    pub fn secure_dns_config(&self) -> Option<(SecureDnsMode, Option<String>)> {
         if !self.secure_dns_enabled {
             return None;
         }
-        self.secure_dns_provider.endpoint(&self.secure_dns_template)
+        match &self.secure_dns_provider {
+            SecureDnsProvider::System => Some((SecureDnsMode::Automatic, None)),
+            provider => provider
+                .endpoint(&self.secure_dns_template)
+                .map(|url| (self.secure_dns_mode.clone(), Some(url))),
+        }
     }
 }
 
@@ -591,6 +604,7 @@ pub fn clean_doh_url(input: &str) -> Option<String> {
 pub struct DownloadSettings {
     pub default_folder: String,
     pub ask_where_to_save: bool,
+    pub media_download_button: bool,
     pub auto_open: bool,
 }
 
@@ -599,6 +613,7 @@ impl Default for DownloadSettings {
         Self {
             default_folder: String::new(),
             ask_where_to_save: true,
+            media_download_button: true,
             auto_open: false,
         }
     }
@@ -633,7 +648,7 @@ impl Default for AiSettings {
         Self {
             enabled: true,
             default_provider: "openai".to_string(),
-            default_model: "gpt-4o-mini".to_string(),
+            default_model: "gpt-6.2-sol".to_string(),
             openai_base_url: "https://api.openai.com/v1".to_string(),
             anthropic_base_url: "https://api.anthropic.com/v1".to_string(),
             gemini_base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),
@@ -790,6 +805,89 @@ pub struct AppSettings {
     pub dev: DevSettings,
 }
 
+/// Zero-copy borrowed projection of `AppSettings` for `chrome_state_json()`, omitting
+/// `new_tab.wallpaper_data` without cloning or building a `serde_json::Value` tree.
+#[derive(Serialize)]
+pub struct ChromeNewTabSettings<'a> {
+    pub show_search: bool,
+    pub show_quick_links: bool,
+    pub show_background: bool,
+    pub feed_layout: &'a str,
+    pub theme: &'a str,
+    pub clock_style: &'a str,
+    pub wallpaper_source: &'a str,
+    pub wallpaper_url: &'a str,
+    pub wallpaper_color: &'a str,
+    pub wallpaper_data: &'static str,
+    pub font_color: &'a str,
+    pub quick_links: &'a [QuickLink],
+}
+
+#[derive(Serialize)]
+pub struct ChromeAppSettings<'a> {
+    pub homepage: &'a str,
+    pub startup_behavior: &'a StartupBehavior,
+    pub appearance: &'a AppearanceSettings,
+    pub search: &'a SearchSettings,
+    pub tabs: &'a TabSettings,
+    pub new_tab: ChromeNewTabSettings<'a>,
+    pub privacy: &'a PrivacySettings,
+    pub downloads: &'a DownloadSettings,
+    pub ai: &'a AiSettings,
+    pub performance: &'a PerformanceSettings,
+    pub window_width: u32,
+    pub window_height: u32,
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
+    pub sidebar_width: u32,
+    pub region: &'a str,
+    pub custom_apps: &'a [CustomApp],
+    pub settings_rev: i64,
+    pub beta_channel: bool,
+    pub dev: &'a DevSettings,
+}
+
+impl AppSettings {
+    pub fn for_chrome(&self) -> ChromeAppSettings<'_> {
+        let nt = &self.new_tab;
+        ChromeAppSettings {
+            homepage: &self.homepage,
+            startup_behavior: &self.startup_behavior,
+            appearance: &self.appearance,
+            search: &self.search,
+            tabs: &self.tabs,
+            new_tab: ChromeNewTabSettings {
+                show_search: nt.show_search,
+                show_quick_links: nt.show_quick_links,
+                show_background: nt.show_background,
+                feed_layout: &nt.feed_layout,
+                theme: &nt.theme,
+                clock_style: &nt.clock_style,
+                wallpaper_source: &nt.wallpaper_source,
+                wallpaper_url: &nt.wallpaper_url,
+                wallpaper_color: &nt.wallpaper_color,
+                wallpaper_data: "",
+                font_color: &nt.font_color,
+                quick_links: &nt.quick_links,
+            },
+            privacy: &self.privacy,
+            downloads: &self.downloads,
+            ai: &self.ai,
+            performance: &self.performance,
+            window_width: self.window_width,
+            window_height: self.window_height,
+            window_x: self.window_x,
+            window_y: self.window_y,
+            sidebar_width: self.sidebar_width,
+            region: &self.region,
+            custom_apps: &self.custom_apps,
+            settings_rev: self.settings_rev,
+            beta_channel: self.beta_channel,
+            dev: &self.dev,
+        }
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -822,12 +920,23 @@ mod tests {
     use super::AppSettings;
 
     #[test]
+    fn for_chrome_matches_app_settings_without_wallpaper_data() {
+        let mut settings = AppSettings::default();
+        settings.new_tab.wallpaper_data = "data:image/png;base64,HUGE".to_string();
+        let mut expected = serde_json::to_value(&settings).unwrap();
+        expected["new_tab"]["wallpaper_data"] = serde_json::Value::String(String::new());
+        let actual = serde_json::to_value(settings.for_chrome()).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn old_settings_keep_defaults() {
         let settings: AppSettings =
             serde_json::from_str(r#"{"homepage":"https://google.com"}"#).expect("settings parse");
         assert_eq!(settings.homepage, "https://google.com");
         assert_eq!(settings.downloads.default_folder, "");
         assert!(settings.downloads.ask_where_to_save);
+        assert!(settings.downloads.media_download_button);
         assert!(settings.search.suggestions_enabled);
         assert!(settings.privacy.https_only);
         assert!(settings.privacy.block_third_party_cookies);
@@ -836,15 +945,16 @@ mod tests {
         assert!(settings.privacy.strict_permissions);
         assert!(!settings.appearance.show_bookmarks_bar);
         assert!(!settings.appearance.bookmarks_bar_new_tab_only);
+        assert!(settings.appearance.workspace_glow);
         assert_eq!(settings.appearance.toolbar_buttons, vec!["ai".to_string()]);
         assert!(matches!(
             settings.appearance.tab_layout,
             super::TabLayout::Vertical
         ));
-        assert!(!settings.privacy.secure_dns_enabled);
+        assert!(settings.privacy.secure_dns_enabled);
         assert_eq!(
             settings.privacy.secure_dns_provider,
-            super::SecureDnsProvider::Cloudflare
+            super::SecureDnsProvider::System
         );
         assert_eq!(
             settings.privacy.secure_dns_mode,
@@ -974,6 +1084,7 @@ mod tests {
     #[test]
     fn provider_ids_accept_all_settings_ui_values() {
         let cases = [
+            ("system", super::SecureDnsProvider::System),
             ("cloudflare", super::SecureDnsProvider::Cloudflare),
             (
                 "cloudflare_malware",
@@ -998,21 +1109,44 @@ mod tests {
     }
 
     #[test]
-    fn secure_dns_endpoint_respects_toggle_and_custom_validation() {
+    fn system_provider_serializes_and_resolves_automatic_without_template() {
+        assert_eq!(super::SecureDnsProvider::System.endpoint(""), None);
+        assert_eq!(
+            serde_json::to_string(&super::SecureDnsProvider::System).unwrap(),
+            r#""system""#
+        );
+        assert_eq!(
+            serde_json::from_str::<super::SecureDnsProvider>(r#""system""#).unwrap(),
+            super::SecureDnsProvider::System
+        );
+
         let mut privacy = super::PrivacySettings::default();
-        assert_eq!(privacy.secure_dns_endpoint(), None);
+        assert_eq!(
+            privacy.secure_dns_config(),
+            Some((super::SecureDnsMode::Automatic, None))
+        );
+
+        privacy.secure_dns_enabled = false;
+        assert_eq!(privacy.secure_dns_config(), None);
 
         privacy.secure_dns_enabled = true;
+        privacy.secure_dns_provider = super::SecureDnsProvider::Cloudflare;
         assert_eq!(
-            privacy.secure_dns_endpoint(),
-            Some(super::CLOUDFLARE_DOH.to_string())
+            privacy.secure_dns_config(),
+            Some((
+                super::SecureDnsMode::Secure,
+                Some(super::CLOUDFLARE_DOH.to_string())
+            ))
         );
 
         privacy.secure_dns_provider = super::SecureDnsProvider::Custom;
         privacy.secure_dns_template = " https://dns.example/dns-query ".to_string();
         assert_eq!(
-            privacy.secure_dns_endpoint(),
-            Some("https://dns.example/dns-query".to_string())
+            privacy.secure_dns_config(),
+            Some((
+                super::SecureDnsMode::Secure,
+                Some("https://dns.example/dns-query".to_string())
+            ))
         );
 
         for invalid in [
@@ -1022,7 +1156,7 @@ mod tests {
             "https://dns.example/\tdns-query",
         ] {
             privacy.secure_dns_template = invalid.to_string();
-            assert_eq!(privacy.secure_dns_endpoint(), None);
+            assert_eq!(privacy.secure_dns_config(), None);
         }
     }
 

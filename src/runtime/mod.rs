@@ -3,7 +3,7 @@ use std::{
     hash::{Hash, Hasher},
     io::Cursor,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -17,7 +17,7 @@ use tao::{
 };
 use wry::{Rect, Theme as WebViewTheme, WebView, WebViewBuilder};
 
-use crate::{ai, app, browser, cloud, config, notify, storage, ui, updater, utils, version};
+use crate::{ai, app, browser, cloud, config, notify, smtc, storage, ui, updater, utils, version};
 
 #[cfg(windows)]
 use tao::platform::windows::{
@@ -27,10 +27,12 @@ use tao::platform::windows::{
 use wry::{MemoryUsageLevel, WebViewBuilderExtWindows, WebViewExtWindows};
 
 use app::{handle_app_event_inner, tab_zoom, AppState, DownloadCtl, TabAction};
-use image::GenericImageView;
 use storage::{cookie_store, database, migrations, repositories, settings_store};
 use ui::chrome::chrome_html;
-use ui::events::{AppEvent, ChromeCommand};
+use ui::events::{AppEvent, ChromeCommand, MediaAction};
+
+#[cfg(windows)]
+mod legacy;
 
 const MOD_CTRL: usize = 1;
 const MOD_SHIFT: usize = 2;
@@ -65,8 +67,8 @@ const SC_INSPECT: usize = 34;
 const SC_HARD_RELOAD: usize = 35;
 const LOAD_STALL_AFTER: u64 = 6;
 const BLACK_PROBE_AFTER: u64 = 3;
-const SPA_STALL_AFTER: u64 = 10;
 const COVER_MAX_MS: u64 = 1000;
+const NEWTAB_HOLD_MAX_MS: u64 = 450;
 const APP_PANEL_SLEEP_AFTER: Duration = Duration::from_secs(30);
 const TAB_SLEEP_CHECK_EVERY: Duration = Duration::from_secs(10);
 const TAB_SLEEP_CHECK_FAST: Duration = Duration::from_secs(5);
@@ -81,17 +83,15 @@ const MEDIA_GRACE_MS: i64 = 90_000;
 const DISCARD_FREE_MB: u64 = 512;
 const MAX_PRESERVED_WEBVIEWS: usize = 32;
 const HEAL_CONTENT_EVERY: Duration = Duration::from_millis(750);
-const HEAL_SETTLE_REPEATS: u8 = 6;
+const HEAL_SETTLE_REPEATS: u8 = 2;
 const MAX_DOWNLOAD_RESUMES: u32 = 8;
 // Long enough for a download to announce itself after aborting its navigation.
-const ABORT_RETRY_DELAY: Duration = Duration::from_millis(1500);
+const ABORT_RETRY_DELAY: Duration = Duration::from_millis(app::ABORT_RETRY_DELAY_MS);
 const DOWNLOAD_RESUME_DELAY: Duration = Duration::from_secs(2);
 const SESSION_SAVE_DELAY: Duration = Duration::from_secs(3);
 const WEBVIEW_PROFILE_RELEASE_TIMEOUT: Duration = Duration::from_secs(12);
 const WEBVIEW_PROFILE_RELEASE_POLL: u64 = 50;
 const CONTENT_BG: (u8, u8, u8, u8) = (255, 255, 255, 255);
-#[cfg(windows)]
-const APP_ID: &str = "NeuraSpheres.Ventus";
 const COOKIE_SAVE_EVERY: Duration = Duration::from_secs(5 * 60);
 const ERROR_REPORT_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 const FREEZE_REPORT_COOLDOWN: Duration = Duration::from_secs(2 * 60);
@@ -198,25 +198,6 @@ fn install_panic_hook(crash_path: std::path::PathBuf, session_id: String) {
 pub fn run() {
     set_app_id();
     utils::logging::init();
-    // Warm the host-info cache once, up front: it must already be populated before the panic
-    // hook (which reads it) can fire, and doing it here keeps every later report/crash read
-    // free of any Win32 work. Also gives every log file a clear hardware banner at the top.
-    let sys = utils::sysinfo::get();
-    tracing::info!(
-        target: "ventus::startup",
-        version = version::APP_VERSION,
-        os = %sys.os,
-        os_build = %sys.os_build,
-        os_display = %sys.os_display,
-        cpu = %sys.cpu,
-        cpu_cores = sys.cpu_cores,
-        ram_total_mb = sys.ram_total_mb,
-        gpu = %sys.gpu,
-        arch = %sys.arch,
-        screen = %sys.screen,
-        monitors = sys.monitors,
-        "Ventus starting — host info"
-    );
 
     let mut cli_url: Option<String> = None;
     let mut new_window = false;
@@ -245,8 +226,38 @@ pub fn run() {
     wait_for_relaunch_parent(wait_for_pid);
     let data_dir = utils::platform::data_dir();
     std::fs::create_dir_all(&data_dir).expect("create data dir");
-    notify::register_aumid(&data_dir);
+    // Claim single-instance ownership before host info / AUMID work so secondary launches
+    // (external link clicks, taskbar invocations) hand off and exit immediately.
     let _instance = claim_instance(new_window, cli_url.as_deref(), &data_dir);
+    #[cfg(windows)]
+    if !new_window {
+        legacy::cleanup_orphans(&data_dir);
+    }
+
+    // Warm the host-info cache once, up front: it must already be populated before the panic
+    // hook (which reads it) can fire, and doing it here keeps every later report/crash read
+    // free of any Win32 work. Also gives every log file a clear hardware banner at the top.
+    let sys = utils::sysinfo::get();
+    tracing::info!(
+        target: "ventus::startup",
+        version = version::APP_VERSION,
+        os = %sys.os,
+        os_build = %sys.os_build,
+        os_display = %sys.os_display,
+        cpu = %sys.cpu,
+        cpu_cores = sys.cpu_cores,
+        ram_total_mb = sys.ram_total_mb,
+        gpu = %sys.gpu,
+        arch = %sys.arch,
+        screen = %sys.screen,
+        monitors = sys.monitors,
+        "Ventus starting — host info"
+    );
+    // Disposable debug profiles must not replace the installed app's toast
+    // icon with a path that disappears when the test finishes.
+    if !cfg!(debug_assertions) || std::env::var_os("VENTUS_DATA_DIR").is_none() {
+        notify::register_aumid(&data_dir);
+    }
 
     let worker_threads = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -363,15 +374,32 @@ pub fn run() {
             return false;
         }
         unsafe {
-            let hwnd = main_hwnd_hook.load(Ordering::SeqCst);
+            let message = (*msg).message;
+            // Fast path: 99%+ of Win32 messages (WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WebView2
+            // internal traffic) are unrelated — return immediately before any Win32 syscalls.
+            if !matches!(
+                message,
+                WM_NCCALCSIZE
+                    | WM_GETMINMAXINFO
+                    | WM_KEYDOWN
+                    | WM_KEYUP
+                    | WM_SYSKEYDOWN
+                    | WM_SYSKEYUP
+            ) {
+                return false;
+            }
+            let hwnd = main_hwnd_hook.load(Ordering::Relaxed);
+            if hwnd == 0 {
+                return false;
+            }
             let msg_hwnd = (*msg).hwnd.0 as isize;
-            let app_msg = hwnd != 0
-                && msg_hwnd != 0
-                && (msg_hwnd == hwnd || IsChild(HWND(hwnd), (*msg).hwnd).as_bool());
-            if hwnd != 0 && msg_hwnd == hwnd && (*msg).message == WM_NCCALCSIZE {
+            if msg_hwnd == 0 {
+                return false;
+            }
+            if msg_hwnd == hwnd && message == WM_NCCALCSIZE {
                 return true;
             }
-            if hwnd != 0 && msg_hwnd == hwnd && (*msg).message == WM_GETMINMAXINFO {
+            if msg_hwnd == hwnd && message == WM_GETMINMAXINFO {
                 let info = (*msg).lParam;
                 if info.0 != 0 {
                     let monitor = MonitorFromWindow(HWND(hwnd), MONITOR_DEFAULTTONEAREST);
@@ -394,19 +422,22 @@ pub fn run() {
                         return true;
                     }
                 }
+                return false;
             }
+            let is_down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            let is_up = message == WM_KEYUP || message == WM_SYSKEYUP;
+            if !is_down && !is_up {
+                return false;
+            }
+            let app_msg = msg_hwnd == hwnd || IsChild(HWND(hwnd), (*msg).hwnd).as_bool();
             if !app_msg {
                 return false;
             }
-            let is_down = (*msg).message == WM_KEYDOWN || (*msg).message == WM_SYSKEYDOWN;
-            let is_up = (*msg).message == WM_KEYUP || (*msg).message == WM_SYSKEYUP;
             let vk = (*msg).wParam.0 as u32;
             if native_inspector::owns_message_window(msg_hwnd) && vk != 0x7b {
                 return false;
             }
-            if is_down || is_up {
-                update_msg_mods(&msg_mods_hook, vk, is_down);
-            }
+            update_msg_mods(&msg_mods_hook, vk, is_down);
             if is_down {
                 let repeat = ((*msg).lParam.0 as u64 & (1 << 30)) != 0;
                 let code = msg_shortcut(vk, msg_mods_hook.load(Ordering::SeqCst), repeat);
@@ -424,10 +455,11 @@ pub fn run() {
     });
     let event_loop: EventLoop<AppEvent> = event_loop_builder.build();
     let proxy = event_loop.create_proxy();
+    let show_ack = Arc::new((Mutex::new(0u64), std::sync::Condvar::new()));
     let _url_server = if new_window {
         None
     } else {
-        start_url_server(&data_dir, proxy.clone())
+        start_url_server(&data_dir, proxy.clone(), Arc::clone(&show_ack))
     };
 
     if !new_window {
@@ -451,12 +483,8 @@ pub fn run() {
     let win_w = settings.window_width;
     let win_h = settings.window_height;
 
-    static LOGO_PNG: &[u8] = include_bytes!("../../public/ventus.png");
-    let window_icon = image::load_from_memory(LOGO_PNG).ok().and_then(|img| {
-        let img = img.resize(32, 32, image::imageops::FilterType::Lanczos3);
-        let (w, h) = img.dimensions();
-        tao::window::Icon::from_rgba(img.to_rgba8().into_raw(), w, h).ok()
-    });
+    let window_icon =
+        tao::window::Icon::from_rgba(ui::assets::window_icon_32_rgba().to_vec(), 32, 32).ok();
 
     let mut window_builder = WindowBuilder::new()
         .with_title("Ventus")
@@ -471,7 +499,14 @@ pub fn run() {
     }
     let window = window_builder.build(&event_loop).expect("build window");
     #[cfg(windows)]
-    main_hwnd.store(window.hwnd() as isize, Ordering::SeqCst);
+    {
+        main_hwnd.store(window.hwnd() as isize, Ordering::SeqCst);
+        smtc::set_window_aumid(window.hwnd() as isize, notify::APP_ID);
+    }
+    #[cfg(windows)]
+    let mut media_controls = smtc::MediaControls::new(window.hwnd() as isize, proxy.clone());
+    #[cfg(not(windows))]
+    let mut media_controls = smtc::MediaControls::new(0, proxy.clone());
     keep_frameless(&window);
     #[cfg(windows)]
     install_resize_border_subclass(&window, fullscreen_msg.clone());
@@ -497,26 +532,23 @@ pub fn run() {
     };
 
     let mut state = AppState::new(conn, settings, &data_dir, device_id, session_id);
+    MEDIA_ENABLED.store(
+        state.settings.downloads.media_download_button,
+        Ordering::Release,
+    );
+    let mut media_probe: Option<tokio::task::JoinHandle<()>> = None;
     #[cfg(windows)]
     set_permission_policy(&state.settings);
     state.chrome_overlay_open = !onboarding_done;
     let mut restored_tabs: HashSet<String> = HashSet::new();
 
-    if let Some(ref url) = cli_url {
-        let ws_id = state.tab_manager.active_workspace_id.clone();
-        let tab = browser::tab::Tab::new(ws_id, url.clone());
-        let tab_id = tab.id.clone();
-        state.tab_manager.tabs.clear();
-        state.tab_manager.tabs.push(tab);
-        state.tab_manager.active_tab_id = Some(tab_id);
-    }
-
+    // Extra windows (`--new-window --url`) open just their page; the session lives in the main one.
     let restore_requested = (restore_session
         || matches!(
             state.settings.startup_behavior,
             config::StartupBehavior::LastSession
         ))
-        && cli_url.is_none();
+        && !(new_window && cli_url.is_some());
     tracing::info!(
         target: "ventus::session",
         startup_behavior = ?state.settings.startup_behavior,
@@ -551,7 +583,7 @@ pub fn run() {
                     tracing::debug!(
                         target: "ventus::session",
                         tab = %tab.id,
-                        url = %tab.url,
+                        url = %crate::utils::url::log_url(&tab.url),
                         neura_page = tab.is_neura_page(),
                         "[SESSION] restored tab"
                     );
@@ -572,7 +604,7 @@ pub fn run() {
                     saved_tab_count,
                     live_content_tabs = restored_tabs.len(),
                     active_tab = ?active_id,
-                    active_url = %active_url,
+                    active_url = %crate::utils::url::log_url(&active_url),
                     "[SESSION] restore complete: active tab will load eagerly at cold start, others stay sleeping"
                 );
             }
@@ -590,6 +622,23 @@ pub fn run() {
                 );
             }
         }
+    } else {
+        // Workspaces persist across launches even when tabs do not.
+        let saved = repositories::list_workspaces(&state.conn).unwrap_or_default();
+        state.tab_manager.adopt_workspaces(saved);
+    }
+
+    // A file or link Ventus was opened with joins the restored session, as in Chromium.
+    // Opening it alone would let the next session save overwrite the user's tabs.
+    if let Some(ref url) = cli_url {
+        let ws_id = state.tab_manager.active_workspace_id.clone();
+        let tab = browser::tab::Tab::new(ws_id, url.clone());
+        let tab_id = tab.id.clone();
+        if restored_tabs.is_empty() {
+            state.tab_manager.tabs.clear();
+        }
+        state.tab_manager.tabs.push(tab);
+        state.tab_manager.active_tab_id = Some(tab_id);
     }
 
     if matches!(
@@ -623,19 +672,28 @@ pub fn run() {
     let win_size = window.inner_size();
     #[cfg(windows)]
     if !new_window {
-        cleanup_secondary_webview_profiles(&data_dir);
+        let cleanup_dir = data_dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("ventus-profile-cleanup".into())
+            .spawn(move || cleanup_secondary_webview_profiles(&cleanup_dir));
     }
-    let webview_data_dir = if new_window {
-        data_dir.join(format!("webview_data_window_{}", std::process::id()))
-    } else {
-        data_dir.join("webview_data")
-    };
+    // Every window uses the one profile, so logins, cookies and site data are shared. Extra
+    // windows join the browser process the main window started (same profile, same args).
+    let webview_data_dir = data_dir.join("webview_data");
     if new_window {
-        std::fs::remove_dir_all(&webview_data_dir).ok();
+        register_secondary_window(&data_dir);
     }
+    // While another window is open its browser process holds the profile on purpose: waiting
+    // for it to free up (or reaping it as an orphan) would stall startup or kill that window.
+    let other_windows_open = !live_secondary_windows(&data_dir).is_empty();
     let crash_sentinel: Option<std::path::PathBuf> = if !new_window {
         let p = data_dir.join("running.lock");
-        if p.exists() {
+        if p.exists() && other_windows_open {
+            tracing::info!(
+                target: "ventus::startup",
+                "[STARTUP] another Ventus window is still open; sharing its browser process"
+            );
+        } else if p.exists() {
             let roots = vec![webview_data_dir.as_path()];
             tracing::warn!(
                 target: "ventus::startup",
@@ -694,6 +752,7 @@ pub fn run() {
     encrypt_app_storage(&webview_data_dir);
     #[cfg(windows)]
     if !new_window
+        && !other_windows_open
         && !wait_for_webview_profiles_released(
             &[webview_data_dir.as_path()],
             WEBVIEW_PROFILE_RELEASE_TIMEOUT,
@@ -705,8 +764,12 @@ pub fn run() {
         );
     }
     log_profile_health(&data_dir, &webview_data_dir);
+    // Local State belongs to the running browser process (it holds the cookie key); only the
+    // window that starts that process may write it.
     #[cfg(windows)]
-    sync_webview_secure_dns_prefs(&webview_data_dir, &state.settings);
+    if !new_window && !other_windows_open {
+        sync_webview_secure_dns_prefs(&webview_data_dir, &state.settings);
+    }
     // Refresh unpacked extensions after profile cleanup, before WebView2 loads them.
     let ubol_dir = ubol_dir(&data_dir);
     let mut content_web_context = Some(wry::WebContext::new(Some(webview_data_dir.clone())));
@@ -714,6 +777,7 @@ pub fn run() {
     let chrome = {
         const MAX_CHROME_ATTEMPTS: u32 = 60;
         let mut attempt = 0u32;
+        let mut closed_other_windows = false;
         loop {
             attempt += 1;
             let proxy_chrome = proxy.clone();
@@ -742,14 +806,20 @@ pub fn run() {
                 .with_ipc_handler(move |req: wry::http::Request<String>| {
                     let body = req.body();
                     match serde_json::from_str::<ChromeCommand>(body) {
+                        Ok(ChromeCommand::ChromeReady) => {
+                            let _ = proxy_chrome.send_event(AppEvent::ChromeReady);
+                        }
                         Ok(cmd) => {
                             let _ = proxy_chrome.send_event(AppEvent::Chrome(cmd));
                         }
                         Err(e) => tracing::warn!("IPC parse: {} | body: {}", e, body),
                     }
                 })
-                .with_on_page_load_handler(move |event, _url: String| {
-                    if let wry::PageLoadEvent::Finished = event {
+                .with_on_page_load_handler(move |event, _url: String| match event {
+                    wry::PageLoadEvent::Started => {
+                        let _ = proxy_chrome_load.send_event(AppEvent::ChromeLoadStarted);
+                    }
+                    wry::PageLoadEvent::Finished => {
                         let _ = proxy_chrome_load.send_event(AppEvent::ChromeReady);
                     }
                 })
@@ -770,10 +840,37 @@ pub fn run() {
                         Some(wry::WebContext::new(Some(webview_data_dir.clone())));
                     std::thread::sleep(Duration::from_millis(500));
                 }
+                // An open window's browser process was started with other args (Ventus was
+                // updated under it), and WebView2 refuses to mix them. Close it and start fresh.
+                Err(e) if other_windows_open && !new_window && !closed_other_windows => {
+                    tracing::warn!(
+                        target: "ventus::startup",
+                        error = %e,
+                        "[STARTUP] shared browser process rejected this window; closing the other windows"
+                    );
+                    closed_other_windows = true;
+                    drop(content_web_context.take());
+                    close_secondary_windows(&data_dir);
+                    content_web_context =
+                        Some(wry::WebContext::new(Some(webview_data_dir.clone())));
+                }
                 Err(e) => {
                     tracing::error!("build chrome webview: {}", e);
                     if let Some(ref sentinel) = crash_sentinel {
                         let _ = std::fs::remove_file(sentinel);
+                    }
+                    // An extra window that can't join the shared browser process still delivers
+                    // its page: the main window opens it as a tab instead of showing an error.
+                    #[cfg(windows)]
+                    if new_window
+                        && send_launch_url(
+                            &data_dir,
+                            cli_url
+                                .as_deref()
+                                .unwrap_or(browser::tab::Tab::new_tab_url()),
+                        )
+                    {
+                        return;
                     }
                     if is_busy_message(&e.to_string()) {
                         show_startup_error(
@@ -792,6 +889,10 @@ pub fn run() {
     };
     #[cfg(windows)]
     let chrome_hwnd = webview_hwnd(&chrome);
+    #[cfg(windows)]
+    attach_process_failed_handler(&chrome, proxy.clone(), "__chrome__".to_string(), false);
+    #[cfg(windows)]
+    reconcile_profile_site_permissions(&chrome, false);
     #[cfg(not(windows))]
     let chrome_hwnd = None;
 
@@ -808,6 +909,8 @@ pub fn run() {
     };
     trash_incognito_dir(&incognito_data_dir);
     sweep_incognito_trash(&data_dir);
+    // Off the UI thread: Credential Manager calls can be slow.
+    std::thread::spawn(crate::storage::keychain::migrate_fallback_api_keys);
     std::fs::create_dir_all(&incognito_data_dir).ok();
     encrypt_app_storage(&incognito_data_dir);
     #[cfg(windows)]
@@ -817,6 +920,10 @@ pub fn run() {
     let mut content_views: HashMap<String, WebView> = HashMap::new();
     let mut app_panel_views: HashMap<String, WebView> = HashMap::new();
     let mut app_panel_suspended: HashSet<String> = HashSet::new();
+    let mut taskbar_attention = notify::TaskbarAttention::default();
+    let mut notification_limiter = NotificationRateLimiter::default();
+    // App panels built before uBOL is ready; loaded once its sync finishes.
+    let mut held_app_panels: HashSet<String> = HashSet::new();
     let mut suspended_tabs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut popups: HashMap<u64, PopupWindow> = HashMap::new();
     let mut next_popup_id: u64 = 1;
@@ -828,9 +935,14 @@ pub fn run() {
     // In-flight "Save image as" requests: save_id → chosen destination. Filled when the
     // save dialog is confirmed; drained when the content WebView posts back the image bytes.
     let mut pending_image_saves: HashMap<String, PendingImageSave> = HashMap::new();
+    // Tab ID if the currently open page context menu originated in a subframe; subframe targets
+    // must never fall back to top-frame `eval_page` (prevents cross-origin SOP/substitution).
+    let mut context_menu_subframe_tab: Option<String> = None;
     let mut cover_was_open = false;
     let mut cover_watch_id = 0u64;
     let mut app_panel_sleep_id = 0u64;
+    let mut chatgpt_account_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut chatgpt_account_request = 0u64;
     let mut app_panel_sleep_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut last_active_tab_id: Option<String> = state.tab_manager.active_tab_id.clone();
     let mut sleep_check_at = Instant::now() + TAB_SLEEP_CHECK_EVERY;
@@ -842,13 +954,25 @@ pub fn run() {
     let mut error_report_at = Instant::now();
     let mut freeze_report_at = Instant::now();
     let mut renderer_report_at = Instant::now();
+    // (tab_id, src) of the one "Copy image" the user asked a page to fetch. A page cannot post
+    // copy_image_data on its own to fill the clipboard or make Ventus fetch a URL it chooses.
+    let mut copy_image_pending: Option<(String, String)> = None;
     // Pending wake-build (tab_id, url): a switched-to tab with no WebView yet. The actual build
     // is deferred to MainEventsCleared so a burst of switches coalesces to just the final tab.
     let mut pending_wake_build: Option<(String, String)> = None;
-    let mut save_id = 0u64;
+    #[cfg(windows)]
+    let mut legacy_hosts = HashMap::<String, legacy::Host>::new();
+    let mut next_session_save_id = 0u64;
+    let mut pending_session_save = None;
+    let mut save_session_after_batch = false;
     let mut sync_id = 0u64;
     let mut sync_dirty = (false, false, false);
     let mut normal_ubol = UbolGate::default();
+    if new_window {
+        // The main window already loaded uBOL into the shared browser process. Re-adding it here
+        // would reload it under the main window's open tabs.
+        normal_ubol.enabled = Some(true);
+    }
     let mut incognito_ubol = UbolGate::default();
     let mut first_load_after_layout: Option<(String, String)> = None;
 
@@ -856,7 +980,7 @@ pub fn run() {
         tracing::info!(
             target: "ventus::startup",
             tab = %first_tab_id,
-            url = %first_url,
+            url = %crate::utils::url::log_url(&first_url),
             restored = restored_tabs.contains(&first_tab_id),
             "[STARTUP] building FIRST content WebView (eager cold-start load) — this is the moment most likely to hit a locked profile after a restore"
         );
@@ -906,7 +1030,7 @@ pub fn run() {
                 tracing::error!(
                     target: "ventus::startup",
                     tab = %first_tab_id,
-                    url = %first_url,
+                    url = %crate::utils::url::log_url(&first_url),
                     error = %e,
                     "[STARTUP] FIRST content WebView build FAILED — tab will be blank/black. If error contains 0x800700AA the content profile was still locked by an orphaned msedgewebview2.exe"
                 );
@@ -963,8 +1087,16 @@ pub fn run() {
     #[cfg(not(windows))]
     let clipboard_owner = 0isize;
     let proxy_main = proxy.clone();
+    let edge_watch = Arc::new(EdgeWatch::default());
+    #[cfg(windows)]
+    spawn_edge_watch(window.hwnd() as isize, edge_watch.clone(), proxy.clone());
     let ai_generation = Arc::new(AtomicUsize::new(0));
+    let mut agent_paused = false;
+    let mut held_agent_request: Option<AgentRequest> = None;
+    let mut agent_approval: Option<String> = None;
     let mut chrome_shown = true;
+    let mut chrome_ready_done = false;
+    let mut browser_relaunching = false;
     keep_frameless(&window);
     window.set_visible(true);
     let mut last_fullscreen_toggle: Option<Instant> = None;
@@ -972,48 +1104,75 @@ pub fn run() {
     let mut fullscreen_restore_maximized: Option<bool> = None;
     let mut restore_maximized_after_fullscreen = false;
     let mut custom_maximized = false;
+    let mut close_gate = CloseGate::default();
     if cloud::config::is_configured() {
-        if let Ok(Some(refresh_token)) = storage::keychain::get_api_key(cloud::KEYCHAIN_REFRESH_KEY)
-        {
-            let proxy_restore = proxy.clone();
-            let region = state.settings.region.clone();
-            let cached =
-                settings_store::get::<cloud::UserProfile>(&state.conn, cloud::PROFILE_CACHE_KEY)
+        let proxy_restore = proxy.clone();
+        let region = state.settings.region.clone();
+        let cached =
+            settings_store::get::<cloud::UserProfile>(&state.conn, cloud::PROFILE_CACHE_KEY)
+                .ok()
+                .flatten();
+        rt.spawn(async move {
+            let refresh_token = tokio::task::spawn_blocking(|| {
+                storage::keychain::get_api_key(cloud::KEYCHAIN_REFRESH_KEY)
                     .ok()
-                    .flatten();
-            rt.spawn(async move {
-                if let Ok(session) = cloud::auth::refresh(&refresh_token).await {
-                    let (session, profile) =
-                        cloud::finalize_sign_in(session, None, None, region, cached).await;
-                    let pull_session = session.clone();
-                    let _ = proxy_restore.send_event(AppEvent::AuthApplied {
-                        session,
-                        profile,
-                        message: String::new(),
-                    });
-                    let snap = cloud::pull_all(&pull_session).await;
-                    let _ = proxy_restore.send_event(AppEvent::SyncPulled {
-                        bookmarks: snap.bookmarks,
-                        history: snap.history,
-                        settings: snap.settings,
-                    });
-                }
-            });
-        }
+                    .flatten()
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(refresh_token) = refresh_token else {
+                return;
+            };
+            if let Ok(session) = cloud::auth::refresh(&refresh_token).await {
+                let (session, profile) =
+                    cloud::finalize_sign_in(session, None, None, region, cached).await;
+                let pull_session = session.clone();
+                let _ = proxy_restore.send_event(AppEvent::AuthApplied {
+                    session,
+                    profile,
+                    message: String::new(),
+                });
+                let snap = cloud::pull_all(&pull_session).await;
+                let _ = proxy_restore.send_event(AppEvent::SyncPulled {
+                    bookmarks: snap.bookmarks,
+                    history: snap.history,
+                    settings: snap.settings,
+                });
+            }
+        });
     }
     // Periodic proactive cookie snapshot (backs up cookies even between navigations).
     let mut cookie_save_at = Instant::now() + COOKIE_SAVE_EVERY;
+    let mut last_cookie_snap_at: Option<Instant> = None;
+    let mut last_edge_watch_key: Option<(
+        (u32, u32),
+        u64,
+        u32,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+        bool,
+    )> = None;
     let search_suggestion_client = reqwest::Client::builder()
         .user_agent(crate::version::USER_AGENT)
         .timeout(Duration::from_secs(4))
         .build()
         .ok();
     let mut search_suggestion_task: Option<tokio::task::JoinHandle<()>> = None;
+    #[cfg(windows)]
+    sync_active_dialog_context(&state, &chrome);
     event_loop.run(move |event, elwt, control_flow| include!("event_loop.rs"));
 }
 
+mod agent_log;
+
 include!("startup.rs");
 include!("permissions.rs");
+include!("dialogs.rs");
+include!("site_trust.rs");
 include!("downloads.rs");
 include!("native_events.rs");
 include!("webviews.rs");

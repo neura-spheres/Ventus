@@ -744,10 +744,13 @@ impl InnerWebView {
     attributes: &mut WebViewAttributes,
     token: &mut EventRegistrationToken,
   ) -> Result<()> {
+    // Configurable, so a page's own top-level `let`/`const`/`class ipc` is allowed. A
+    // non-configurable global makes that declaration a SyntaxError and kills the page's whole
+    // script (Google Docs' homescreen bundle declares `ipc`). Ventus scripts use `window.ipc`.
     Self::add_script_to_execute_on_document_created(
       webview,
       String::from(
-        r#"Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: s=> window.chrome.webview.postMessage(s) }) });"#,
+        r#"Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: s=> window.chrome.webview.postMessage(s) }), configurable: true });"#,
       ),
     )?;
 
@@ -773,7 +776,13 @@ impl InnerWebView {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("wry::ipc::handle").entered();
         let uri = url.parse::<http::Uri>().unwrap_or_default();
-        ipc_handler(Request::builder().uri(uri).body(js).unwrap());
+        // Ventus patch: http::Uri turns file:///C:/… and blob: URLs into "/", so the handler
+        // also gets WebView2's Source as is.
+        let mut request = Request::builder().uri(uri);
+        if let Ok(source) = http::HeaderValue::from_str(&url) {
+          request = request.header("x-webview2-source", source);
+        }
+        ipc_handler(request.body(js).unwrap());
 
         Ok(())
       })),

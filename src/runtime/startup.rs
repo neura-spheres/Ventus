@@ -11,7 +11,10 @@ impl Drop for UrlServer {
 
 #[cfg(windows)]
 fn set_app_id() {
-    let id: Vec<u16> = APP_ID.encode_utf16().chain(std::iter::once(0)).collect();
+    let id: Vec<u16> = notify::APP_ID
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let _ = unsafe {
         windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(windows::core::PCWSTR(
             id.as_ptr(),
@@ -77,6 +80,7 @@ fn url_server_path(data_dir: &std::path::Path) -> std::path::PathBuf {
 fn start_url_server(
     data_dir: &std::path::Path,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    show_ack: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
 ) -> Option<UrlServer> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let addr = listener.local_addr().ok()?;
@@ -84,18 +88,33 @@ fn start_url_server(
     std::fs::write(&path, addr.to_string()).ok()?;
     let thread = std::thread::spawn(move || {
         for stream in listener.incoming() {
-            let Ok(stream) = stream else {
+            let Ok(mut stream) = stream else {
                 continue;
             };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
             let mut s = String::new();
-            let mut stream = std::io::Read::take(stream, 8192);
-            if std::io::Read::read_to_string(&mut stream, &mut s).is_err() {
-                continue;
+            {
+                let mut reader = std::io::Read::take(&mut stream, 8192);
+                if std::io::Read::read_to_string(&mut reader, &mut s).is_err() {
+                    continue;
+                }
             }
             let Some(url) = launch_url(&s) else {
                 continue;
             };
+            let (lock, cv) = &*show_ack;
+            let seq = lock.lock().map(|g| *g).unwrap_or(0);
+            let show_sent = proxy.send_event(AppEvent::ShowWindow).is_ok();
             let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::OpenInNewTab { url }));
+            if show_sent {
+                if let Ok(guard) = lock.lock() {
+                    let _ =
+                        cv.wait_timeout_while(guard, Duration::from_millis(500), |v| *v == seq);
+                }
+            }
+            let _ = std::io::Write::write_all(&mut stream, b"1");
+            let _ = std::io::Write::flush(&mut stream);
         }
     });
     Some(UrlServer {
@@ -108,6 +127,7 @@ fn start_url_server(
 fn start_url_server(
     _data_dir: &std::path::Path,
     _proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    _show_ack: std::sync::Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
 ) -> Option<UrlServer> {
     None
 }
@@ -153,6 +173,11 @@ fn claim_instance(_new_window: bool, _url: Option<&str>, _data_dir: &std::path::
 
 #[cfg(windows)]
 fn send_launch_url(data_dir: &std::path::Path, url: &str) -> bool {
+    // Windows only lets the app the user just launched take focus; pass that on to the
+    // running window, as Chromium's process singleton does.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+    }
     for _ in 0..20 {
         if let Ok(addr) = std::fs::read_to_string(url_server_path(data_dir)) {
             if let Ok(addr) = addr.trim().parse::<std::net::SocketAddr>() {
@@ -161,6 +186,11 @@ fn send_launch_url(data_dir: &std::path::Path, url: &str) -> bool {
                 {
                     if std::io::Write::write_all(&mut stream, url.as_bytes()).is_ok() {
                         let _ = stream.shutdown(std::net::Shutdown::Write);
+                        // Hold the foreground-activation token until the running instance brings
+                        // its window forward and acknowledges.
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+                        let mut ack = [0u8; 1];
+                        let _ = std::io::Read::read(&mut stream, &mut ack);
                         return true;
                     }
                 }
@@ -169,6 +199,24 @@ fn send_launch_url(data_dir: &std::path::Path, url: &str) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     false
+}
+
+/// Cooldown guard preventing an infinite relaunch loop if WebView2's browser process
+/// crashes repeatedly right after startup.
+fn should_relaunch_after_browser_crash(
+    marker_path: &std::path::Path,
+    now_ms: i64,
+    cooldown_ms: i64,
+) -> bool {
+    if let Ok(raw) = std::fs::read_to_string(marker_path) {
+        if let Ok(prev_ms) = raw.trim().parse::<i64>() {
+            if now_ms >= prev_ms && now_ms.saturating_sub(prev_ms) < cooldown_ms {
+                return false;
+            }
+        }
+    }
+    let _ = std::fs::write(marker_path, now_ms.to_string());
+    true
 }
 
 /// Relaunch Ventus in a fresh process, then let the caller exit this one. Used when a
@@ -336,6 +384,27 @@ fn attach_audio_playing_handler(
     }
 }
 
+/// Live browser-process check of `ICoreWebView2_8::IsDocumentPlayingAudio`.
+/// Returns `Some(playing)` on success or `None` if the interface/call is unavailable, so
+/// callers can resync both `false -> true` and `true -> false` without clobbering state on COM error.
+#[cfg(windows)]
+fn webview_is_playing_audio(wv: &WebView) -> Option<bool> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_8};
+    use wv2core::Interface;
+
+    let controller = wv.controller();
+    let core: ICoreWebView2 = unsafe { controller.CoreWebView2() }.ok()?;
+    let core8 = core.cast::<ICoreWebView2_8>().ok()?;
+    let mut playing = Default::default();
+    unsafe { core8.IsDocumentPlayingAudio(&mut playing).ok()? };
+    Some(playing.as_bool())
+}
+
+#[cfg(not(windows))]
+fn webview_is_playing_audio(_wv: &WebView) -> Option<bool> {
+    None
+}
+
 /// Isolated cookie-save Tokio task.
 ///
 /// Owns the long-lived write connection to `cookie_store.db`.  Receives
@@ -348,41 +417,49 @@ async fn run_cookie_save_task(
     mut rx: tokio::sync::mpsc::UnboundedReceiver<Vec<cookie_store::CookieRecord>>,
     data_dir: std::path::PathBuf,
 ) {
-    let conn = match cookie_store::open(&data_dir) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!("cookie_store save task: failed to open DB: {}", e);
-            return;
-        }
-    };
-    tracing::info!(
-        target: "ventus::profile",
-        stored = cookie_store::count(&conn),
-        "[PROFILE] cookie backup task running"
-    );
-    while let Some(cookies) = rx.recv().await {
-        if let Err(e) = cookie_store::save(&conn, &cookies) {
-            tracing::error!(
-                target: "ventus::autolog",
-                error = %e,
-                "cookie_store: backup save failed — logins will not survive a profile reset"
-            );
-        } else {
-            tracing::info!(
-                target: "ventus::profile",
-                snapshot = cookies.len(),
-                stored = cookie_store::count(&conn),
-                "[PROFILE] cookie backup saved"
-            );
-        }
-        // Purge stale entries as part of each save cycle.
-        if let Ok(n) = cookie_store::purge_expired(&conn) {
-            if n > 0 {
-                tracing::debug!("cookie_store: purged {} expired cookies", n);
+    // Run SQLite cookie backup writes on a blocking thread so they never stall Tokio's async
+    // worker pool, and coalesce bursts of queued snapshots to the newest snapshot.
+    let _ = tokio::task::spawn_blocking(move || {
+        let conn = match cookie_store::open(&data_dir) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("cookie_store save task: failed to open DB: {}", e);
+                return;
+            }
+        };
+        tracing::info!(
+            target: "ventus::profile",
+            stored = cookie_store::count(&conn),
+            "[PROFILE] cookie backup task running"
+        );
+        while let Some(mut cookies) = rx.blocking_recv() {
+            while let Ok(newer) = rx.try_recv() {
+                cookies = newer;
+            }
+            if let Err(e) = cookie_store::save(&conn, &cookies) {
+                tracing::error!(
+                    target: "ventus::autolog",
+                    error = %e,
+                    "cookie_store: backup save failed — logins will not survive a profile reset"
+                );
+            } else {
+                tracing::info!(
+                    target: "ventus::profile",
+                    snapshot = cookies.len(),
+                    stored = cookie_store::count(&conn),
+                    "[PROFILE] cookie backup saved"
+                );
+            }
+            // Purge stale entries as part of each save cycle.
+            if let Ok(n) = cookie_store::purge_expired(&conn) {
+                if n > 0 {
+                    tracing::debug!("cookie_store: purged {} expired cookies", n);
+                }
             }
         }
-    }
-    tracing::debug!("cookie_store save task: channel closed, exiting");
+        tracing::debug!("cookie_store save task: channel closed, exiting");
+    })
+    .await;
 }
 
 #[cfg(windows)]
@@ -628,6 +705,80 @@ fn cleanup_secondary_webview_profiles(data_dir: &std::path::Path) {
     }
 }
 
+/// Extra windows (`--new-window`) run in their own process but share the main profile, and so
+/// the main window's browser process. Each leaves `windows/<pid>` in the data dir so the main
+/// window knows that browser process is still in use when it closes or starts.
+fn register_secondary_window(data_dir: &std::path::Path) {
+    let dir = data_dir.join("windows");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(std::process::id().to_string()), b"");
+}
+
+/// Other Ventus windows still running on this profile. Markers of closed windows are removed.
+// ponytail: trusts the PID, so a reused PID reads as a live window until it exits.
+#[cfg(windows)]
+fn live_secondary_windows(data_dir: &std::path::Path) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(data_dir.join("windows")) else {
+        return Vec::new();
+    };
+    let me = std::process::id();
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_string_lossy().parse::<u32>().ok()?;
+            if pid == me {
+                return None;
+            }
+            if process_running(pid) {
+                return Some(pid);
+            }
+            let _ = std::fs::remove_file(entry.path());
+            None
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn live_secondary_windows(_data_dir: &std::path::Path) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Closes the other windows the way their X button does, then waits for them to exit. Needed
+/// before a restart that changes the browser args: WebView2 refuses a profile whose running
+/// browser process was started with different args.
+#[cfg(windows)]
+fn close_secondary_windows(data_dir: &std::path::Path) {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
+
+    let pids = live_secondary_windows(data_dir);
+    if pids.is_empty() {
+        return;
+    }
+    unsafe extern "system" fn post_close(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let pids = &*(lparam.0 as *const Vec<u32>);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pids.contains(&pid) && IsWindowVisible(hwnd).as_bool() {
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        BOOL(1)
+    }
+    tracing::info!(target: "ventus::window", count = pids.len(), "closing other windows before restart");
+    unsafe {
+        let _ = EnumWindows(Some(post_close), LPARAM(&pids as *const Vec<u32> as isize));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && pids.iter().any(|&pid| process_running(pid)) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(not(windows))]
+fn close_secondary_windows(_data_dir: &std::path::Path) {}
+
 #[cfg(windows)]
 fn webview_profile_lock_paths(profile_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     vec![
@@ -723,8 +874,16 @@ fn shutdown_webview2(
     drop(incognito_web_context.take());
     #[cfg(windows)]
     let wait_start = Instant::now();
+    // Another window still runs on this profile's browser process, so it never frees up: a
+    // wait would only stall the close and leave a false crash marker.
     #[cfg(windows)]
-    let free = if crash_sentinel.is_some() {
+    let shared = crash_sentinel
+        .and_then(|sentinel| sentinel.parent())
+        .is_some_and(|data_dir| !live_secondary_windows(data_dir).is_empty());
+    #[cfg(windows)]
+    let free = if shared {
+        true
+    } else if crash_sentinel.is_some() {
         wait_for_webview_profiles_released(profile_roots, WEBVIEW_PROFILE_RELEASE_TIMEOUT)
     } else {
         true
@@ -826,15 +985,33 @@ fn process_failed_reason_label(
     }
 }
 
+/// Reload the embedded chrome HTML into `chrome` after a chrome renderer crash (`kind=1`).
+/// Uses WebView2's `NavigateToString` on Windows because `chrome` was loaded via `with_html`.
+#[cfg(windows)]
+fn reload_chrome_html(chrome: &WebView) -> bool {
+    let Ok(core) = (unsafe { chrome.controller().CoreWebView2() }) else {
+        return false;
+    };
+    let html = chrome_html();
+    let (ptr, _wide) = pcwstr(&html);
+    unsafe { core.NavigateToString(ptr).is_ok() }
+}
+
+#[cfg(not(windows))]
+fn reload_chrome_html(chrome: &WebView) -> bool {
+    chrome.reload().is_ok()
+}
+
 fn attach_process_failed_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     tab_id: String,
+    incognito: bool,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::{
             ICoreWebView2, ICoreWebView2ProcessFailedEventArgs2,
-            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
             COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED,
@@ -852,7 +1029,7 @@ fn attach_process_failed_handler(
         }
     };
 
-    let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+    let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
             return Ok(());
         };
@@ -880,7 +1057,12 @@ fn attach_process_failed_handler(
             process = %description,
             "WebView2 ProcessFailed"
         );
-        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+            let _ = proxy.send_event(AppEvent::BrowserProcessExited {
+                exit_code,
+                incognito,
+            });
+        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
             || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
         {
             let _ = proxy.send_event(AppEvent::ContentProcessFailed {
@@ -888,11 +1070,16 @@ fn attach_process_failed_handler(
                 fatal: kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
             });
         } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED
-            || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED
+            && description == "Network Service"
         {
-            let _ = proxy.send_event(AppEvent::ContentSubprocessCrashed {
-                tab_id: tab_id.clone(),
-            });
+            let _ = proxy.send_event(AppEvent::NetworkServiceExited { incognito });
+            let script = format!(
+                "window.__neuraReportLostFiles?.({})",
+                chrono::Utc::now().timestamp_millis()
+            );
+            if let Some(core) = sender {
+                let _ = run_in_core(&core, &script, false, |_| {});
+            }
         }
         Ok(())
     }));
@@ -900,5 +1087,22 @@ fn attach_process_failed_handler(
     let mut token = Default::default();
     unsafe {
         let _ = webview.add_ProcessFailed(&handler, &mut token);
+    }
+}
+
+#[cfg(test)]
+mod browser_crash_recovery_tests {
+    use super::should_relaunch_after_browser_crash;
+
+    #[test]
+    fn browser_crash_relaunch_enforces_cooldown() {
+        let marker = std::env::temp_dir().join(format!(
+            "ventus-crash-cooldown-{}.txt",
+            uuid::Uuid::new_v4()
+        ));
+        assert!(should_relaunch_after_browser_crash(&marker, 100_000, 30_000));
+        assert!(!should_relaunch_after_browser_crash(&marker, 110_000, 30_000));
+        assert!(should_relaunch_after_browser_crash(&marker, 130_000, 30_000));
+        let _ = std::fs::remove_file(marker);
     }
 }

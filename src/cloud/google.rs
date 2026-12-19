@@ -33,8 +33,10 @@ pub fn parse_result(body: &str) -> Result<GoogleResult, String> {
     Ok(result)
 }
 
-pub fn auth_page_html() -> String {
+/// `state` is the per-sign-in token the local server requires on `/complete`.
+pub fn auth_page_html(state: &str) -> String {
     AUTH_PAGE
+        .replace("__STATE__", state)
         .replace("__API_KEY__", config::FIREBASE_API_KEY)
         .replace("__AUTH_DOMAIN__", config::FIREBASE_AUTH_DOMAIN)
         .replace("__PROJECT_ID__", config::FIREBASE_PROJECT_ID)
@@ -88,7 +90,7 @@ const AUTH_PAGE: &str = r#"<!doctype html>
     if (posted) return;
     posted = true;
     try {
-      await fetch('/complete', {
+      await fetch('/complete?state=__STATE__', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)

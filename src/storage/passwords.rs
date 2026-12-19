@@ -14,6 +14,13 @@ pub struct Credential {
     pub last_used: i64,
 }
 
+#[derive(Serialize, Clone)]
+pub struct CredentialSummary {
+    pub id: String,
+    pub origin: String,
+    pub username: String,
+}
+
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -92,7 +99,7 @@ pub fn import_csv(conn: &Connection, key: &[u8; 32], text: &str) -> Result<Impor
             }
             continue;
         };
-        if stored_password(&tx, key, &origin, username)?.is_some() {
+        if exists(&tx, &origin, username)? {
             summary.existing += 1;
         } else {
             save(&tx, key, &origin, username, password)?;
@@ -204,6 +211,26 @@ pub fn for_origin(conn: &Connection, key: &[u8; 32], origin: &str) -> Result<Vec
     )?;
     let rows = stmt.query_map(params![origin], row_to_enc)?;
     decrypt_rows(key, rows)
+}
+
+pub fn exists(conn: &Connection, origin: &str, username: &str) -> Result<bool> {
+    let mut stmt = conn
+        .prepare_cached("SELECT 1 FROM credentials WHERE origin = ?1 AND username = ?2 LIMIT 1")?;
+    Ok(stmt.exists(params![origin, username])?)
+}
+
+pub fn list_metadata(conn: &Connection) -> Result<Vec<CredentialSummary>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, origin, username FROM credentials ORDER BY origin ASC, username ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(CredentialSummary {
+            id: row.get(0)?,
+            origin: row.get(1)?,
+            username: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 pub fn list(conn: &Connection, key: &[u8; 32]) -> Result<Vec<Credential>> {
