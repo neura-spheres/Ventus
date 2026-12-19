@@ -597,4 +597,19 @@ mod tests {
             !html.contains("ctx.setTransform(dpr, 0, 0, dpr, 0, 0);\n  ctx.clearRect(0, 0, w, h);")
         );
     }
+
+    #[test]
+    fn download_progress_ring_contract_and_no_orphans() {
+        let html = chrome_html();
+        assert!(html.contains("@keyframes dl-ring-spin{"));
+        assert!(html.contains(".dl-pi-ring.indeterminate{animation:dl-ring-spin "));
+        assert!(
+            html.contains("html.reduce-motion .dl-pi-ring.indeterminate{animation:dl-ring-spin ")
+        );
+        assert!(html.contains("pathLength=\"100\" stroke-dasharray=\"100\""));
+        assert!(html.contains("function dlRowHtml(d)"));
+        assert!(html.contains("function dlIsChecking(d)"));
+        assert!(!html.contains(".dl-spin{"));
+        assert!(!html.contains(".dl-pi-state.active{"));
+    }
 }
