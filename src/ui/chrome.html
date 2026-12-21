@@ -885,7 +885,7 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
   border:none;background:transparent;color:var(--text-muted);
   cursor:pointer;transition:background var(--transition),color var(--transition),box-shadow var(--transition);
   flex-shrink:0;
-  margin-right:-3px;
+  margin-right:0;
 }
 .site-info-btn:hover{background:var(--bg-hover);color:var(--text)}
 .site-info-btn:active{background:var(--bg-active)}
@@ -3087,7 +3087,6 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
   text-align:left;
   overflow-x:hidden;
   overflow-y:auto;
-  isolation:isolate;
 }
 #http-warning-placeholder{position:absolute;top:0;right:0;bottom:0;left:var(--sidebar-w);display:none;align-items:center;justify-content:center;padding:32px clamp(18px,4.4vw,56px) 36px;background:#310707;color:#fff;z-index:7;pointer-events:auto;box-sizing:border-box}
 .http-warning-shell{width:min(720px,100%);display:flex;flex-direction:column;gap:18px}
@@ -4906,8 +4905,9 @@ html.transparent-glass{
   --glass-active-tab-shadow:inset 0 1px 0 rgba(255,255,255,0.15),0 1px 3px rgba(0,0,0,0.18);
   --glass-address-bg:rgba(0,0,0,0.28);
   --glass-address-border:rgba(255,255,255,0.12);
-  --glass-popup-bg:rgba(18,18,22,0.78);
+  --glass-popup-bg:rgba(26,26,30,0.74);
   --glass-popup-border:rgba(255,255,255,0.12);
+  --glass-popup-shadow:inset 0 1px 0 rgba(255,255,255,0.10),0 14px 36px rgba(0,0,0,0.48);
   --glass-text:#ffffff;
   --glass-text-muted:rgba(255,255,255,0.86);
   --glass-text-dim:rgba(255,255,255,0.76);
@@ -4925,8 +4925,9 @@ html.transparent-glass[data-theme="light"]{
   --glass-active-tab-shadow:0 1px 4px rgba(0,0,0,0.08);
   --glass-address-bg:rgba(255,255,255,0.56);
   --glass-address-border:rgba(0,0,0,0.10);
-  --glass-popup-bg:rgba(250,250,253,0.82);
+  --glass-popup-bg:rgba(249,249,252,0.80);
   --glass-popup-border:rgba(0,0,0,0.10);
+  --glass-popup-shadow:inset 0 1px 0 rgba(255,255,255,0.72),0 12px 30px rgba(0,0,0,0.16);
   --glass-text:#0f0f12;
   --glass-text-muted:rgba(15,15,18,0.82);
   --glass-text-dim:rgba(15,15,18,0.70);
@@ -4997,6 +4998,17 @@ html.transparent-glass #address-bar:not(:focus-within):not(.suggestions-open){
   --address-fill:var(--glass-address-bg);
   border-color:var(--glass-address-border);
 }
+html.transparent-glass #address-bar:focus-within:not(.suggestions-open){
+  --address-fill:var(--glass-popup-bg);
+  background:var(--glass-popup-bg);
+}
+html.transparent-glass #address-bar.suggestions-open,
+html.transparent-glass #address-bar.suggestions-open:focus-within{
+  --address-fill:var(--glass-popup-bg);
+  border-color:var(--glass-popup-border);
+  border-bottom-color:transparent;
+  background:var(--glass-popup-bg);
+}
 html.transparent-glass #bookmarks-bar{
   background:var(--glass-toolbar-bg);
   border-bottom-color:var(--glass-border);
@@ -5019,16 +5031,115 @@ html.transparent-glass #newtab-placeholder.nt-hide-background{
   background:var(--glass-newtab-bg);
 }
 html.transparent-glass #content-loading{
-  background:transparent;
+  left:var(--sidebar-w);
+  background:var(--glass-newtab-bg);
 }
-html.transparent-glass :is(#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#ctx-menu,#sb-ws-popover),
+html.transparent-glass :is(#url-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover),
 html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
   background:var(--glass-popup-bg);
   border-color:var(--glass-popup-border);
-  -webkit-backdrop-filter:blur(22px) saturate(140%);
-  backdrop-filter:blur(22px) saturate(140%);
+  box-shadow:var(--glass-popup-shadow);
+  -webkit-backdrop-filter:blur(28px) saturate(170%);
+  backdrop-filter:blur(28px) saturate(170%);
   --bg-hover:var(--soft-btn-bg-hover);
   --bg-active:var(--soft-btn-bg);
+}
+html.transparent-glass #url-suggestions{
+  border-top:0;
+  box-shadow:0 16px 36px rgba(0,0,0,0.42);
+}
+html.transparent-glass[data-theme="light"] #url-suggestions{
+  box-shadow:0 14px 30px rgba(0,0,0,0.14);
+}
+html.transparent-glass #url-suggestions .suggestion-item-icon{
+  background:var(--soft-btn-bg);
+}
+#popup-blur-stage{
+  position:fixed;
+  display:none;
+  overflow:hidden;
+  pointer-events:none;
+  z-index:195;
+  opacity:0;
+  transition:opacity 65ms ease;
+}
+#popup-blur-stage.instant{transition:none}
+#popup-blur-stage.visible{opacity:1}
+.settings-toggle.has-sub-open{border-bottom:none;padding-bottom:8px}
+.glass-opacity-control{
+  display:none;
+  padding:0 0 14px;
+  margin-top:-4px;
+  border-bottom:1px solid var(--border-subtle);
+}
+.glass-opacity-control.visible{display:block}
+.glass-opacity-head{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  margin-bottom:6px;
+}
+.glass-opacity-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.glass-opacity-label{font-size:12px;font-weight:500;color:var(--text-muted)}
+.glass-preset-group{display:inline-flex;align-items:center;gap:4px}
+.glass-preset-btn{
+  height:22px;padding:0 9px;border-radius:999px;
+  border:1px solid var(--border);background:var(--bg-hover);
+  color:var(--text-muted);font-size:11px;font-weight:600;
+  cursor:pointer;transition:background var(--transition),color var(--transition),border-color var(--transition);
+}
+.glass-preset-btn:hover{color:var(--text);background:var(--bg-active)}
+.glass-preset-btn.active{
+  background:var(--accent-dim);color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,transparent);
+}
+.glass-opacity-scale{
+  display:flex;justify-content:space-between;font-size:10px;color:var(--text-dim);margin-top:3px;
+}
+.popup-blur-tile{
+  position:absolute;
+  overflow:hidden;
+  pointer-events:none;
+}
+.popup-blur-img{
+  position:absolute;
+  inset:-56px;
+  background-repeat:no-repeat;
+  filter:blur(22px) saturate(160%);
+  pointer-events:none;
+  will-change:opacity;
+}
+#popup-blur-stage[data-source="chrome"] .popup-blur-tile{
+  background:#14161b;
+}
+[data-theme="light"] #popup-blur-stage[data-source="chrome"] .popup-blur-tile{
+  background:#e9ebf0;
+}
+html.transparent-glass #settings-overlay{
+  background:rgba(0,0,0,0.34);
+}
+html.transparent-glass[data-theme="light"] #settings-overlay{
+  background:rgba(15,15,20,0.16);
+}
+html.transparent-glass #settings-panel{
+  background:transparent;
+  border-color:var(--glass-border);
+}
+html.transparent-glass .settings-nav{
+  background:color-mix(in srgb,var(--modal-bg-2) 48%,var(--glass-sidebar-bg));
+  border-right-color:var(--glass-border);
+  -webkit-backdrop-filter:blur(28px) saturate(170%);
+  backdrop-filter:blur(28px) saturate(170%);
+  --text:var(--glass-text);
+  --text-muted:var(--glass-text-muted);
+  --text-dim:var(--glass-text-dim);
+  text-shadow:var(--glass-text-shadow);
+}
+html.transparent-glass .settings-nav-item:hover{
+  background:var(--soft-btn-bg-hover);
+}
+html.transparent-glass .settings-nav-item.active{
+  background:color-mix(in srgb,var(--accent) 18%,transparent);
+}
+html.transparent-glass .settings-main{
+  background:var(--modal-bg);
 }
 html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-background{
   --nt-hero-text:#141417;
@@ -5184,20 +5295,6 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
 </div>
 <div id="bookmarks-bar"></div>
 </div>
-<div id="url-suggestions" class="suggestions-panel"></div>
-<div id="site-info-popover"></div>
-<div id="perm-prompt" role="dialog" aria-labelledby="perm-prompt-title" aria-describedby="perm-prompt-body">
-  <div class="perm-prompt-head">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-    <span class="perm-prompt-title" id="perm-prompt-title">Allow notifications?</span>
-    <button type="button" class="perm-prompt-close" aria-label="Dismiss permission request" onclick="decidePermission('dismiss')">&times;</button>
-  </div>
-  <div class="perm-prompt-body" id="perm-prompt-body"><span class="perm-prompt-host" id="perm-prompt-host"></span> <span id="perm-prompt-what"></span></div>
-  <div class="perm-prompt-actions">
-    <button class="perm-prompt-btn" onclick="decidePermission('block')">Block</button>
-    <button class="perm-prompt-btn primary" onclick="decidePermission('allow')">Allow</button>
-  </div>
-</div>
 <div id="native-dialog" role="dialog" aria-modal="true" aria-labelledby="nd-title" aria-describedby="nd-body" onkeydown="handleNativeDialogKey(event)">
   <div class="nd-head">
     <div class="nd-title-wrap">
@@ -5248,6 +5345,249 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
   <button class="find-btn" onclick="closeFindBar(true)" title="Close">
     <svg class="x-ico" width="15" height="15" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
   </button>
+</div>
+
+<!-- ZOOM TOAST -->
+<div id="zoom-toast"><span class="zoom-toast-val" id="zoom-toast-val">100%</span></div>
+
+<!-- SIDEBAR -->
+<div id="sidebar">
+
+  <!-- Brand: wordmark (expanded) / icon (collapsed) + new tab -->
+  <div class="sidebar-brand">
+    <div class="sidebar-brand-left" onclick="send('NewTab')" title="New tab">
+      <img class="sidebar-brand-logo" src="__LOGO_URL__" alt="Ventus">
+      <img class="sidebar-brand-wordmark wm-dark" src="__LOGO_TEXT_WHITE__" alt="Ventus">
+      <img class="sidebar-brand-wordmark wm-light" src="__LOGO_TEXT_BLACK__" alt="Ventus">
+    </div>
+    <button class="sidebar-brand-add" onclick="openNewTabSpotlight()" title="New tab (Ctrl+T)">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14m-7-7h14"/></svg>
+    </button>
+  </div>
+
+  <!-- Tab pages viewport — clips animated slide -->
+  <div class="sb-viewport">
+    <div class="sb-page" id="sb-page">
+      <!-- populated by renderTabs() -->
+    </div>
+  </div>
+
+  <!-- Bottom bar: history | workspace dots | new tab -->
+  <div class="sb-bottom">
+    <button class="sb-bottom-btn" id="sb-history-btn" onclick="toggleHistoryPanel(event,'sidebar')" title="History">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+    </button>
+    <div class="sb-ws-nav">
+      <button class="sb-ws-nav-btn" id="sb-ws-prev" onclick="prevWorkspace()" title="Previous workspace">
+        <svg width="6" height="10" viewBox="0 0 6 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 1 L1 5 L5 9"/></svg>
+      </button>
+      <div class="sb-ws-dots" id="sb-ws-dots" onwheel="scrollWsDots(event)">
+        <!-- populated by renderWorkspaces() -->
+      </div>
+      <button class="sb-ws-nav-btn" id="sb-ws-next" onclick="nextWorkspace()" title="Next workspace">
+        <svg width="6" height="10" viewBox="0 0 6 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1 L5 5 L1 9"/></svg>
+      </button>
+    </div>
+    <button class="sb-bottom-btn" onclick="openWorkspaceModal()" title="New workspace">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+    </button>
+  </div>
+
+  <!-- Compact bottom: single workspace button → switcher modal -->
+  <div class="sb-bottom-compact">
+    <button class="sb-ws-compact-btn" id="sb-ws-compact-btn" onclick="openWsSwitcher()" title="Workspaces">
+      <span class="sb-ws-compact-avatar" id="sb-ws-compact-avatar"></span>
+    </button>
+  </div>
+
+</div>
+
+<div id="sidebar-float-trigger"><div id="sidebar-pill"></div></div>
+<div id="sidebar-float-backdrop" onclick="hideFloatingSidebar(true)"></div>
+
+<div id="workspace-modal" onclick="handleWorkspaceModalClick(event)">
+  <div class="workspace-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-modal-title">
+    <div class="workspace-dialog-head">
+      <div class="workspace-dialog-title" id="workspace-modal-title">New workspace</div>
+      <button class="workspace-dialog-close" onclick="closeWorkspaceModal()" title="Close">
+        <svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
+      </button>
+    </div>
+    <form class="workspace-form" onsubmit="submitWorkspaceModal(event)">
+      <div class="workspace-field" id="ws-icon-field">
+        <label>Icon</label>
+        <div class="ws-emoji-row">
+          <div class="ws-emoji-preview" id="ws-emoji-preview"></div>
+          <div class="ws-emoji-grid" id="ws-emoji-grid"></div>
+        </div>
+      </div>
+      <div class="workspace-field">
+        <label>Color theme</label>
+        <div class="ws-color-row">
+          <div class="ws-color-preview" id="ws-color-preview"></div>
+          <div class="ws-color-main">
+            <div class="ws-color-swatches" id="ws-color-swatches">
+              <button type="button" class="ws-color-opt" data-color="#8b5cf6" style="--swatch-rgb:139,92,246" onclick="selectWsColor('#8b5cf6',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#6366f1" style="--swatch-rgb:99,102,241" onclick="selectWsColor('#6366f1',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#3b82f6" style="--swatch-rgb:59,130,246" onclick="selectWsColor('#3b82f6',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#0ea5e9" style="--swatch-rgb:14,165,233" onclick="selectWsColor('#0ea5e9',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#06b6d4" style="--swatch-rgb:6,182,212" onclick="selectWsColor('#06b6d4',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#14b8a6" style="--swatch-rgb:20,184,166" onclick="selectWsColor('#14b8a6',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#10b981" style="--swatch-rgb:16,185,129" onclick="selectWsColor('#10b981',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#22c55e" style="--swatch-rgb:34,197,94" onclick="selectWsColor('#22c55e',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#84cc16" style="--swatch-rgb:132,204,22" onclick="selectWsColor('#84cc16',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#eab308" style="--swatch-rgb:234,179,8" onclick="selectWsColor('#eab308',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#f59e0b" style="--swatch-rgb:245,158,11" onclick="selectWsColor('#f59e0b',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#f97316" style="--swatch-rgb:249,115,22" onclick="selectWsColor('#f97316',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#ef4444" style="--swatch-rgb:239,68,68" onclick="selectWsColor('#ef4444',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#f43f5e" style="--swatch-rgb:244,63,94" onclick="selectWsColor('#f43f5e',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#ec4899" style="--swatch-rgb:236,72,153" onclick="selectWsColor('#ec4899',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#d946ef" style="--swatch-rgb:217,70,239" onclick="selectWsColor('#d946ef',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#a855f7" style="--swatch-rgb:168,85,247" onclick="selectWsColor('#a855f7',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#64748b" style="--swatch-rgb:100,116,139" onclick="selectWsColor('#64748b',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#6b7280" style="--swatch-rgb:107,114,128" onclick="selectWsColor('#6b7280',true)"></button>
+              <button type="button" class="ws-color-opt" data-color="#71717a" style="--swatch-rgb:113,113,122" onclick="selectWsColor('#71717a',true)"></button>
+            </div>
+            <input type="color" id="ws-color-input" value="#8b5cf6" oninput="selectWsColor(this.value,true)">
+          </div>
+        </div>
+      </div>
+      <div class="workspace-field">
+        <label for="workspace-name-input">Name</label>
+        <input id="workspace-name-input" type="text" maxlength="48" autocomplete="off" placeholder="Design, research, client work">
+      </div>
+      <div class="workspace-error" id="workspace-name-error"></div>
+      <div class="workspace-field workspace-check-row" id="workspace-incognito-row">
+        <input type="checkbox" id="workspace-incognito-check">
+        <label for="workspace-incognito-check">Incognito <span class="ws-check-hint">(no history)</span></label>
+      </div>
+      <div class="workspace-actions">
+        <button class="workspace-btn" type="button" onclick="closeWorkspaceModal()">Cancel</button>
+        <button class="workspace-btn workspace-btn-primary" type="submit">
+          <span id="workspace-submit-label">Create</span>
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="workspace-delete-modal" onclick="handleWorkspaceDeleteModalClick(event)">
+  <div class="delete-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-delete-title">
+    <div class="delete-icon">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+    </div>
+    <div class="delete-title" id="workspace-delete-title">Delete workspace?</div>
+    <div class="delete-copy">This will close every tab in <strong id="workspace-delete-name">this workspace</strong>. You cannot undo this.</div>
+    <div class="delete-actions">
+      <button class="delete-btn" id="workspace-delete-cancel" onclick="closeWorkspaceDeleteModal()">Cancel</button>
+      <button class="delete-btn delete-btn-danger" id="workspace-delete-confirm" onclick="confirmWorkspaceDelete()">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- CONTENT AREA -->
+<div id="content-area">
+  <button id="media-download" type="button" aria-label="Download media" hidden>
+    <span class="media-face">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 2v8.5M4 6.75l4 4 4-4"/><path d="M3 14h10"/>
+      </svg>
+    </span>
+  </button>
+  <div id="newtab-placeholder">
+    <div id="newtab-bg"></div>
+    <div class="newtab-shell">
+      <div class="newtab-top">
+        <div class="newtab-brand">
+          <img class="newtab-logo" src="__LOGO_URL__" alt="">
+          <span>Ventus</span>
+        </div>
+        <div class="newtab-top-actions">
+          <div class="newtab-date" id="newtab-date">Today</div>
+          <button class="newtab-settings-btn" onclick="send('Navigate',{url:'neura://apps'})" title="Apps">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+          </button>
+          <button class="newtab-settings-btn" onclick="openSettings('newtab')" title="New tab settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 1.98l.06.06a2.15 2.15 0 1 1-3.04 3.04l-.06-.06a1.8 1.8 0 0 0-1.98-.36 1.8 1.8 0 0 0-1.09 1.65V21.5a2.15 2.15 0 1 1-4.3 0v-.09A1.8 1.8 0 0 0 8.26 19.8a1.8 1.8 0 0 0-1.98.36l-.06.06a2.15 2.15 0 1 1-3.04-3.04l.06-.06A1.8 1.8 0 0 0 3.6 15a1.8 1.8 0 0 0-1.65-1.09H1.86a2.15 2.15 0 1 1 0-4.3h.09A1.8 1.8 0 0 0 3.6 8.52a1.8 1.8 0 0 0-.36-1.98l-.06-.06a2.15 2.15 0 1 1 3.04-3.04l.06.06a1.8 1.8 0 0 0 1.98.36 1.8 1.8 0 0 0 1.09-1.65V2.12a2.15 2.15 0 1 1 4.3 0v.09a1.8 1.8 0 0 0 1.09 1.65 1.8 1.8 0 0 0 1.98-.36l.06-.06a2.15 2.15 0 1 1 3.04 3.04l-.06.06a1.8 1.8 0 0 0-.36 1.98 1.8 1.8 0 0 0 1.65 1.09h.09a2.15 2.15 0 1 1 0 4.3h-.09A1.8 1.8 0 0 0 19.4 15Z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="newtab-hero">
+        <div id="newtab-clock" aria-live="off">12:00</div>
+        <div class="newtab-greeting" id="newtab-greeting">Good afternoon</div>
+        <div class="newtab-sub" id="newtab-sub">Search, jump back in, or catch up on Neura Feed.</div>
+        <div class="newtab-search-wrap">
+          <div class="newtab-search">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--nt-muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input id="newtab-input" placeholder="Search the web"
+              onkeydown="handleNewtabKey(event)"
+              oninput="handleNewtabInput(event)"
+              onfocus="handleNewtabFocus()"
+              onblur="handleNewtabBlur()">
+            <img id="newtab-search-logo" src="__LOGO_URL__" alt="">
+          </div>
+          <div id="newtab-suggestions" class="suggestions-panel"></div>
+        </div>
+        <div class="newtab-shortcuts" id="newtab-shortcuts"></div>
+      </div>
+      <div class="newtab-feed">
+        <div class="newtab-feed-head">
+          <div class="newtab-feed-title">Latest from Neura Feed</div>
+          <div class="newtab-feed-actions">
+            <button class="newtab-feed-btn" data-more-feed>See more</button>
+            <button class="newtab-feed-btn" data-refresh-feed>Refresh</button>
+          </div>
+        </div>
+        <div class="newtab-feed-main" id="newtab-feed-main"></div>
+      </div>
+    </div>
+  </div>
+  <div id="http-warning-placeholder">
+    <div class="http-warning-shell">
+      <div class="http-warning-mark">!</div>
+      <div class="http-warning-title">This site is not available over HTTPS</div>
+      <div class="http-warning-copy">Ventus upgraded this page to HTTPS first. You can keep browsing safely somewhere else, or continue to the unencrypted HTTP version.</div>
+      <div class="http-warning-url" id="http-warning-url"></div>
+      <div class="http-warning-actions">
+        <button class="http-warning-btn primary" onclick="send('Navigate',{url:'neura://newtab'})">Go back</button>
+        <button class="http-warning-btn" onclick="continueHttpWarning()">Continue to HTTP</button>
+      </div>
+    </div>
+  </div>
+  <div id="error-placeholder">
+    <div class="error-brand"><img src="__LOGO_URL__" alt=""><span>Ventus</span></div>
+    <div class="error-shell">
+      <svg class="error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19a4.5 4.5 0 0 0 .9-8.9 6 6 0 0 0-11.4-1.6A4 4 0 0 0 6 19"/><path d="M3 3l18 18"/></svg>
+      <h1 class="error-title" id="error-title">Hmm... can't reach this page</h1>
+      <p class="error-copy"><span id="error-copy-main">The page at </span><span class="error-url" id="error-url"></span><span id="error-copy-tail"> might be down, or it may have moved to a new address.</span></p>
+      <p class="error-copy" id="error-copy-sub">Check your connection and the address, then try again.</p>
+      <div class="error-code" id="error-code"></div>
+      <div class="error-actions">
+        <button class="error-btn primary" id="error-primary" onclick="errorPrimaryAction()">Try again</button>
+        <button class="error-btn" onclick="send('Back')">Go back</button>
+      </div>
+    </div>
+  </div>
+  <div id="apps-placeholder"></div>
+  <div id="content-loading"><div class="content-spinner loading-dots" aria-hidden="true"><span></span><span></span><span></span></div></div>
+  <div id="content-blur"></div>
+</div>
+
+<div id="popup-blur-stage" aria-hidden="true"></div>
+<div id="context-menu"></div>
+<div id="url-suggestions" class="suggestions-panel"></div>
+<div id="site-info-popover"></div>
+<div id="perm-prompt" role="dialog" aria-labelledby="perm-prompt-title" aria-describedby="perm-prompt-body">
+  <div class="perm-prompt-head">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+    <span class="perm-prompt-title" id="perm-prompt-title">Allow notifications?</span>
+    <button type="button" class="perm-prompt-close" aria-label="Dismiss permission request" onclick="decidePermission('dismiss')">&times;</button>
+  </div>
+  <div class="perm-prompt-body" id="perm-prompt-body"><span class="perm-prompt-host" id="perm-prompt-host"></span> <span id="perm-prompt-what"></span></div>
+  <div class="perm-prompt-actions">
+    <button class="perm-prompt-btn" onclick="decidePermission('block')">Block</button>
+    <button class="perm-prompt-btn primary" onclick="decidePermission('allow')">Allow</button>
+  </div>
 </div>
 
 <!-- DOWNLOAD PANEL -->
@@ -5421,67 +5761,6 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
   </div>
 </div>
 
-<!-- ZOOM TOAST -->
-<div id="zoom-toast"><span class="zoom-toast-val" id="zoom-toast-val">100%</span></div>
-
-<!-- CONTEXT MENU -->
-<div id="context-menu"></div>
-
-<!-- SIDEBAR -->
-<div id="sidebar">
-
-  <!-- Brand: wordmark (expanded) / icon (collapsed) + new tab -->
-  <div class="sidebar-brand">
-    <div class="sidebar-brand-left" onclick="send('NewTab')" title="New tab">
-      <img class="sidebar-brand-logo" src="__LOGO_URL__" alt="Ventus">
-      <img class="sidebar-brand-wordmark wm-dark" src="__LOGO_TEXT_WHITE__" alt="Ventus">
-      <img class="sidebar-brand-wordmark wm-light" src="__LOGO_TEXT_BLACK__" alt="Ventus">
-    </div>
-    <button class="sidebar-brand-add" onclick="openNewTabSpotlight()" title="New tab (Ctrl+T)">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14m-7-7h14"/></svg>
-    </button>
-  </div>
-
-  <!-- Tab pages viewport — clips animated slide -->
-  <div class="sb-viewport">
-    <div class="sb-page" id="sb-page">
-      <!-- populated by renderTabs() -->
-    </div>
-  </div>
-
-  <!-- Bottom bar: history | workspace dots | new tab -->
-  <div class="sb-bottom">
-    <button class="sb-bottom-btn" id="sb-history-btn" onclick="toggleHistoryPanel(event,'sidebar')" title="History">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-    </button>
-    <div class="sb-ws-nav">
-      <button class="sb-ws-nav-btn" id="sb-ws-prev" onclick="prevWorkspace()" title="Previous workspace">
-        <svg width="6" height="10" viewBox="0 0 6 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 1 L1 5 L5 9"/></svg>
-      </button>
-      <div class="sb-ws-dots" id="sb-ws-dots" onwheel="scrollWsDots(event)">
-        <!-- populated by renderWorkspaces() -->
-      </div>
-      <button class="sb-ws-nav-btn" id="sb-ws-next" onclick="nextWorkspace()" title="Next workspace">
-        <svg width="6" height="10" viewBox="0 0 6 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1 L5 5 L1 9"/></svg>
-      </button>
-    </div>
-    <button class="sb-bottom-btn" onclick="openWorkspaceModal()" title="New workspace">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-    </button>
-  </div>
-
-  <!-- Compact bottom: single workspace button → switcher modal -->
-  <div class="sb-bottom-compact">
-    <button class="sb-ws-compact-btn" id="sb-ws-compact-btn" onclick="openWsSwitcher()" title="Workspaces">
-      <span class="sb-ws-compact-avatar" id="sb-ws-compact-avatar"></span>
-    </button>
-  </div>
-
-</div>
-
-<div id="sidebar-float-trigger"><div id="sidebar-pill"></div></div>
-<div id="sidebar-float-backdrop" onclick="hideFloatingSidebar(true)"></div>
-
 <!-- Workspace dot hover popover -->
 <div id="sb-ws-popover" class="sb-ws-popover" onmouseenter="keepWsPop()" onmouseleave="hideWsPop()">
   <div class="sb-ws-pop-head">
@@ -5521,174 +5800,6 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
       New workspace
     </button>
   </div>
-</div>
-
-<div id="workspace-modal" onclick="handleWorkspaceModalClick(event)">
-  <div class="workspace-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-modal-title">
-    <div class="workspace-dialog-head">
-      <div class="workspace-dialog-title" id="workspace-modal-title">New workspace</div>
-      <button class="workspace-dialog-close" onclick="closeWorkspaceModal()" title="Close">
-        <svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
-      </button>
-    </div>
-    <form class="workspace-form" onsubmit="submitWorkspaceModal(event)">
-      <div class="workspace-field" id="ws-icon-field">
-        <label>Icon</label>
-        <div class="ws-emoji-row">
-          <div class="ws-emoji-preview" id="ws-emoji-preview"></div>
-          <div class="ws-emoji-grid" id="ws-emoji-grid"></div>
-        </div>
-      </div>
-      <div class="workspace-field">
-        <label>Color theme</label>
-        <div class="ws-color-row">
-          <div class="ws-color-preview" id="ws-color-preview"></div>
-          <div class="ws-color-main">
-            <div class="ws-color-swatches" id="ws-color-swatches">
-              <button type="button" class="ws-color-opt" data-color="#8b5cf6" style="--swatch-rgb:139,92,246" onclick="selectWsColor('#8b5cf6',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#6366f1" style="--swatch-rgb:99,102,241" onclick="selectWsColor('#6366f1',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#3b82f6" style="--swatch-rgb:59,130,246" onclick="selectWsColor('#3b82f6',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#0ea5e9" style="--swatch-rgb:14,165,233" onclick="selectWsColor('#0ea5e9',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#06b6d4" style="--swatch-rgb:6,182,212" onclick="selectWsColor('#06b6d4',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#14b8a6" style="--swatch-rgb:20,184,166" onclick="selectWsColor('#14b8a6',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#10b981" style="--swatch-rgb:16,185,129" onclick="selectWsColor('#10b981',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#22c55e" style="--swatch-rgb:34,197,94" onclick="selectWsColor('#22c55e',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#84cc16" style="--swatch-rgb:132,204,22" onclick="selectWsColor('#84cc16',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#eab308" style="--swatch-rgb:234,179,8" onclick="selectWsColor('#eab308',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#f59e0b" style="--swatch-rgb:245,158,11" onclick="selectWsColor('#f59e0b',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#f97316" style="--swatch-rgb:249,115,22" onclick="selectWsColor('#f97316',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#ef4444" style="--swatch-rgb:239,68,68" onclick="selectWsColor('#ef4444',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#f43f5e" style="--swatch-rgb:244,63,94" onclick="selectWsColor('#f43f5e',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#ec4899" style="--swatch-rgb:236,72,153" onclick="selectWsColor('#ec4899',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#d946ef" style="--swatch-rgb:217,70,239" onclick="selectWsColor('#d946ef',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#a855f7" style="--swatch-rgb:168,85,247" onclick="selectWsColor('#a855f7',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#64748b" style="--swatch-rgb:100,116,139" onclick="selectWsColor('#64748b',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#6b7280" style="--swatch-rgb:107,114,128" onclick="selectWsColor('#6b7280',true)"></button>
-              <button type="button" class="ws-color-opt" data-color="#71717a" style="--swatch-rgb:113,113,122" onclick="selectWsColor('#71717a',true)"></button>
-            </div>
-            <input type="color" id="ws-color-input" value="#8b5cf6" oninput="selectWsColor(this.value,true)">
-          </div>
-        </div>
-      </div>
-      <div class="workspace-field">
-        <label for="workspace-name-input">Name</label>
-        <input id="workspace-name-input" type="text" maxlength="48" autocomplete="off" placeholder="Design, research, client work">
-      </div>
-      <div class="workspace-error" id="workspace-name-error"></div>
-      <div class="workspace-field workspace-check-row" id="workspace-incognito-row">
-        <input type="checkbox" id="workspace-incognito-check">
-        <label for="workspace-incognito-check">Incognito <span class="ws-check-hint">(no history)</span></label>
-      </div>
-      <div class="workspace-actions">
-        <button class="workspace-btn" type="button" onclick="closeWorkspaceModal()">Cancel</button>
-        <button class="workspace-btn workspace-btn-primary" type="submit">
-          <span id="workspace-submit-label">Create</span>
-        </button>
-      </div>
-    </form>
-  </div>
-</div>
-
-<div id="workspace-delete-modal" onclick="handleWorkspaceDeleteModalClick(event)">
-  <div class="delete-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-delete-title">
-    <div class="delete-icon">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-    </div>
-    <div class="delete-title" id="workspace-delete-title">Delete workspace?</div>
-    <div class="delete-copy">This will close every tab in <strong id="workspace-delete-name">this workspace</strong>. You cannot undo this.</div>
-    <div class="delete-actions">
-      <button class="delete-btn" id="workspace-delete-cancel" onclick="closeWorkspaceDeleteModal()">Cancel</button>
-      <button class="delete-btn delete-btn-danger" id="workspace-delete-confirm" onclick="confirmWorkspaceDelete()">Delete</button>
-    </div>
-  </div>
-</div>
-
-<!-- CONTENT AREA -->
-<div id="content-area">
-  <button id="media-download" type="button" aria-label="Download media" hidden>
-    <span class="media-face">
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M8 2v8.5M4 6.75l4 4 4-4"/><path d="M3 14h10"/>
-      </svg>
-    </span>
-  </button>
-  <div id="newtab-placeholder">
-    <div id="newtab-bg"></div>
-    <div class="newtab-shell">
-      <div class="newtab-top">
-        <div class="newtab-brand">
-          <img class="newtab-logo" src="__LOGO_URL__" alt="">
-          <span>Ventus</span>
-        </div>
-        <div class="newtab-top-actions">
-          <div class="newtab-date" id="newtab-date">Today</div>
-          <button class="newtab-settings-btn" onclick="send('Navigate',{url:'neura://apps'})" title="Apps">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
-          </button>
-          <button class="newtab-settings-btn" onclick="openSettings('newtab')" title="New tab settings">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.5A3.5 3.5 0 1 0 12 8a3.5 3.5 0 0 0 0 7.5Z"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 1.98l.06.06a2.15 2.15 0 1 1-3.04 3.04l-.06-.06a1.8 1.8 0 0 0-1.98-.36 1.8 1.8 0 0 0-1.09 1.65V21.5a2.15 2.15 0 1 1-4.3 0v-.09A1.8 1.8 0 0 0 8.26 19.8a1.8 1.8 0 0 0-1.98.36l-.06.06a2.15 2.15 0 1 1-3.04-3.04l.06-.06A1.8 1.8 0 0 0 3.6 15a1.8 1.8 0 0 0-1.65-1.09H1.86a2.15 2.15 0 1 1 0-4.3h.09A1.8 1.8 0 0 0 3.6 8.52a1.8 1.8 0 0 0-.36-1.98l-.06-.06a2.15 2.15 0 1 1 3.04-3.04l.06.06a1.8 1.8 0 0 0 1.98.36 1.8 1.8 0 0 0 1.09-1.65V2.12a2.15 2.15 0 1 1 4.3 0v.09a1.8 1.8 0 0 0 1.09 1.65 1.8 1.8 0 0 0 1.98-.36l.06-.06a2.15 2.15 0 1 1 3.04 3.04l-.06.06a1.8 1.8 0 0 0-.36 1.98 1.8 1.8 0 0 0 1.65 1.09h.09a2.15 2.15 0 1 1 0 4.3h-.09A1.8 1.8 0 0 0 19.4 15Z"/></svg>
-          </button>
-        </div>
-      </div>
-      <div class="newtab-hero">
-        <div id="newtab-clock" aria-live="off">12:00</div>
-        <div class="newtab-greeting" id="newtab-greeting">Good afternoon</div>
-        <div class="newtab-sub" id="newtab-sub">Search, jump back in, or catch up on Neura Feed.</div>
-        <div class="newtab-search-wrap">
-          <div class="newtab-search">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--nt-muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-            <input id="newtab-input" placeholder="Search the web"
-              onkeydown="handleNewtabKey(event)"
-              oninput="handleNewtabInput(event)"
-              onfocus="handleNewtabFocus()"
-              onblur="handleNewtabBlur()">
-            <img id="newtab-search-logo" src="__LOGO_URL__" alt="">
-          </div>
-          <div id="newtab-suggestions" class="suggestions-panel"></div>
-        </div>
-        <div class="newtab-shortcuts" id="newtab-shortcuts"></div>
-      </div>
-      <div class="newtab-feed">
-        <div class="newtab-feed-head">
-          <div class="newtab-feed-title">Latest from Neura Feed</div>
-          <div class="newtab-feed-actions">
-            <button class="newtab-feed-btn" data-more-feed>See more</button>
-            <button class="newtab-feed-btn" data-refresh-feed>Refresh</button>
-          </div>
-        </div>
-        <div class="newtab-feed-main" id="newtab-feed-main"></div>
-      </div>
-    </div>
-  </div>
-  <div id="http-warning-placeholder">
-    <div class="http-warning-shell">
-      <div class="http-warning-mark">!</div>
-      <div class="http-warning-title">This site is not available over HTTPS</div>
-      <div class="http-warning-copy">Ventus upgraded this page to HTTPS first. You can keep browsing safely somewhere else, or continue to the unencrypted HTTP version.</div>
-      <div class="http-warning-url" id="http-warning-url"></div>
-      <div class="http-warning-actions">
-        <button class="http-warning-btn primary" onclick="send('Navigate',{url:'neura://newtab'})">Go back</button>
-        <button class="http-warning-btn" onclick="continueHttpWarning()">Continue to HTTP</button>
-      </div>
-    </div>
-  </div>
-  <div id="error-placeholder">
-    <div class="error-brand"><img src="__LOGO_URL__" alt=""><span>Ventus</span></div>
-    <div class="error-shell">
-      <svg class="error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19a4.5 4.5 0 0 0 .9-8.9 6 6 0 0 0-11.4-1.6A4 4 0 0 0 6 19"/><path d="M3 3l18 18"/></svg>
-      <h1 class="error-title" id="error-title">Hmm... can't reach this page</h1>
-      <p class="error-copy"><span id="error-copy-main">The page at </span><span class="error-url" id="error-url"></span><span id="error-copy-tail"> might be down, or it may have moved to a new address.</span></p>
-      <p class="error-copy" id="error-copy-sub">Check your connection and the address, then try again.</p>
-      <div class="error-code" id="error-code"></div>
-      <div class="error-actions">
-        <button class="error-btn primary" id="error-primary" onclick="errorPrimaryAction()">Try again</button>
-        <button class="error-btn" onclick="send('Back')">Go back</button>
-      </div>
-    </div>
-  </div>
-  <div id="apps-placeholder"></div>
-  <div id="content-loading"><div class="content-spinner loading-dots" aria-hidden="true"><span></span><span></span><span></span></div></div>
-  <div id="content-blur"></div>
 </div>
 
 <!-- ADD APP MODAL -->
@@ -6093,12 +6204,31 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
           </div>
           <div class="toggle-switch" id="toggle-workspace-glow" onclick="toggleSetting('workspace_glow')"></div>
         </div>
-        <div class="settings-toggle">
+        <div class="settings-toggle" id="setting-row-transparent-glass">
           <div class="settings-toggle-info">
             <div class="toggle-title">Transparent glass <span class="toggle-badge">Experimental</span></div>
-            <div class="toggle-desc">Experimental: Apply a translucent frosted glass effect to the browser chrome on Windows 11. Appearance and contrast may vary depending on what is behind the window.</div>
+            <div class="toggle-desc">Apply a translucent frosted glass effect to Ventus on Windows 11. Appearance and contrast may vary depending on what is behind the window.</div>
           </div>
           <div class="toggle-switch" id="toggle-transparent-glass" onclick="toggleSetting('transparent_glass')"></div>
+        </div>
+        <div class="glass-opacity-control" id="glass-opacity-control">
+          <div class="glass-opacity-head">
+            <div class="glass-opacity-left">
+              <span class="glass-opacity-label">Glass opacity</span>
+              <div class="glass-preset-group" role="group" aria-label="Glass opacity presets">
+                <button type="button" class="glass-preset-btn" id="glass-preset-clear" onclick="applyGlassOpacitySetting(22)">Clear</button>
+                <button type="button" class="glass-preset-btn" id="glass-preset-acrylic" onclick="applyGlassOpacitySetting(72)">Acrylic</button>
+              </div>
+            </div>
+            <span id="glass-opacity-display" style="font-weight:650;color:var(--accent);font-size:13px">22%</span>
+          </div>
+          <input type="range" id="glass-opacity-slider" min="0" max="100" step="1" value="22"
+            style="width:100%;accent-color:var(--accent);cursor:pointer;margin-top:2px"
+            oninput="onGlassOpacityInput(this.value)"
+            onchange="applyGlassOpacitySetting(this.value)">
+          <div class="glass-opacity-scale">
+            <span>0%</span><span>Clear (22%)</span><span>Acrylic (72%)</span><span>100%</span>
+          </div>
         </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
@@ -7417,10 +7547,17 @@ function resolveOverlayBorderRgb(cs) {
   let [r, g, bl, a] = b;
   if (a < 0.995) {
     const bg = parseCssRgba(cs.backgroundColor);
-    if (!bg || bg[3] < 0.995) return null;
-    r = r * a + bg[0] * (1 - a);
-    g = g * a + bg[1] * (1 - a);
-    bl = bl * a + bg[2] * (1 - a);
+    if (!bg || bg[3] <= 0.01) return null;
+    let [sr, sg, sb, sa] = bg;
+    if (sa < 0.995) {
+      const base = effectiveTheme() === 'light' ? 245 : 20;
+      sr = sr * sa + base * (1 - sa);
+      sg = sg * sa + base * (1 - sa);
+      sb = sb * sa + base * (1 - sa);
+    }
+    r = r * a + sr * (1 - a);
+    g = g * a + sg * (1 - a);
+    bl = bl * a + sb * (1 - a);
   }
   const ri = Math.max(0, Math.min(255, Math.round(r)));
   const gi = Math.max(0, Math.min(255, Math.round(g)));
@@ -7543,12 +7680,248 @@ function setChromeOverlayForEl(owner, el, opts = {}) {
     : (parseFloat(cs.borderBottomLeftRadius) || parseFloat(cs.borderTopLeftRadius) || 0);
   const border_rgb = resolveOverlayBorderRgb(cs);
   setChromeOverlay(owner, { x, y, width, height, radius, flat_top: !!opts.flatTop, border_rgb, corner_alpha });
+  if (GLASS_BLUR_OWNERS.has(owner)) {
+    const isAnchoredWs = owner !== 'workspace-switcher'
+      || !!el.closest('#ws-switcher-modal')?.classList.contains('anchored');
+    if (isAnchoredWs) {
+      _popupBlurRects.set(owner, { x, y, width, height, radius, flat_top: !!opts.flatTop });
+      requestPopupContentBlur(false);
+    } else if (_popupBlurRects.delete(owner)) {
+      if (!_popupBlurRects.size && !isChromeRenderedPage()) clearAllPopupBlur(false);
+      else syncPopupBlurStage();
+    }
+  }
 }
 
 function clearChromeOverlay(owner) {
   _cancelOverlayAnim(owner);
   setChromeOverlay(owner, null);
+  if (_popupBlurRects.delete(owner)) {
+    if (!_popupBlurRects.size && !isChromeRenderedPage()) clearAllPopupBlur(false);
+    else syncPopupBlurStage();
+  }
 }
+
+const GLASS_BLUR_OWNERS = new Set([
+  'suggestions', 'more-menu', 'downloads', 'history', 'site-info', 'permission',
+  'adblock', 'translate', 'zoom-modal', 'bookmark-folder',
+  'bookmark-overflow', 'context-menu', 'page-context-menu',
+  'workspace-popover', 'workspace-switcher',
+]);
+const _popupBlurRects = new Map();
+let _popupBlurDataUrl = '';
+let _popupBlurFromChrome = false;
+let _popupBlurInFlight = false;
+let _popupBlurInFlightAt = 0;
+let _popupBlurTabKey = '';
+let _popupBlurCapturedAt = 0;
+let _chromeBlurPreWarmTimer = 0;
+const POPUP_BLUR_PRECAPTURE_TTL = 1800;
+const POPUP_BLUR_INFLIGHT_TIMEOUT = 2500;
+
+function isPopupBlurInFlight() {
+  if (_popupBlurInFlight && Date.now() - _popupBlurInFlightAt > POPUP_BLUR_INFLIGHT_TIMEOUT) {
+    _popupBlurInFlight = false;
+    _popupBlurInFlightAt = 0;
+  }
+  return _popupBlurInFlight;
+}
+
+function isChromeRenderedPage() {
+  const u = state.active_url || '';
+  return !u || u.startsWith('neura://') || u === 'about:blank';
+}
+
+function shouldUsePopupContentBlur() {
+  return document.documentElement.classList.contains('transparent-glass')
+    && !document.getElementById('settings-overlay')?.classList.contains('open')
+    && !document.getElementById('tab-search-modal')?.classList.contains('open')
+    && !document.getElementById('onboarding-overlay')?.classList.contains('open');
+}
+
+function getContentViewportRect() {
+  const area = document.getElementById('content-area');
+  if (!area) return null;
+  const r = area.getBoundingClientRect();
+  const sidebarW = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w')) || 0;
+  const left = r.left + sidebarW;
+  let bottom = r.bottom;
+  const dt = window.__ventusDevtoolsLayout;
+  if (dt && typeof dt.dividerY === 'number' && dt.dividerY > r.top && dt.dividerY < bottom) {
+    bottom = dt.dividerY;
+  }
+  const width = r.right - left;
+  const height = bottom - r.top;
+  if (!(width > 0 && height > 0)) return null;
+  return { left, top: r.top, width, height };
+}
+
+function syncPopupBlurStage(instant) {
+  const stage = document.getElementById('popup-blur-stage');
+  if (!stage) return;
+  const vp = _popupBlurFromChrome
+    ? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
+    : getContentViewportRect();
+  if (!_popupBlurRects.size || !shouldUsePopupContentBlur() || !_popupBlurDataUrl || !vp || !(vp.width > 0 && vp.height > 0)) {
+    stage.classList.remove('visible', 'instant');
+    stage.style.display = 'none';
+    if (!_popupBlurRects.size) stage.innerHTML = '';
+    return;
+  }
+  if (_popupBlurFromChrome) stage.dataset.source = 'chrome';
+  else delete stage.dataset.source;
+  stage.style.left = vp.left + 'px';
+  stage.style.top = vp.top + 'px';
+  stage.style.width = vp.width + 'px';
+  stage.style.height = vp.height + 'px';
+  stage.style.display = 'block';
+
+  const PAD = 56;
+  const existingTiles = new Map();
+  for (const child of Array.from(stage.children)) {
+    const k = child.dataset.owner;
+    if (!_popupBlurRects.has(k)) child.remove();
+    else existingTiles.set(k, child);
+  }
+  for (const [owner, rect] of _popupBlurRects) {
+    let tile = existingTiles.get(owner);
+    let img;
+    if (!tile) {
+      tile = document.createElement('div');
+      tile.className = 'popup-blur-tile';
+      tile.dataset.owner = owner;
+      img = document.createElement('div');
+      img.className = 'popup-blur-img';
+      tile.appendChild(img);
+      stage.appendChild(tile);
+    } else {
+      img = tile.firstElementChild;
+    }
+    tile.style.left = (rect.x - vp.left) + 'px';
+    tile.style.top = (rect.y - vp.top) + 'px';
+    tile.style.width = rect.width + 'px';
+    tile.style.height = rect.height + 'px';
+    tile.style.borderRadius = rect.flat_top
+      ? (`0 0 ${rect.radius}px ${rect.radius}px`)
+      : `${rect.radius}px`;
+    if (img._blurUrl !== _popupBlurDataUrl) {
+      img._blurUrl = _popupBlurDataUrl;
+      img.style.backgroundImage = `url("${_popupBlurDataUrl}")`;
+    }
+    img.style.backgroundSize = `${vp.width}px ${vp.height}px`;
+    img.style.backgroundPosition = `${-(rect.x - vp.left) + PAD}px ${-(rect.y - vp.top) + PAD}px`;
+  }
+  if (instant) {
+    stage.classList.add('instant', 'visible');
+  } else {
+    stage.classList.remove('instant');
+    requestAnimationFrame(() => {
+      if (_popupBlurRects.size && shouldUsePopupContentBlur() && _popupBlurDataUrl) {
+        stage.classList.add('visible');
+      }
+    });
+  }
+}
+
+function preCapturePopupBlur(urgent) {
+  if (!shouldUsePopupContentBlur() || _popupBlurRects.size > 0 || isPopupBlurInFlight()) {
+    return;
+  }
+  const tabKey = (state.active_tab_id || '') + '|' + (state.active_url || '');
+  if (_popupBlurDataUrl && _popupBlurTabKey === tabKey) {
+    const age = Date.now() - _popupBlurCapturedAt;
+    if (!urgent && age < 1200) return;
+    if (urgent && age < 350) return;
+  }
+  _popupBlurTabKey = tabKey;
+  _popupBlurInFlight = true;
+  _popupBlurInFlightAt = Date.now();
+  send('CaptureBlurBackdrop');
+}
+
+function scheduleChromeBlurPreWarm(delayMs = 180) {
+  if (_chromeBlurPreWarmTimer) {
+    clearTimeout(_chromeBlurPreWarmTimer);
+    _chromeBlurPreWarmTimer = 0;
+  }
+  if (!isChromeRenderedPage() || !shouldUsePopupContentBlur() || _popupBlurRects.size) return;
+  _chromeBlurPreWarmTimer = setTimeout(() => {
+    _chromeBlurPreWarmTimer = 0;
+    preCapturePopupBlur(true);
+  }, delayMs);
+}
+
+function refreshChromeBlurIfIdle() {
+  if (isChromeRenderedPage() && shouldUsePopupContentBlur() && !_popupBlurRects.size) {
+    if (_popupBlurFromChrome) {
+      _popupBlurDataUrl = '';
+      _popupBlurCapturedAt = 0;
+    }
+    scheduleChromeBlurPreWarm();
+  }
+}
+
+function requestPopupContentBlur(force) {
+  if (!shouldUsePopupContentBlur() || !_popupBlurRects.size) {
+    syncPopupBlurStage(false);
+    return;
+  }
+  const tabKey = (state.active_tab_id || '') + '|' + (state.active_url || '');
+  if (_popupBlurTabKey !== tabKey) {
+    _popupBlurDataUrl = '';
+    _popupBlurCapturedAt = 0;
+    _popupBlurFromChrome = false;
+  }
+  const needRefresh = !_popupBlurDataUrl || force
+    || (!isChromeRenderedPage() && (Date.now() - _popupBlurCapturedAt) > POPUP_BLUR_PRECAPTURE_TTL);
+  if (_popupBlurDataUrl && !force) syncPopupBlurStage(true);
+  if (!needRefresh) return;
+  if (isPopupBlurInFlight()) {
+    if (!_popupBlurDataUrl) syncPopupBlurStage(false);
+    return;
+  }
+  if (isChromeRenderedPage()) return;
+  _popupBlurTabKey = tabKey;
+  _popupBlurInFlight = true;
+  _popupBlurInFlightAt = Date.now();
+  send('CaptureBlurBackdrop');
+}
+
+function clearAllPopupBlur(keepRects) {
+  if (_chromeBlurPreWarmTimer) {
+    clearTimeout(_chromeBlurPreWarmTimer);
+    _chromeBlurPreWarmTimer = 0;
+  }
+  _popupBlurDataUrl = '';
+  _popupBlurFromChrome = false;
+  _popupBlurInFlight = false;
+  _popupBlurInFlightAt = 0;
+  _popupBlurTabKey = '';
+  _popupBlurCapturedAt = 0;
+  if (!keepRects) _popupBlurRects.clear();
+  const stage = document.getElementById('popup-blur-stage');
+  if (stage) {
+    stage.classList.remove('visible', 'instant');
+    stage.style.display = 'none';
+    stage.innerHTML = '';
+  }
+}
+
+const GLASS_PRECAPTURE_SELECTOR = '#address-bar,#url-input,#btn-more,#btn-toolbar-downloads,#btn-toolbar-history,#site-info-btn,#btn-adblock,#btn-translate,#btn-zoom,#horizontal-workspace-btn,#sb-history-btn,#bm-bar-overflow-btn,.bm-folder-btn,.sb-ws-dot';
+let _lastPreCaptureHoverEl = null;
+document.addEventListener('pointerover', (e) => {
+  const t = e.target && e.target.closest ? e.target.closest(GLASS_PRECAPTURE_SELECTOR) : null;
+  if (!t) { _lastPreCaptureHoverEl = null; return; }
+  if (t === _lastPreCaptureHoverEl) return;
+  _lastPreCaptureHoverEl = t;
+  preCapturePopupBlur(false);
+}, true);
+document.addEventListener('pointerdown', (e) => {
+  const t = e.target && e.target.closest ? e.target.closest(GLASS_PRECAPTURE_SELECTOR) : null;
+  if (t) preCapturePopupBlur(true);
+}, true);
+document.getElementById('newtab-placeholder')?.addEventListener('scroll', () => scheduleChromeBlurPreWarm(160), { passive: true });
+document.getElementById('apps-placeholder')?.addEventListener('scroll', () => scheduleChromeBlurPreWarm(160), { passive: true });
 
 // ============================================================
 // Unified select menu: replaces the native WebView2 popup for every <select>.
@@ -7926,12 +8299,16 @@ window.__neura = {
     window.__ventusDevtoolsLayout = layout;
     header.style.display = layout ? 'flex' : 'none';
     divider.style.display = layout ? 'block' : 'none';
-    if (!layout) return;
+    if (!layout) {
+      syncPopupBlurStage();
+      return;
+    }
     header.style.left = divider.style.left = layout.x + 'px';
     header.style.width = divider.style.width = layout.width + 'px';
     header.style.top = layout.y + 'px';
     divider.style.top = layout.dividerY + 'px';
     divider.setAttribute('aria-valuenow', Math.round(layout.bottom - layout.dividerY));
+    syncPopupBlurStage();
   },
   setOllamaModels(models) {
     PROVIDER_MODELS.ollama = models.map(name => ({id:name, name}));
@@ -7997,7 +8374,13 @@ window.__neura = {
     const hideList = mediaOff || !/^https?:/i.test(state.active_url);
     if (mediaListButton.hidden !== hideList) mediaListButton.hidden = hideList;
     if (findOpen && (tabChanged || urlChanged)) closeFindBar(true, prevTab || findLastTabId);
-    if (tabChanged || urlChanged) translateLang = null;
+    if (tabChanged || urlChanged) {
+      translateLang = null;
+      clearAllPopupBlur(true);
+      if (_popupBlurRects.size && shouldUsePopupContentBlur()) {
+        requestPopupContentBlur(true);
+      }
+    }
     if (tabChanged || urlChanged || prevZoom !== activeZoomLevel()) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
     if (urlChanged && pwdSaveTabId && pwdSaveTabId === state.active_tab_id) {
       let nextOrigin = '';
@@ -8011,6 +8394,7 @@ window.__neura = {
       if (!nextOrigin || prevOrigin !== nextOrigin) cancelNativeDialog();
     }
     render();
+    if (tabChanged || urlChanged) scheduleChromeBlurPreWarm();
     const tabSearchModal = document.getElementById('tab-search-modal');
     if (wsChanged && tabSearchModal && tabSearchModal.classList.contains('open')) {
       filterTabs((document.getElementById('tab-search-input') || {}).value || '');
@@ -8030,11 +8414,13 @@ window.__neura = {
     if (newtabSettings().wallpaper_source === 'upload') applyNewtabSettings();
     applyAppsWallpaper();
     syncNewtabSettingsUI();
+    refreshChromeBlurIfIdle();
   },
   setQuickLinkFavicons(map) {
     quickLinkFavicons = (map && typeof map === 'object') ? map : {};
     renderNewtabShortcuts();
     renderNewtabLinksEditor();
+    refreshChromeBlurIfIdle();
   },
   setLayout(sidebarW, topH, aiW, appW, tabH, toolbarH, sidebarTargetW, animateWidth) {
     const root = document.documentElement;
@@ -8049,6 +8435,7 @@ window.__neura = {
     positionMediaDownload();
     positionNativeDialog();
     positionPasswordPopovers();
+    if (_popupBlurRects.size) syncPopupBlurStage();
   },
   setWindowMaximized(v) { setWindowMaximized(!!v); },
   focusSpotlight() { focusSpotlightSoon(); },
@@ -8060,13 +8447,26 @@ window.__neura = {
   showNativeDialog(dialog) { showNativeDialog(dialog); },
   forgetNativeDialogs(ids) { forgetNativeDialogs(ids); },
   reportSent(ok) { reportSent(!!ok); },
-  setContentBlur(dataUrl) {
-    const el = document.getElementById('content-blur');
-    if (!el || !dataUrl) return;
-    if (!document.getElementById('settings-overlay').classList.contains('open')) return;
-    el.style.backgroundImage = 'url("' + dataUrl + '")';
-    el.style.display = 'block';
-    requestAnimationFrame(() => { el.classList.add('show'); });
+  setContentBlur(dataUrl, fromChrome) {
+    const pending = _popupBlurInFlight;
+    _popupBlurInFlight = false;
+    _popupBlurInFlightAt = 0;
+    if (!dataUrl) return;
+    if (document.getElementById('settings-overlay').classList.contains('open')) {
+      if (fromChrome) return;
+      const el = document.getElementById('content-blur');
+      if (!el) return;
+      el.style.backgroundImage = 'url("' + dataUrl + '")';
+      el.style.display = 'block';
+      requestAnimationFrame(() => { el.classList.add('show'); });
+      return;
+    }
+    if (shouldUsePopupContentBlur() && (_popupBlurRects.size || pending)) {
+      _popupBlurDataUrl = dataUrl;
+      _popupBlurFromChrome = !!fromChrome;
+      _popupBlurCapturedAt = Date.now();
+      if (_popupBlurRects.size) syncPopupBlurStage(false);
+    }
   },
   clearContentBlur() {
     const el = document.getElementById('content-blur');
@@ -8183,12 +8583,14 @@ window.__neura = {
     neuraFeedLoaded = true;
     neuraFeedError = '';
     renderNeuraFeed();
+    refreshChromeBlurIfIdle();
   },
   setNeuraFeedError(message) {
     neuraFeedLoading = false;
     neuraFeedLoaded = true;
     neuraFeedError = message || 'Neura Feed is not loading right now.';
     renderNeuraFeed();
+    refreshChromeBlurIfIdle();
   },
   setCurrencyRates(rates) {
     _liveRates = rates;
@@ -8231,8 +8633,12 @@ window.__neura = {
     }, 100)));
   },
   setUrl(url, title) {
-    if (findOpen && url !== state.active_url) closeFindBar(true, findLastTabId || state.active_tab_id);
-    if (url !== state.active_url) translateLang = null;
+    const urlChanged = url !== state.active_url;
+    if (findOpen && urlChanged) closeFindBar(true, findLastTabId || state.active_tab_id);
+    if (urlChanged) {
+      translateLang = null;
+      clearAllPopupBlur(true);
+    }
     state.active_url = url;
     state.active_title = title || url;
     const input = document.getElementById('url-input');
@@ -8249,6 +8655,7 @@ window.__neura = {
     checkHttpWarningPlaceholder(url);
     checkErrorPlaceholder(url);
     checkAppsPlaceholder(url);
+    if (urlChanged) scheduleChromeBlurPreWarm();
   },
   setFindResult(result) {
     applyFindResult(result || {});
@@ -10195,6 +10602,94 @@ function clearAutoNewtabFontColorOverride() {
   send('SaveSettings', {key: 'new_tab_font_color', value: ''});
 }
 
+const GLASS_OPACITY_PROPS = [
+  '--glass-toolbar-bg',
+  '--glass-sidebar-bg',
+  '--horizontal-tabs-bg',
+  '--glass-newtab-bg',
+  '--glass-address-bg',
+  '--glass-popup-bg',
+  '--glass-text-shadow',
+  '--glass-icon-shadow',
+];
+const GLASS_STOPS_DARK = [
+  [0,   10,12,16, 0.00, 10,12,16, 0.00,  8,10,14, 0.00,  8,10,14, 0.00,  0, 0, 0, 0.18, 24,24,28, 0.72, 0.55],
+  [22,  10,12,16, 0.22, 10,12,16, 0.22,  8,10,14, 0.16,  8,10,14, 0.14,  0, 0, 0, 0.28, 26,26,30, 0.74, 0.48],
+  [72,  28,28,32, 0.72, 24,24,28, 0.68, 24,24,28, 0.68, 24,24,28, 0.64, 14,14,18, 0.52, 30,30,34, 0.72, 0.28],
+  [100, 20,20,22, 1.00, 20,20,22, 1.00, 16,16,18, 1.00, 18,18,20, 1.00, 15,15,17, 0.96, 28,28,32, 0.86, 0.00],
+];
+const GLASS_STOPS_LIGHT = [
+  [0,   255,255,255, 0.00, 255,255,255, 0.00, 255,255,255, 0.00, 255,255,255, 0.00, 255,255,255, 0.42, 249,249,252, 0.78, 0.65],
+  [22,  255,255,255, 0.28, 255,255,255, 0.24, 255,255,255, 0.18, 255,255,255, 0.16, 255,255,255, 0.56, 249,249,252, 0.80, 0.60],
+  [72,  248,248,252, 0.76, 244,244,249, 0.72, 244,244,249, 0.72, 250,250,253, 0.68, 255,255,255, 0.66, 249,249,252, 0.78, 0.00],
+  [100, 243,243,246, 1.00, 243,243,246, 1.00, 236,236,240, 1.00, 248,248,250, 1.00, 255,255,255, 0.96, 252,252,254, 0.90, 0.00],
+];
+
+function normalizedGlassOpacity(val) {
+  if (val === null || val === '') return 22;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 22;
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+function interpGlassStop(stops, pct) {
+  const i = stops.findIndex((s, idx) => idx < stops.length - 1 && pct >= s[0] && pct <= stops[idx + 1][0]);
+  const lo = stops[i >= 0 ? i : stops.length - 1];
+  const hi = stops[i >= 0 ? i + 1 : stops.length - 1];
+  const t = (pct - lo[0]) / ((hi[0] - lo[0]) || 1);
+  return lo.map((v, k) => k === 0 ? pct : v + (hi[k] - v) * t);
+}
+
+function glassRgba(v, idx) {
+  return `rgba(${Math.round(v[idx])},${Math.round(v[idx + 1])},${Math.round(v[idx + 2])},${v[idx + 3].toFixed(2)})`;
+}
+
+function applyGlassOpacity(pct, theme) {
+  const st = document.documentElement.style;
+  const isLight = theme === 'light';
+  const v = interpGlassStop(isLight ? GLASS_STOPS_LIGHT : GLASS_STOPS_DARK, pct);
+  for (let i = 0; i < 6; i++) st.setProperty(GLASS_OPACITY_PROPS[i], glassRgba(v, 1 + i * 4));
+  const sa = v[25];
+  if (sa <= 0.01) {
+    st.setProperty('--glass-text-shadow', 'none');
+    st.setProperty('--glass-icon-shadow', 'none');
+  } else {
+    const rgb = isLight ? '255,255,255' : '0,0,0';
+    st.setProperty('--glass-text-shadow', `0 1px 2px rgba(${rgb},${sa.toFixed(2)})`);
+    st.setProperty('--glass-icon-shadow', `drop-shadow(0 1px 1.2px rgba(${rgb},${(sa * 0.92).toFixed(2)}))`);
+  }
+}
+
+function syncGlassOpacityUi(enabled, pct) {
+  const panel = document.getElementById('glass-opacity-control');
+  const row = document.getElementById('setting-row-transparent-glass');
+  const slider = document.getElementById('glass-opacity-slider');
+  const display = document.getElementById('glass-opacity-display');
+  const clearBtn = document.getElementById('glass-preset-clear');
+  const acrylicBtn = document.getElementById('glass-preset-acrylic');
+  if (panel) panel.classList.toggle('visible', !!enabled);
+  if (row) row.classList.toggle('has-sub-open', !!enabled);
+  if (slider && String(slider.value) !== String(pct)) slider.value = pct;
+  if (display) display.textContent = pct + '%';
+  if (clearBtn) clearBtn.classList.toggle('active', pct === 22);
+  if (acrylicBtn) acrylicBtn.classList.toggle('active', pct === 72);
+}
+
+function onGlassOpacityInput(v) {
+  const pct = normalizedGlassOpacity(v);
+  if (!state.settings) state.settings = {};
+  if (!state.settings.appearance) state.settings.appearance = {};
+  state.settings.appearance.transparent_glass_opacity = pct;
+  syncGlassOpacityUi(!!state.settings.appearance.transparent_glass, pct);
+  applyTheme();
+}
+
+function applyGlassOpacitySetting(v) {
+  const pct = normalizedGlassOpacity(v);
+  onGlassOpacityInput(pct);
+  send('SaveSettings', {key: 'transparent_glass_opacity', value: pct});
+}
+
 let _lastThemeSig = null;
 function applyTheme() {
   const theme = effectiveTheme();
@@ -10202,7 +10697,8 @@ function applyTheme() {
   const rm = !!ap.reduce_motion;
   const wsGlow = ap.workspace_glow !== false;
   const glass = !!ap.transparent_glass && !!state.glass_active;
-  const sig = `${theme}|${rm ? 1 : 0}|${wsGlow ? 1 : 0}|${glass ? 1 : 0}`;
+  const glassOpacity = normalizedGlassOpacity(ap.transparent_glass_opacity);
+  const sig = `${theme}|${rm ? 1 : 0}|${wsGlow ? 1 : 0}|${glass ? 1 : 0}|${glassOpacity}`;
   if (sig === _lastThemeSig) return;
   _lastThemeSig = sig;
   abRgb = '';
@@ -10211,6 +10707,13 @@ function applyTheme() {
   document.documentElement.classList.toggle('reduce-motion', rm);
   document.documentElement.classList.toggle('workspace-glow', wsGlow);
   document.documentElement.classList.toggle('transparent-glass', glass);
+  if (glass) {
+    applyGlassOpacity(glassOpacity, theme);
+    refreshChromeBlurIfIdle();
+  } else {
+    for (const p of GLASS_OPACITY_PROPS) document.documentElement.style.removeProperty(p);
+    clearAllPopupBlur(true);
+  }
   if (Object.values(_chromeOverlayCache).some(v => v && v !== '0')) {
     refreshSuggestionOverlayBounds();
   }
@@ -11303,6 +11806,7 @@ function populateSettingsPanel() {
   setToggleEl('toggle-show-url', app.show_tab_url !== false);
   setToggleEl('toggle-workspace-glow', app.workspace_glow !== false);
   setToggleEl('toggle-transparent-glass', !!app.transparent_glass);
+  syncGlassOpacityUi(!!app.transparent_glass, normalizedGlassOpacity(app.transparent_glass_opacity));
   setToggleEl('toggle-reduce-motion', !!app.reduce_motion);
   setToggleEl('toggle-compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
   renderToolbarButtonSettings();
@@ -15953,6 +16457,7 @@ function closeSettings() {
   closeHistoryClearConfirm();
   document.getElementById('settings-overlay').classList.remove('open');
   if (window.__neura && window.__neura.clearContentBlur) window.__neura.clearContentBlur();
+  scheduleChromeBlurPreWarm();
 }
 function handleSettingsOverlayClick(e) {
   if (e.target.id === 'settings-overlay') closeSettings();
@@ -16356,6 +16861,13 @@ function toggleSetting(key) {
     if (!state.settings.appearance) state.settings.appearance = {};
     state.settings.appearance.reduce_motion = val;
     document.documentElement.classList.toggle('reduce-motion', !!val);
+  }
+  if (key === 'transparent_glass') {
+    if (!state.settings) state.settings = {};
+    if (!state.settings.appearance) state.settings.appearance = {};
+    state.settings.appearance.transparent_glass = !!val;
+    syncGlassOpacityUi(!!val, normalizedGlassOpacity(state.settings.appearance.transparent_glass_opacity));
+    applyTheme();
   }
   if (key === 'search_suggestions') {
     if (!state.settings) state.settings = {};
@@ -20808,6 +21320,7 @@ window.addEventListener('resize', () => {
   _resizeRaf = requestAnimationFrame(() => {
     _resizeRaf = 0;
     refreshSuggestionOverlayBounds();
+    if (_popupBlurRects.size) syncPopupBlurStage();
     syncUpdateModalClip();
     sizeHorizontalTabs();
     scrollHorizontalActiveTab();
@@ -20832,6 +21345,7 @@ window.addEventListener('resize', () => {
       _positionHistoryPanel();
       _syncHistoryOverlay();
     }
+    scheduleChromeBlurPreWarm(220);
   });
 }, {passive: true});
 

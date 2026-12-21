@@ -1077,7 +1077,10 @@ pub enum AppEvent {
     AiError {
         message: String,
     },
-    ContentBlurReady(String),
+    ContentBlurReady {
+        data_url: String,
+        from_chrome: bool,
+    },
     DownloadStarted {
         id: Option<String>,
         url: String,
@@ -1428,7 +1431,7 @@ impl AppEvent {
             AppEvent::PwdOfferHide { .. } => "pwd_offer_hide",
             AppEvent::AiChunk { .. } => "ai_chunk",
             AppEvent::AiError { .. } => "ai_error",
-            AppEvent::ContentBlurReady(_) => "content_blur_ready",
+            AppEvent::ContentBlurReady { .. } => "content_blur_ready",
             AppEvent::DownloadStarted { .. } => "download_started",
             AppEvent::DownloadProgress { .. } => "download_progress",
             AppEvent::DownloadPaused { .. } => "download_paused",

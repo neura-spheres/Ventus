@@ -67,6 +67,10 @@ fn default_font_family() -> String {
     "system".to_string()
 }
 
+fn default_transparent_glass_opacity() -> u8 {
+    22
+}
+
 pub const TOOLBAR_BUTTON_LIMIT: usize = 5;
 pub const TOOLBAR_BUTTON_IDS: [&str; 6] = [
     "ai",
@@ -134,6 +138,8 @@ pub struct AppearanceSettings {
     pub workspace_glow: bool,
     #[serde(default)]
     pub transparent_glass: bool,
+    #[serde(default = "default_transparent_glass_opacity")]
+    pub transparent_glass_opacity: u8,
     pub corner_radius: String,
     pub font_size: String,
     #[serde(default = "default_font_family")]
@@ -163,6 +169,7 @@ impl Default for AppearanceSettings {
             reduce_motion: false,
             workspace_glow: true,
             transparent_glass: false,
+            transparent_glass_opacity: default_transparent_glass_opacity(),
             corner_radius: "soft".to_string(),
             font_size: "medium".to_string(),
             font_family: default_font_family(),
@@ -1190,12 +1197,16 @@ mod tests {
     fn transparent_glass_defaults_off_and_roundtrips() {
         let legacy: AppSettings = serde_json::from_str("{}").expect("legacy settings parse");
         assert!(!legacy.appearance.transparent_glass);
+        assert_eq!(legacy.appearance.transparent_glass_opacity, 22);
 
         let mut settings = AppSettings::default();
         assert!(!settings.appearance.transparent_glass);
+        assert_eq!(settings.appearance.transparent_glass_opacity, 22);
         settings.appearance.transparent_glass = true;
+        settings.appearance.transparent_glass_opacity = 72;
         let json = serde_json::to_string(&settings).expect("serialize settings");
         let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize settings");
         assert!(parsed.appearance.transparent_glass);
+        assert_eq!(parsed.appearance.transparent_glass_opacity, 72);
     }
 }

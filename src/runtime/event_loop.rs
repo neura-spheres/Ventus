@@ -2963,10 +2963,30 @@
                             }
                         }
                         TabAction::CaptureContentBlur => {
-                            if let Some(id) = &state.tab_manager.active_tab_id {
+                            let captured = if let Some(id) = &state.tab_manager.active_tab_id {
                                 if let Some(wv) = content_views.get(id) {
-                                    capture_content_blur(wv, proxy_main.clone());
+                                    capture_content_blur(wv, proxy_main.clone(), false);
+                                    true
+                                } else if state.glass_active
+                                    && !state.chrome_overlay_open
+                                    && state
+                                        .tab_manager
+                                        .active_tab()
+                                        .is_some_and(|t| t.is_neura_page())
+                                {
+                                    capture_content_blur(&chrome, proxy_main.clone(), true);
+                                    true
+                                } else {
+                                    false
                                 }
+                            } else {
+                                false
+                            };
+                            if !captured {
+                                let _ = proxy_main.send_event(AppEvent::ContentBlurReady {
+                                    data_url: String::new(),
+                                    from_chrome: false,
+                                });
                             }
                         }
                         TabAction::ContentScriptOnTab { tab_id, js } => {

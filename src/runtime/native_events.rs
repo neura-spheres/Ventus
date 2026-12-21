@@ -1381,30 +1381,56 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
     }
 }
 
-fn capture_content_blur(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppEvent>) {
+fn capture_content_blur(
+    wv: &WebView,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    from_chrome: bool,
+) {
     use base64::Engine;
     use webview2_com::CapturePreviewCompletedHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
     };
     use wv2win::Win32::Foundation::HGLOBAL;
     use wv2win::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     use wv2win::Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET};
 
+    let (format, mime) = if from_chrome {
+        (COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, "image/png")
+    } else {
+        (COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, "image/jpeg")
+    };
+
+    let send_empty = move |p: &tao::event_loop::EventLoopProxy<AppEvent>| {
+        let _ = p.send_event(AppEvent::ContentBlurReady {
+            data_url: String::new(),
+            from_chrome,
+        });
+    };
+
     let webview: ICoreWebView2 = match unsafe { wv.controller().CoreWebView2() } {
         Ok(w) => w,
-        Err(_) => return,
+        Err(_) => {
+            send_empty(&proxy);
+            return;
+        }
     };
 
     let stream: IStream =
         match unsafe { CreateStreamOnHGlobal(HGLOBAL(std::ptr::null_mut()), true) } {
             Ok(s) => s,
-            Err(_) => return,
+            Err(_) => {
+                send_empty(&proxy);
+                return;
+            }
         };
     let read_stream = stream.clone();
+    let handler_proxy = proxy.clone();
 
     let handler = CapturePreviewCompletedHandler::create(Box::new(move |err| {
         if err.is_err() {
+            send_empty(&handler_proxy);
             return Ok(());
         }
         let bytes = unsafe {
@@ -1413,9 +1439,11 @@ fn capture_content_blur(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<App
                 .Seek(0, STREAM_SEEK_END, Some(&mut len))
                 .is_err()
             {
+                send_empty(&handler_proxy);
                 return Ok(());
             }
             if read_stream.Seek(0, STREAM_SEEK_SET, None).is_err() {
+                send_empty(&handler_proxy);
                 return Ok(());
             }
             let mut buf = vec![0u8; len as usize];
@@ -1436,19 +1464,19 @@ fn capture_content_blur(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<App
             buf
         };
         if bytes.is_empty() {
+            send_empty(&handler_proxy);
             return Ok(());
         }
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let data_url = format!("data:image/jpeg;base64,{}", encoded);
-        let _ = proxy.send_event(AppEvent::ContentBlurReady(data_url));
+        let data_url = format!("data:{};base64,{}", mime, encoded);
+        let _ = handler_proxy.send_event(AppEvent::ContentBlurReady {
+            data_url,
+            from_chrome,
+        });
         Ok(())
     }));
 
-    unsafe {
-        let _ = webview.CapturePreview(
-            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
-            &stream,
-            &handler,
-        );
+    if unsafe { webview.CapturePreview(format, &stream, &handler) }.is_err() {
+        send_empty(&proxy);
     }
 }

@@ -628,6 +628,7 @@ mod tests {
     fn transparent_glass_setting_is_wired_and_defaults_off() {
         let settings = crate::config::AppSettings::default();
         assert!(!settings.appearance.transparent_glass);
+        assert_eq!(settings.appearance.transparent_glass_opacity, 22);
 
         let html = chrome_html();
         for expected in [
@@ -643,7 +644,27 @@ mod tests {
             "html.transparent-glass #address-bar:not(:focus-within):not(.suggestions-open){",
             "html.transparent-glass #newtab-placeholder.nt-hide-background{",
             "html.transparent-glass #content-loading{",
+            "html.transparent-glass #settings-panel{",
+            "html.transparent-glass .settings-nav{",
+            "html.transparent-glass .settings-main{",
+            "--glass-toolbar-bg:rgba(10,12,16,0.22);",
+            "--glass-newtab-bg:rgba(8,10,14,0.14);",
             "--glass-popup-bg:",
+            "--glass-popup-shadow:",
+            r#"id="glass-opacity-slider""#,
+            r#"id="glass-preset-clear""#,
+            r#"id="glass-preset-acrylic""#,
+            "applyGlassOpacity",
+            "preCapturePopupBlur",
+            r#"id="popup-blur-stage""#,
+            r#"#popup-blur-stage[data-source="chrome"] .popup-blur-tile{"#,
+            "scheduleChromeBlurPreWarm",
+            "html.transparent-glass #address-bar.suggestions-open,",
+            "html.transparent-glass #url-suggestions{",
+            "#context-menu,#ctx-menu,#sb-ws-popover",
+            "'suggestions'",
+            "GLASS_BLUR_OWNERS",
+            "syncPopupBlurStage",
             "const glass = !!ap.transparent_glass && !!state.glass_active;",
             "document.documentElement.classList.toggle('transparent-glass', glass);",
             "setToggleEl('toggle-transparent-glass', !!app.transparent_glass);",
@@ -651,6 +672,49 @@ mod tests {
             assert!(
                 html.contains(expected),
                 "missing transparent glass hook: {expected}"
+            );
+        }
+
+        let content_loading_pos = html
+            .find("html.transparent-glass #content-loading{")
+            .expect("content-loading glass rule missing");
+        let content_loading_rule = &html[content_loading_pos..];
+        let content_loading_end = content_loading_rule
+            .find('}')
+            .expect("content-loading glass rule closing brace missing");
+        let content_loading_rule = &content_loading_rule[..content_loading_end];
+        assert!(
+            content_loading_rule.contains("left:var(--sidebar-w);"),
+            "content-loading glass rule must offset left by --sidebar-w"
+        );
+        assert!(
+            content_loading_rule.contains("background:var(--glass-newtab-bg);"),
+            "content-loading glass rule must use --glass-newtab-bg"
+        );
+
+        assert!(
+            !html.contains("if (!bg || bg[3] < 0.995) return null;"),
+            "resolveOverlayBorderRgb must not drop semi-transparent glass popups"
+        );
+        assert!(
+            html.contains("if (!bg || bg[3] <= 0.01) return null;"),
+            "resolveOverlayBorderRgb must handle semi-transparent glass backgrounds"
+        );
+
+        let content_area_pos = html
+            .find(r#"id="content-area""#)
+            .expect("content-area missing");
+        for popup_id in [
+            r#"id="context-menu""#,
+            r#"id="url-suggestions""#,
+            r#"id="more-menu""#,
+            r#"id="download-panel""#,
+            r#"id="history-panel""#,
+        ] {
+            let popup_pos = html.find(popup_id).expect("popup missing");
+            assert!(
+                popup_pos > content_area_pos,
+                "{popup_id} must appear after #content-area so backdrop-filter blurs chrome pages"
             );
         }
     }

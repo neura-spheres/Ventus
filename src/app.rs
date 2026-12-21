@@ -6007,11 +6007,14 @@ pub fn handle_app_event_inner(
             ));
             None
         }
-        AppEvent::ContentBlurReady(data_url) => {
+        AppEvent::ContentBlurReady {
+            data_url,
+            from_chrome,
+        } => {
             let url_js = serde_json::to_string(&data_url).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.setContentBlur({})",
-                url_js
+                "window.__neura && window.__neura.setContentBlur({}, {})",
+                url_js, from_chrome
             ));
             None
         }
@@ -7043,6 +7046,10 @@ mod tests {
     }
 }
 
+fn clamp_glass_opacity(value: &serde_json::Value) -> Option<u8> {
+    value.as_f64().map(|v| v.round().clamp(0.0, 100.0) as u8)
+}
+
 fn handle_save_settings(
     key: String,
     value: serde_json::Value,
@@ -7303,6 +7310,11 @@ fn handle_save_settings(
         "transparent_glass" => {
             if let Some(v) = value.as_bool() {
                 state.settings.appearance.transparent_glass = v;
+            }
+        }
+        "transparent_glass_opacity" => {
+            if let Some(v) = clamp_glass_opacity(&value) {
+                state.settings.appearance.transparent_glass_opacity = v;
             }
         }
         "font_family" => {
@@ -8989,11 +9001,35 @@ mod held_content_tests {
             initial["settings"]["appearance"]["transparent_glass"],
             false
         );
+        assert_eq!(
+            initial["settings"]["appearance"]["transparent_glass_opacity"],
+            22
+        );
 
         state.settings.appearance.transparent_glass = true;
+        state.settings.appearance.transparent_glass_opacity = 72;
         state.glass_active = true;
         let active: serde_json::Value = serde_json::from_str(&state.chrome_state_json()).unwrap();
         assert_eq!(active["glass_active"], true);
         assert_eq!(active["settings"]["appearance"]["transparent_glass"], true);
+        assert_eq!(
+            active["settings"]["appearance"]["transparent_glass_opacity"],
+            72
+        );
+    }
+
+    #[test]
+    fn clamp_glass_opacity_bounds_and_rejects_non_numbers() {
+        use serde_json::json;
+        assert_eq!(super::clamp_glass_opacity(&json!(0)), Some(0));
+        assert_eq!(super::clamp_glass_opacity(&json!(22)), Some(22));
+        assert_eq!(super::clamp_glass_opacity(&json!(100)), Some(100));
+        assert_eq!(super::clamp_glass_opacity(&json!(150)), Some(100));
+        assert_eq!(super::clamp_glass_opacity(&json!(-5)), Some(0));
+        assert_eq!(super::clamp_glass_opacity(&json!(71.6)), Some(72));
+        assert_eq!(super::clamp_glass_opacity(&json!(71.4)), Some(71));
+        assert_eq!(super::clamp_glass_opacity(&json!("50")), None);
+        assert_eq!(super::clamp_glass_opacity(&json!(null)), None);
+        assert_eq!(super::clamp_glass_opacity(&json!(true)), None);
     }
 }
