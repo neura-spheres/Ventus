@@ -8,6 +8,7 @@ This project uses simple version sections. Dates use `YYYY-MM-DD`.
 
 - Prepared open-source project documentation.
 - Added contributor, collaborator, security, support, and community guidance.
+- Added the Snowy Night theme: midnight navy palette, falling snow, fairy lights, and a moonlit new tab.
 
 ## 0.1.0 - Initial Development
 
