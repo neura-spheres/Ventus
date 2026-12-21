@@ -517,8 +517,12 @@ pub fn run() {
         windows::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR,
         windows::Win32::Graphics::Dwm::DWMWA_COLOR_NONE,
     );
-    set_window_shadow(&window, true);
-    set_window_theme(&window, webview_theme(&settings.appearance.theme));
+    let startup_glass_active = set_window_surface(
+        &window,
+        webview_theme(&settings.appearance.theme),
+        settings.appearance.transparent_glass,
+        false,
+    );
     clamp_window_to_work_area(&window);
 
     let layout_config = LayoutConfig {
@@ -532,6 +536,7 @@ pub fn run() {
     };
 
     let mut state = AppState::new(conn, settings, &data_dir, device_id, session_id);
+    state.glass_active = startup_glass_active;
     MEDIA_ENABLED.store(
         state.settings.downloads.media_download_button,
         Ordering::Release,

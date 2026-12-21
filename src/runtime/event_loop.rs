@@ -2220,6 +2220,7 @@
                     .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
                     .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
                 let media_before = state.settings.downloads.media_download_button;
+                let glass_before = state.settings.appearance.transparent_glass;
                 if matches!(
                     &app_event,
                     AppEvent::Chrome(
@@ -2383,18 +2384,32 @@
                     app_panel_sleep_id = app_panel_sleep_id.wrapping_add(1).max(1);
                 }
                 #[cfg(windows)]
-                if theme_changed {
-                    let theme = webview_theme(&state.settings.appearance.theme);
-                    for wv in content_views.values() {
-                        let _ = wv.set_theme(theme);
+                {
+                    let glass_changed = glass_before != state.settings.appearance.transparent_glass;
+                    if theme_changed {
+                        let theme = webview_theme(&state.settings.appearance.theme);
+                        for wv in content_views.values() {
+                            let _ = wv.set_theme(theme);
+                        }
+                        for popup in popups.values() {
+                            let _ = popup.content.set_theme(theme);
+                        }
                     }
-                    for popup in popups.values() {
-                        let _ = popup.content.set_theme(theme);
+                    if theme_changed || glass_changed {
+                        let active = set_window_surface(
+                            &window,
+                            webview_theme(&state.settings.appearance.theme),
+                            state.settings.appearance.transparent_glass,
+                            state.content_fullscreen,
+                        );
+                        if state.glass_active != active {
+                            state.glass_active = active;
+                            state.push_state_to_chrome(&chrome);
+                        }
                     }
-                    set_window_theme(&window, theme);
                 }
                 #[cfg(not(windows))]
-                let _ = theme_changed;
+                let _ = (theme_changed, glass_before);
                 #[cfg(windows)]
                 if permission_settings_changed {
                     set_permission_policy(&state.settings);
@@ -3923,7 +3938,16 @@
                         TabAction::SetFullscreen(active) => {
                             set_window_corners(&window, !active);
                             if active {
-                                set_window_shadow(&window, false);
+                                let glass_active = set_window_surface(
+                                    &window,
+                                    webview_theme(&state.settings.appearance.theme),
+                                    state.settings.appearance.transparent_glass,
+                                    true,
+                                );
+                                if state.glass_active != glass_active {
+                                    state.glass_active = glass_active;
+                                    state.push_state_to_chrome(&chrome);
+                                }
                             }
                             let _ = chrome.evaluate_script(&format!(
                                 "window.__neura && window.__neura.setContentFullscreen({})",
@@ -3951,8 +3975,16 @@
                                     fullscreen_restore_maximized.take().unwrap_or(false);
                                 window.set_fullscreen(None);
                                 set_fullscreen_z(&window, false);
-                                keep_frameless(&window);
-                                set_window_shadow(&window, true);
+                                let glass_active = set_window_surface(
+                                    &window,
+                                    webview_theme(&state.settings.appearance.theme),
+                                    state.settings.appearance.transparent_glass,
+                                    false,
+                                );
+                                if state.glass_active != glass_active {
+                                    state.glass_active = glass_active;
+                                    state.push_state_to_chrome(&chrome);
+                                }
                                 restore_maximized_after_fullscreen = should_restore_maximized;
                             }
                             apply_layout(
@@ -4197,9 +4229,7 @@
                         &window,
                     );
                 }
-                if state.content_cover_open && !cover_was_open {
-                    arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
-                } else if !state.content_cover_open && cover_was_open {
+                if state.content_cover_open != cover_was_open {
                     #[cfg(windows)]
                     {
                         let layout = AppLayout::calculate(
@@ -4208,7 +4238,13 @@
                             &state,
                             &layout_config,
                         );
-                        nudge_active_content(&content_views, &content_hwnds, &state, layout);
+                        sync_content_clip(&content_views, &state, layout);
+                        if !state.content_cover_open {
+                            nudge_active_content(&content_views, &content_hwnds, &state, layout);
+                        }
+                    }
+                    if state.content_cover_open {
+                        arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
                     }
                 }
                 cover_was_open = state.content_cover_open;
@@ -4573,6 +4609,8 @@
                 taskbar_attention.clear(&window);
                 // Another window may have changed settings while this one was in the background.
                 let zoom_before = state.settings.appearance.zoom_level;
+                let theme_before = std::mem::discriminant(&state.settings.appearance.theme);
+                let glass_before = state.settings.appearance.transparent_glass;
                 let generation = state.trust.lock().unwrap().clear_generation;
                 if state.reload_settings() {
                     sync_media_setting(state.settings.downloads.media_download_button, &content_views, &mut media_probe);
@@ -4586,6 +4624,32 @@
                         set_permission_policy(&state.settings);
                         sync_live_profile_permissions(&chrome, &content_views, &state);
                     }
+                    #[cfg(windows)]
+                    {
+                        let theme_reloaded =
+                            theme_before != std::mem::discriminant(&state.settings.appearance.theme);
+                        let glass_reloaded =
+                            glass_before != state.settings.appearance.transparent_glass;
+                        if theme_reloaded {
+                            let theme = webview_theme(&state.settings.appearance.theme);
+                            for wv in content_views.values() {
+                                let _ = wv.set_theme(theme);
+                            }
+                            for popup in popups.values() {
+                                let _ = popup.content.set_theme(theme);
+                            }
+                        }
+                        if theme_reloaded || glass_reloaded {
+                            state.glass_active = set_window_surface(
+                                &window,
+                                webview_theme(&state.settings.appearance.theme),
+                                state.settings.appearance.transparent_glass,
+                                state.content_fullscreen,
+                            );
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    let _ = (theme_before, glass_before);
                     let zoom = state.settings.appearance.zoom_level;
                     if zoom != zoom_before {
                         // Same as SetDefaultZoom: tabs with their own zoom keep it.
@@ -4613,6 +4677,32 @@
                     #[cfg(windows)]
                     if let Some(&hwnd) = content_hwnds.get(&id) {
                         repaint_content_webview(hwnd);
+                    }
+                }
+            }
+
+            Event::WindowEvent {
+                event: WindowEvent::ThemeChanged(_),
+                window_id,
+                ..
+            } if window_id == window.id() => {
+                #[cfg(windows)]
+                if matches!(state.settings.appearance.theme, crate::config::Theme::System) {
+                    for wv in content_views.values() {
+                        let _ = wv.set_theme(WebViewTheme::Auto);
+                    }
+                    for popup in popups.values() {
+                        let _ = popup.content.set_theme(WebViewTheme::Auto);
+                    }
+                    let glass_active = set_window_surface(
+                        &window,
+                        WebViewTheme::Auto,
+                        state.settings.appearance.transparent_glass,
+                        state.content_fullscreen,
+                    );
+                    if state.glass_active != glass_active {
+                        state.glass_active = glass_active;
+                        state.push_state_to_chrome(&chrome);
                     }
                 }
             }

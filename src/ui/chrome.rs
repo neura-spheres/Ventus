@@ -612,4 +612,46 @@ mod tests {
         assert!(!html.contains(".dl-spin{"));
         assert!(!html.contains(".dl-pi-state.active{"));
     }
+
+    #[test]
+    fn horizontal_tabs_workspace_tint_spans_full_width() {
+        let html = chrome_html();
+        assert!(html.contains(
+            "background:color-mix(in srgb,var(--ws-color) 18%,var(--horizontal-tabs-bg));"
+        ));
+        assert!(
+            !html.contains("color-mix(in srgb,var(--ws-color) 6%,var(--horizontal-tabs-bg)) 42%")
+        );
+    }
+
+    #[test]
+    fn transparent_glass_setting_is_wired_and_defaults_off() {
+        let settings = crate::config::AppSettings::default();
+        assert!(!settings.appearance.transparent_glass);
+
+        let html = chrome_html();
+        for expected in [
+            r#"id="toggle-transparent-glass""#,
+            r#"onclick="toggleSetting('transparent_glass')""#,
+            "html.transparent-glass #top-chrome{",
+            "html.transparent-glass #horizontal-tabs{",
+            "html.transparent-glass:not(.workspace-glow) #horizontal-tabs{",
+            "html.transparent-glass #toolbar{",
+            "html.transparent-glass #sidebar{",
+            "html.transparent-glass #ai-sidebar,",
+            "--ai-text:var(--glass-text);",
+            "html.transparent-glass #address-bar:not(:focus-within):not(.suggestions-open){",
+            "html.transparent-glass #newtab-placeholder.nt-hide-background{",
+            "html.transparent-glass #content-loading{",
+            "--glass-popup-bg:",
+            "const glass = !!ap.transparent_glass && !!state.glass_active;",
+            "document.documentElement.classList.toggle('transparent-glass', glass);",
+            "setToggleEl('toggle-transparent-glass', !!app.transparent_glass);",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing transparent glass hook: {expected}"
+            );
+        }
+    }
 }

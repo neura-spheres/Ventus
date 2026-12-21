@@ -1709,10 +1709,17 @@ fn keep_frameless(window: &tao::window::Window) {
         unsafe {
             let hwnd = HWND(window.hwnd());
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-            let remove = WS_POPUP.0 as isize;
-            let add = (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0
-                as isize;
-            let next = (style & !remove) | add;
+            let mut remove = WS_POPUP;
+            let mut add = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+            // On Win11, WS_SYSMENU + WS_CAPTION causes DWM to paint ghost native
+            // caption buttons over an extended MARGINS = -1 glass frame even when
+            // WM_NCCALCSIZE returns 0; strip WS_SYSMENU only while glass is active.
+            if GLASS_ACTIVE.with(|g| g.get()) {
+                remove |= WS_SYSMENU;
+            } else {
+                add |= WS_SYSMENU;
+            }
+            let next = (style & !(remove.0 as isize)) | (add.0 as isize);
             if next != style {
                 let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, next);
                 let _ = SetWindowPos(
@@ -1792,12 +1799,16 @@ unsafe extern "system" fn resize_border_subclass_proc(
     ref_data: usize,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::{
-        Foundation::{LRESULT, RECT},
+        Foundation::{COLORREF, LRESULT, RECT},
+        Graphics::Gdi::{
+            CreateSolidBrush, DeleteObject, FillRect, GetStockObject, BLACK_BRUSH, HBRUSH, HDC,
+            HGDIOBJ,
+        },
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass},
             WindowsAndMessaging::{
-                DefWindowProcW, GetWindowInfo, IsZoomed, WINDOWINFO, WM_NCCALCSIZE, WM_NCDESTROY,
-                WM_NCHITTEST,
+                DefWindowProcW, GetClientRect, GetWindowInfo, IsZoomed, WINDOWINFO, WM_ERASEBKGND,
+                WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
             },
         },
     };
@@ -1805,6 +1816,27 @@ unsafe extern "system" fn resize_border_subclass_proc(
     let fullscreen = ref_data != 0 && (*(ref_data as *const AtomicBool)).load(Ordering::SeqCst);
 
     match msg {
+        WM_ERASEBKGND => {
+            // Paint per-HWND so popup/auth windows calling SetClassLongPtrW never
+            // clobber the main window's glass background brush.
+            let hdc = HDC(wparam.0 as isize);
+            let mut rc = RECT::default();
+            if hdc.0 != 0 && GetClientRect(hwnd, &mut rc).is_ok() {
+                if GLASS_ACTIVE.with(|g| g.get()) {
+                    let _ = FillRect(hdc, &rc, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                } else {
+                    let color = if MAIN_BG_DARK.with(|d| d.get()) {
+                        0x0014_1414
+                    } else {
+                        0x00f7_f3f2
+                    };
+                    let brush = CreateSolidBrush(COLORREF(color));
+                    let _ = FillRect(hdc, &rc, brush);
+                    let _ = DeleteObject(HGDIOBJ(brush.0));
+                }
+            }
+            LRESULT(1)
+        }
         WM_NCCALCSIZE => {
             if IsZoomed(hwnd).as_bool() || fullscreen {
                 return DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -1895,15 +1927,16 @@ fn set_dwm_attr<T>(
     window: &tao::window::Window,
     attr: windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE,
     val: T,
-) {
+) -> bool {
     use windows::Win32::{Foundation::HWND, Graphics::Dwm::DwmSetWindowAttribute};
     unsafe {
-        let _ = DwmSetWindowAttribute(
+        DwmSetWindowAttribute(
             HWND(window.hwnd()),
             attr,
             &val as *const T as *const _,
             std::mem::size_of_val(&val) as u32,
-        );
+        )
+        .is_ok()
     }
 }
 
@@ -1946,6 +1979,8 @@ fn set_window_shadow(_window: &tao::window::Window, _enabled: bool) {}
 #[cfg(windows)]
 thread_local! {
     static LAST_BG_BRUSH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static GLASS_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MAIN_BG_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static LAST_AFFINITY: std::cell::Cell<Option<(isize, bool)>> = const { std::cell::Cell::new(None) };
     static LAST_CHROME_BOUNDS: std::cell::Cell<Option<(isize, u32, u32)>> = const { std::cell::Cell::new(None) };
     static LAST_CHROME_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -2005,6 +2040,15 @@ fn clear_all_content_visibility_cache() {
 }
 
 #[cfg(windows)]
+fn theme_is_dark(theme: WebViewTheme) -> bool {
+    match theme {
+        WebViewTheme::Dark => true,
+        WebViewTheme::Light => false,
+        _ => crate::utils::sysinfo::os_prefers_dark(),
+    }
+}
+
+#[cfg(windows)]
 fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
     use windows::Win32::{
         Foundation::{BOOL, COLORREF, HWND},
@@ -2014,11 +2058,7 @@ fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
         },
         UI::WindowsAndMessaging::{SetClassLongPtrW, GET_CLASS_LONG_INDEX},
     };
-    let dark = match theme {
-        WebViewTheme::Dark => true,
-        WebViewTheme::Light => false,
-        _ => crate::utils::sysinfo::os_prefers_dark(),
-    };
+    let dark = theme_is_dark(theme);
     set_dwm_attr(window, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL::from(dark));
     let color = if dark { 0x0014_1414 } else { 0x00f7_f3f2 };
     unsafe {
@@ -2037,6 +2077,69 @@ fn set_window_theme(window: &tao::window::Window, theme: WebViewTheme) {
 
 #[cfg(not(windows))]
 fn set_window_theme(_window: &tao::window::Window, _theme: WebViewTheme) {}
+
+#[cfg(windows)]
+fn set_window_surface(
+    window: &tao::window::Window,
+    theme: WebViewTheme,
+    glass: bool,
+    fullscreen: bool,
+) -> bool {
+    use windows::Win32::{
+        Foundation::{BOOL, HWND},
+        Graphics::{
+            Dwm::{
+                DwmExtendFrameIntoClientArea, DWMWA_SYSTEMBACKDROP_TYPE,
+                DWMWA_USE_IMMERSIVE_DARK_MODE, DWMSBT_NONE, DWMSBT_TABBEDWINDOW,
+                DWMSBT_TRANSIENTWINDOW,
+            },
+            Gdi::InvalidateRect,
+        },
+        UI::Controls::MARGINS,
+    };
+    let dark = theme_is_dark(theme);
+    MAIN_BG_DARK.with(|d| d.set(dark));
+    set_dwm_attr(window, DWMWA_USE_IMMERSIVE_DARK_MODE, BOOL::from(dark));
+    let hwnd = HWND(window.hwnd());
+    if glass && !fullscreen {
+        let applied = [DWMSBT_TRANSIENTWINDOW, DWMSBT_TABBEDWINDOW]
+            .into_iter()
+            .any(|backdrop| set_dwm_attr(window, DWMWA_SYSTEMBACKDROP_TYPE, backdrop));
+        if applied {
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            unsafe {
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+                let _ = InvalidateRect(hwnd, None, true);
+            }
+            GLASS_ACTIVE.with(|g| g.set(true));
+            keep_frameless(window);
+            return true;
+        }
+    }
+    GLASS_ACTIVE.with(|g| g.set(false));
+    keep_frameless(window);
+    set_dwm_attr(window, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
+    set_window_shadow(window, !fullscreen);
+    unsafe {
+        let _ = InvalidateRect(hwnd, None, true);
+    }
+    false
+}
+
+#[cfg(not(windows))]
+fn set_window_surface(
+    _window: &tao::window::Window,
+    _theme: WebViewTheme,
+    _glass: bool,
+    _fullscreen: bool,
+) -> bool {
+    false
+}
 
 /// Prevent the window from appearing in screenshots/screen-recordings when in incognito mode.
 /// Uses WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+). Silently no-ops on older builds.
@@ -2551,6 +2654,9 @@ fn sync_content_clip(
 
 #[cfg(windows)]
 fn content_cut_w(state: &AppState, layout: AppLayout) -> u32 {
+    if GLASS_ACTIVE.with(|g| g.get()) && state.content_cover_open {
+        return layout.content.width.max(1);
+    }
     if state.content_fullscreen || !state.sidebar_auto_hide_open {
         return 0;
     }
@@ -3787,10 +3893,16 @@ fn set_content_clip_region(hwnd: isize, width: u32, height: u32, cut_w: u32) {
         let region = if cut_w == 0 {
             HRGN(0)
         } else {
-            let w = width.max(1) as i32;
-            let h = height.max(1) as i32;
-            let left = cut_w.min(width).max(1) as i32;
-            let region = CreateRectRgn(left, 0, w, h);
+            let (left, right, bottom) = if cut_w >= width {
+                (0, 0, 0)
+            } else {
+                (
+                    cut_w.min(width).max(1) as i32,
+                    width.max(1) as i32,
+                    height.max(1) as i32,
+                )
+            };
+            let region = CreateRectRgn(left, 0, right, bottom);
             if region.is_invalid() {
                 return;
             }
@@ -3832,10 +3944,52 @@ mod clip_cache_tests {
     fn failed_window_region_updates_remain_retryable() {
         set_chrome_clip_region(0, 800, 600, 200, 40, 0, false, false, &[], 0, false, 0, false);
         set_content_clip_region(0, 800, 600, 200);
+        set_content_clip_region(0, 800, 600, 800);
         set_content_clip_region(0, 800, 600, 0);
 
         assert!(LAST_CHROME_CLIP.with(|cache| cache.borrow().is_none()));
         assert!(LAST_CONTENT_CLIP.with(|cache| !cache.borrow().contains_key(&0)));
+    }
+
+    #[test]
+    fn content_cut_w_clips_full_width_only_when_glass_and_cover_active() {
+        let root = std::env::temp_dir().join(format!("ventus-cut-{}", uuid::Uuid::new_v4()));
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        let config = LayoutConfig {
+            sidebar_expanded_w: 240,
+            sidebar_collapsed_w: 52,
+            ai_sidebar_w: 340,
+            min_content_w: 320,
+            min_ai_sidebar_w: 280,
+            app_sidebar_w: 380,
+            app_header_h: 46,
+        };
+        let mut layout = AppLayout::calculate(PhysicalSize::new(1200, 800), 1.0, &state, &config);
+        state.settings.appearance.transparent_glass = true;
+        state.content_cover_open = true;
+
+        GLASS_ACTIVE.with(|g| g.set(false));
+        assert_eq!(content_cut_w(&state, layout), 0);
+
+        GLASS_ACTIVE.with(|g| g.set(true));
+        assert_eq!(content_cut_w(&state, layout), layout.content.width.max(1));
+
+        state.content_cover_open = false;
+        assert_eq!(content_cut_w(&state, layout), 0);
+
+        state.content_cover_open = true;
+        layout.content.width = 0;
+        assert_eq!(content_cut_w(&state, layout), 1);
+
+        GLASS_ACTIVE.with(|g| g.set(false));
     }
 }
 

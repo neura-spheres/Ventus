@@ -344,7 +344,7 @@ html:not(.workspace-glow) #top-chrome{border-bottom-color:var(--chrome-border)}
   display:none;align-items:center;gap:6px;
   height:var(--horizontal-tabs-h);flex:0 0 var(--horizontal-tabs-h);
   padding-left:8px;
-  background:linear-gradient(90deg,color-mix(in srgb,var(--ws-color) 18%,var(--horizontal-tabs-bg)),color-mix(in srgb,var(--ws-color) 6%,var(--horizontal-tabs-bg)) 42%,var(--horizontal-tabs-bg));
+  background:color-mix(in srgb,var(--ws-color) 18%,var(--horizontal-tabs-bg));
   min-width:0;position:relative;z-index:102;overflow:hidden;
 }
 html:not(.workspace-glow) #horizontal-tabs{background:var(--horizontal-tabs-bg)}
@@ -727,11 +727,12 @@ html:not(.workspace-glow) #sidebar::after{opacity:0}
 .tb-btn{
   display:flex;align-items:center;justify-content:center;
   width:32px;height:32px;border-radius:var(--radius-sm);
-  border:none;background:transparent;color:var(--text-muted);
+  border:none;outline:none;background:transparent;color:var(--text-muted);
   cursor:pointer;transition:background var(--transition),color var(--transition);
   flex-shrink:0;position:relative;
 }
-.tb-btn:hover{background:var(--bg-hover);color:var(--text)}
+.tb-btn:hover,
+.tb-btn:focus-visible{background:var(--bg-hover);color:var(--text)}
 .tb-btn:active{background:var(--bg-active)}
 .tb-btn:disabled{opacity:0.3;cursor:default;pointer-events:none}
 .tb-btn.active{color:var(--accent);background:var(--accent-dim)}
@@ -2713,7 +2714,8 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 }
 .settings-toggle:last-child{border-bottom:none}
 .settings-toggle-info{flex:1;padding-right:16px}
-.settings-toggle-info .toggle-title{font-size:13px;font-weight:500;color:var(--text)}
+.settings-toggle-info .toggle-title{display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:var(--text)}
+.settings-toggle-info .toggle-badge{font-size:10px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--warning-dim);color:var(--warning);letter-spacing:0.01em}
 .settings-toggle-info .toggle-desc{font-size:11px;color:var(--text-muted);margin-top:3px;line-height:1.4}
 .toggle-switch{
   position:relative;width:40px;height:22px;
@@ -4555,16 +4557,18 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   align-self:stretch;margin-left:4px;
 }
 .win-btn{
-  width:46px;height:100%;border:none;background:transparent;
+  width:46px;height:100%;border:none;outline:none;background:transparent;
   color:var(--text-dim);cursor:default;padding:0;
   display:flex;align-items:center;justify-content:center;
   transition:background var(--transition),color var(--transition);
   border-radius:0;flex-shrink:0;-webkit-user-select:none;
   -webkit-app-region:no-drag;
 }
-.win-btn:hover{background:var(--bg-hover);color:var(--text)}
+.win-btn:hover,
+.win-btn:focus-visible{background:var(--bg-hover);color:var(--text)}
 .win-btn:active{background:var(--bg-active)}
-.win-btn-close:hover{background:#c42b1c;color:#fff}
+.win-btn-close:hover,
+.win-btn-close:focus-visible{background:#c42b1c;color:#fff}
 .win-btn-close:active{background:#b02316;color:#fff}
 
 /* animations */
@@ -4889,6 +4893,155 @@ svg{display:block;flex-shrink:0}
 .gate-content h3{font-size:21px;letter-spacing:-.04em;font-weight:650}
 .gate-content p{color:var(--text-muted);font-size:13px;line-height:1.55;margin:9px 0 22px;overflow-wrap:anywhere}
 .gate-content .plan-link{margin-top:12px}
+
+/* ── Transparent Glass (Windows 11 Desktop Acrylic chrome) ── */
+html.transparent-glass{
+  --horizontal-tabs-bg:rgba(8,10,14,0.16);
+  --glass-toolbar-bg:rgba(10,12,16,0.22);
+  --glass-sidebar-bg:rgba(10,12,16,0.22);
+  --glass-newtab-bg:rgba(8,10,14,0.14);
+  --glass-border:rgba(255,255,255,0.10);
+  --glass-active-tab:rgba(255,255,255,0.13);
+  --glass-active-tab-border:rgba(255,255,255,0.15);
+  --glass-active-tab-shadow:inset 0 1px 0 rgba(255,255,255,0.15),0 1px 3px rgba(0,0,0,0.18);
+  --glass-address-bg:rgba(0,0,0,0.28);
+  --glass-address-border:rgba(255,255,255,0.12);
+  --glass-popup-bg:rgba(18,18,22,0.78);
+  --glass-popup-border:rgba(255,255,255,0.12);
+  --glass-text:#ffffff;
+  --glass-text-muted:rgba(255,255,255,0.86);
+  --glass-text-dim:rgba(255,255,255,0.76);
+  --glass-text-shadow:0 1px 2px rgba(0,0,0,0.48);
+  --glass-icon-shadow:drop-shadow(0 1px 1.5px rgba(0,0,0,0.45));
+}
+html.transparent-glass[data-theme="light"]{
+  --horizontal-tabs-bg:rgba(255,255,255,0.18);
+  --glass-toolbar-bg:rgba(255,255,255,0.28);
+  --glass-sidebar-bg:rgba(255,255,255,0.24);
+  --glass-newtab-bg:rgba(255,255,255,0.16);
+  --glass-border:rgba(0,0,0,0.09);
+  --glass-active-tab:rgba(255,255,255,0.58);
+  --glass-active-tab-border:rgba(255,255,255,0.70);
+  --glass-active-tab-shadow:0 1px 4px rgba(0,0,0,0.08);
+  --glass-address-bg:rgba(255,255,255,0.56);
+  --glass-address-border:rgba(0,0,0,0.10);
+  --glass-popup-bg:rgba(250,250,253,0.82);
+  --glass-popup-border:rgba(0,0,0,0.10);
+  --glass-text:#0f0f12;
+  --glass-text-muted:rgba(15,15,18,0.82);
+  --glass-text-dim:rgba(15,15,18,0.70);
+  --glass-text-shadow:0 1px 2px rgba(255,255,255,0.60);
+  --glass-icon-shadow:drop-shadow(0 1px 1px rgba(255,255,255,0.55));
+}
+html.transparent-glass #top-chrome,
+html.transparent-glass #sidebar,
+html.transparent-glass #ai-sidebar,
+html.transparent-glass #app-sidebar{
+  --text:var(--glass-text);
+  --text-muted:var(--glass-text-muted);
+  --text-dim:var(--glass-text-dim);
+  --chrome-border:var(--glass-border);
+}
+html.transparent-glass #ai-sidebar{
+  --ai-text:var(--glass-text);
+  --ai-muted:var(--glass-text-muted);
+  --ai-dim:var(--glass-text-dim);
+}
+html.transparent-glass #horizontal-tabs,
+html.transparent-glass #toolbar,
+html.transparent-glass #bookmarks-bar,
+html.transparent-glass #sidebar{
+  text-shadow:var(--glass-text-shadow);
+}
+html.transparent-glass :is(#horizontal-tabs,#toolbar,#bookmarks-bar,#sidebar) svg{
+  filter:var(--glass-icon-shadow);
+}
+html.transparent-glass #address-bar,
+html.transparent-glass #address-bar svg{
+  text-shadow:none;
+  filter:none;
+}
+html.transparent-glass .tb-btn:hover,
+html.transparent-glass .tb-btn:focus-visible,
+html.transparent-glass .win-btn:not(.win-btn-close):hover,
+html.transparent-glass .win-btn:not(.win-btn-close):focus-visible{background:var(--soft-btn-bg-hover);color:var(--text)}
+html.transparent-glass .tb-btn:active,
+html.transparent-glass .win-btn:not(.win-btn-close):active{background:var(--soft-btn-bg)}
+html.transparent-glass .tb-btn:disabled{opacity:0.44}
+html.transparent-glass #top-chrome{
+  background:transparent;
+}
+html.transparent-glass #horizontal-tabs{
+  background:color-mix(in srgb,var(--ws-color) 12%,var(--horizontal-tabs-bg));
+}
+html.transparent-glass:not(.workspace-glow) #horizontal-tabs{
+  background:var(--horizontal-tabs-bg);
+}
+html.transparent-glass #horizontal-tab-list .tab-item.active{
+  height:30px;min-height:30px;margin-bottom:4px;padding-bottom:0;
+  border-radius:8px;background:var(--glass-active-tab);
+  border:1px solid var(--glass-active-tab-border);
+  box-shadow:var(--glass-active-tab-shadow);
+}
+html.transparent-glass #horizontal-tab-list .tab-item.active::before,
+html.transparent-glass #horizontal-tab-list .tab-item.active::after{
+  display:none;
+}
+html.transparent-glass #app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item.active{
+  height:24px;min-height:24px;margin-bottom:3px;padding-bottom:0;border-radius:7px;
+}
+html.transparent-glass #toolbar{
+  background:var(--glass-toolbar-bg);
+}
+html.transparent-glass #address-bar:not(:focus-within):not(.suggestions-open){
+  --address-fill:var(--glass-address-bg);
+  border-color:var(--glass-address-border);
+}
+html.transparent-glass #bookmarks-bar{
+  background:var(--glass-toolbar-bg);
+  border-bottom-color:var(--glass-border);
+}
+html.transparent-glass #sidebar{
+  background:var(--glass-sidebar-bg);
+}
+html.transparent-glass #ai-sidebar,
+html.transparent-glass #app-sidebar{
+  background:var(--glass-sidebar-bg);
+}
+html.transparent-glass #ai-header,
+html.transparent-glass #ai-input-area,
+html.transparent-glass .mm-custom,
+html.transparent-glass #app-rail,
+html.transparent-glass #app-panel-body{
+  background:transparent;
+}
+html.transparent-glass #newtab-placeholder.nt-hide-background{
+  background:var(--glass-newtab-bg);
+}
+html.transparent-glass #content-loading{
+  background:transparent;
+}
+html.transparent-glass :is(#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#ctx-menu,#sb-ws-popover),
+html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
+  background:var(--glass-popup-bg);
+  border-color:var(--glass-popup-border);
+  -webkit-backdrop-filter:blur(22px) saturate(140%);
+  backdrop-filter:blur(22px) saturate(140%);
+  --bg-hover:var(--soft-btn-bg-hover);
+  --bg-active:var(--soft-btn-bg);
+}
+html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-background{
+  --nt-hero-text:#141417;
+  --nt-hero-soft:rgba(20,20,23,0.68);
+  --nt-white:#141417;
+  --nt-clock-muted:rgba(20,20,23,0.52);
+  --nt-shortcut-add-border:rgba(0,0,0,0.22);
+  --nt-label-text-shadow:none;
+  --nt-hero-shadow:0 0 0 transparent;
+}
+html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-background .newtab-shortcut-label{
+  text-shadow:none;
+}
 </style>
 </head>
 <body>
@@ -5939,6 +6092,13 @@ svg{display:block;flex-shrink:0}
             <div class="toggle-desc">Tint the tab bar, sidebar, and address bar with the active workspace color</div>
           </div>
           <div class="toggle-switch" id="toggle-workspace-glow" onclick="toggleSetting('workspace_glow')"></div>
+        </div>
+        <div class="settings-toggle">
+          <div class="settings-toggle-info">
+            <div class="toggle-title">Transparent glass <span class="toggle-badge">Experimental</span></div>
+            <div class="toggle-desc">Experimental: Apply a translucent frosted glass effect to the browser chrome on Windows 11. Appearance and contrast may vary depending on what is behind the window.</div>
+          </div>
+          <div class="toggle-switch" id="toggle-transparent-glass" onclick="toggleSetting('transparent_glass')"></div>
         </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
@@ -10041,7 +10201,8 @@ function applyTheme() {
   const ap = (state.settings && state.settings.appearance) || {};
   const rm = !!ap.reduce_motion;
   const wsGlow = ap.workspace_glow !== false;
-  const sig = `${theme}|${rm ? 1 : 0}|${wsGlow ? 1 : 0}`;
+  const glass = !!ap.transparent_glass && !!state.glass_active;
+  const sig = `${theme}|${rm ? 1 : 0}|${wsGlow ? 1 : 0}|${glass ? 1 : 0}`;
   if (sig === _lastThemeSig) return;
   _lastThemeSig = sig;
   abRgb = '';
@@ -10049,6 +10210,7 @@ function applyTheme() {
   document.documentElement.setAttribute('data-theme', theme);
   document.documentElement.classList.toggle('reduce-motion', rm);
   document.documentElement.classList.toggle('workspace-glow', wsGlow);
+  document.documentElement.classList.toggle('transparent-glass', glass);
   if (Object.values(_chromeOverlayCache).some(v => v && v !== '0')) {
     refreshSuggestionOverlayBounds();
   }
@@ -11140,6 +11302,7 @@ function populateSettingsPanel() {
   setToggleEl('toggle-bookmarks-bar-new-tab-only', !!app.bookmarks_bar_new_tab_only);
   setToggleEl('toggle-show-url', app.show_tab_url !== false);
   setToggleEl('toggle-workspace-glow', app.workspace_glow !== false);
+  setToggleEl('toggle-transparent-glass', !!app.transparent_glass);
   setToggleEl('toggle-reduce-motion', !!app.reduce_motion);
   setToggleEl('toggle-compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
   renderToolbarButtonSettings();

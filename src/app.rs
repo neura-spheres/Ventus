@@ -158,6 +158,7 @@ pub struct AppState {
     /// Downloaded installer waiting for the user to restart.
     pub update_ready: Option<String>,
     pub content_fullscreen: bool,
+    pub glass_active: bool,
     pub pending_nav_urls: HashMap<String, String>,
     pub https_upgrades: HashMap<String, String>,
     pub native_loads: HashMap<String, String>,
@@ -506,6 +507,7 @@ impl AppState {
             pending_update_version: None,
             pending_update_notes: None,
             content_fullscreen: false,
+            glass_active: false,
             pending_nav_urls: HashMap::new(),
             https_upgrades: HashMap::new(),
             native_loads: HashMap::new(),
@@ -916,6 +918,7 @@ impl AppState {
             requested_permissions: &'a HashMap<String, BTreeSet<String>>,
             untranslatable_hosts: &'a HashSet<String>,
             translatable_hosts: &'a HashSet<String>,
+            glass_active: bool,
         }
 
         let active_tab = self.tab_manager.active_tab();
@@ -982,6 +985,7 @@ impl AppState {
             requested_permissions: &self.requested_permissions,
             untranslatable_hosts: &self.untranslatable_hosts,
             translatable_hosts: &self.translatable_hosts,
+            glass_active: self.glass_active,
         };
         serde_json::to_string(&payload).unwrap_or_default()
     }
@@ -7296,6 +7300,11 @@ fn handle_save_settings(
                 state.settings.appearance.workspace_glow = v;
             }
         }
+        "transparent_glass" => {
+            if let Some(v) = value.as_bool() {
+                state.settings.appearance.transparent_glass = v;
+            }
+        }
         "font_family" => {
             if let Some(v) = value.as_str() {
                 state.settings.appearance.font_family = match v {
@@ -8960,5 +8969,31 @@ mod held_content_tests {
         assert!(!beta_after_clear
             .iter()
             .any(|i| i.url.contains("beta.example")));
+    }
+
+    #[test]
+    fn chrome_state_json_reports_glass_active_and_setting() {
+        let root = std::env::temp_dir().join(format!("ventus-glass-{}", uuid::Uuid::new_v4()));
+        let conn = crate::storage::database::in_memory().unwrap();
+        crate::storage::migrations::run(&conn).unwrap();
+        let mut state = super::AppState::new(
+            conn,
+            crate::config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        let initial: serde_json::Value = serde_json::from_str(&state.chrome_state_json()).unwrap();
+        assert_eq!(initial["glass_active"], false);
+        assert_eq!(
+            initial["settings"]["appearance"]["transparent_glass"],
+            false
+        );
+
+        state.settings.appearance.transparent_glass = true;
+        state.glass_active = true;
+        let active: serde_json::Value = serde_json::from_str(&state.chrome_state_json()).unwrap();
+        assert_eq!(active["glass_active"], true);
+        assert_eq!(active["settings"]["appearance"]["transparent_glass"], true);
     }
 }

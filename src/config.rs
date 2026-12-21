@@ -132,6 +132,8 @@ pub struct AppearanceSettings {
     pub reduce_motion: bool,
     #[serde(default = "default_true")]
     pub workspace_glow: bool,
+    #[serde(default)]
+    pub transparent_glass: bool,
     pub corner_radius: String,
     pub font_size: String,
     #[serde(default = "default_font_family")]
@@ -160,6 +162,7 @@ impl Default for AppearanceSettings {
             bookmarks_bar_new_tab_only: false,
             reduce_motion: false,
             workspace_glow: true,
+            transparent_glass: false,
             corner_radius: "soft".to_string(),
             font_size: "medium".to_string(),
             font_family: default_font_family(),
@@ -1181,5 +1184,18 @@ mod tests {
                 "settings".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn transparent_glass_defaults_off_and_roundtrips() {
+        let legacy: AppSettings = serde_json::from_str("{}").expect("legacy settings parse");
+        assert!(!legacy.appearance.transparent_glass);
+
+        let mut settings = AppSettings::default();
+        assert!(!settings.appearance.transparent_glass);
+        settings.appearance.transparent_glass = true;
+        let json = serde_json::to_string(&settings).expect("serialize settings");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize settings");
+        assert!(parsed.appearance.transparent_glass);
     }
 }
