@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 pub enum Theme {
     Dark,
     Light,
+    /// Dark navy palette with falling snow and fairy lights.
+    Snowy,
     System,
 }
 

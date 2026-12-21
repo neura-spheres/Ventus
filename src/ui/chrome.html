@@ -262,6 +262,168 @@
   --nt-news-empty-overlay:radial-gradient(circle at top left,rgba(85,87,232,0.13),transparent 42%),linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.28));
 }
 
+[data-theme="snowy"]{
+  /* Ventus snowy night theme — midnight navy, snow white, cranberry and candle gold */
+  --bg:#0a1020;
+  --bg-elevated:#111a2e;
+  --bg-hover:#18233b;
+  --bg-active:#202d48;
+  --bg-card:#0e1628;
+  --border:#26344f;
+  --border-subtle:#172238;
+  --text:#eef4ff;
+  --text-muted:#9fb0cc;
+  --text-dim:#8c9dba;
+  --accent:#ef4f5f;
+  --accent-hover:#f56b79;
+  --accent-dim:rgba(239,79,95,0.16);
+  --accent-glow:rgba(239,79,95,0.34);
+  --accent-gradient:linear-gradient(135deg,#c9283a,#ef4f5f,#f5c26b);
+  --accent-text:#ffb8bf;
+  --success:#3ddc84;
+  --success-dim:rgba(61,220,132,0.12);
+  --success-glow:rgba(61,220,132,0.18);
+  --warning:#f5c26b;
+  --warning-dim:rgba(245,194,107,0.12);
+  --warning-glow:rgba(245,194,107,0.20);
+  --shadow:0 4px 24px rgba(2,6,18,0.6);
+  --shadow-sm:0 2px 10px rgba(2,6,18,0.45);
+  --ai-ring:rgba(200,220,255,0.16);
+  --ai-shadow:rgba(2,6,18,0.4);
+  --chrome-bg:#0c1326;
+  --horizontal-tabs-bg:#070c1a;
+  --chrome-border:rgba(200,220,255,0.08);
+  --modal-bg:#101a2f;
+  --modal-bg-2:#16223a;
+  --modal-border:rgba(200,220,255,0.10);
+  --overlay-bg:rgba(3,7,18,0.66);
+  --overlay-bg-soft:rgba(3,7,18,0.48);
+  --modal-shadow:0 32px 80px rgba(2,6,18,0.6),0 0 0 0.5px rgba(200,220,255,0.08);
+  --popover-shadow:0 8px 32px rgba(2,6,18,0.55);
+  --sidebar-shadow:2px 0 20px rgba(2,6,18,0.3);
+  --sidebar-float-shadow:4px 0 28px rgba(2,6,18,0.4);
+  --ws-glow-rgb:120,170,255;
+  --ws-picker-rgb:239,79,95;
+  --soft-btn-bg:rgba(200,220,255,0.07);
+  --soft-btn-bg-hover:rgba(200,220,255,0.12);
+  --workspace-tile:#0e1730;
+  --workspace-tile-border:rgba(200,220,255,0.12);
+  --sidebar-bottom-icon:rgba(238,244,255,0.74);
+  --sidebar-bottom-icon-hover:rgba(238,244,255,0.96);
+  --sidebar-bottom-icon-disabled:rgba(238,244,255,0.34);
+  --nt-panel:rgba(10,16,34,0.72);
+  --nt-panel-strong:rgba(10,16,34,0.88);
+  --nt-suggestion-surface:rgba(10,16,34,0.96);
+  --nt-search-bg:rgba(10,18,40,0.46);
+  --nt-search-bg-focus:rgba(10,18,40,0.54);
+  --nt-top-readable-bg:rgba(10,16,34,0.48);
+  --nt-hero-text:#f4f8ff;
+  --nt-white:#f4f8ff;
+  --nt-news-empty:linear-gradient(135deg,rgba(14,24,48,0.94),rgba(30,48,84,0.78));
+  --nt-news-empty-overlay:radial-gradient(circle at top left,rgba(239,79,95,0.22),transparent 42%),linear-gradient(180deg,rgba(3,7,18,0.08),rgba(3,7,18,0.48));
+  /* night sky used by the sidebar and the new tab page */
+  --snow-sky:
+    radial-gradient(circle at 86% 14%,#fff7df 0 22px,rgba(255,240,200,0.28) 25px,rgba(255,240,200,0.10) 60px,transparent 150px),
+    radial-gradient(ellipse 46% 14% at 18% 102%,rgba(226,238,255,0.20),transparent 72%),
+    radial-gradient(ellipse 40% 11% at 70% 104%,rgba(226,238,255,0.16),transparent 72%),
+    radial-gradient(ellipse 90% 7% at 50% 103%,rgba(226,238,255,0.14),transparent 80%),
+    linear-gradient(180deg,#050a17 0%,#0b1630 55%,#172a4d 100%);
+}
+
+/* ── Snowy night: decorations ─────────────────────────────── */
+#snowfall{display:none}
+[data-theme="snowy"] #snowfall{
+  display:block;position:fixed;inset:0;overflow:hidden;
+  pointer-events:none;z-index:180;
+}
+html.reduce-motion #snowfall{display:none!important}
+#snowfall i{
+  --tile:200px;
+  position:absolute;left:-40px;right:-40px;top:calc(var(--tile) * -1);
+  height:calc(100% + var(--tile));
+  background-repeat:repeat;background-size:var(--tile) var(--tile);
+  will-change:transform,translate;
+  animation:snow-fall 12s linear infinite,snow-sway 6s ease-in-out infinite alternate;
+}
+/* far layer: tiny, dim, slow */
+#snowfall i:nth-child(1){
+  --tile:150px;opacity:.5;
+  background-image:
+    radial-gradient(circle at 18px 24px,#fff 0 0.8px,transparent 1.4px),
+    radial-gradient(circle at 92px 58px,#fff 0 0.7px,transparent 1.3px),
+    radial-gradient(circle at 128px 112px,#fff 0 0.9px,transparent 1.5px),
+    radial-gradient(circle at 46px 132px,#fff 0 0.7px,transparent 1.3px),
+    radial-gradient(circle at 70px 90px,#fff 0 0.6px,transparent 1.2px);
+  animation-duration:20s,7s;
+}
+/* middle layer */
+#snowfall i:nth-child(2){
+  --tile:230px;opacity:.7;
+  background-image:
+    radial-gradient(circle at 34px 40px,#fff 0 1.2px,transparent 2px),
+    radial-gradient(circle at 160px 18px,#fff 0 1px,transparent 1.8px),
+    radial-gradient(circle at 204px 150px,#fff 0 1.3px,transparent 2.1px),
+    radial-gradient(circle at 98px 196px,#fff 0 1.1px,transparent 1.9px);
+  animation-duration:14s,5.5s;
+  animation-delay:0s,-2s;
+}
+/* near layer: larger, soft, faster */
+#snowfall i:nth-child(3){
+  --tile:340px;opacity:.85;
+  background-image:
+    radial-gradient(circle at 60px 80px,rgba(255,255,255,.95) 0 1.6px,rgba(255,255,255,.35) 2.4px,transparent 3.4px),
+    radial-gradient(circle at 250px 210px,rgba(255,255,255,.95) 0 1.8px,rgba(255,255,255,.35) 2.6px,transparent 3.6px),
+    radial-gradient(circle at 170px 310px,rgba(255,255,255,.9) 0 1.4px,rgba(255,255,255,.3) 2.2px,transparent 3.2px);
+  animation-duration:9s,4s;
+  animation-delay:0s,-1s;
+}
+@keyframes snow-fall{to{transform:translate3d(0,var(--tile),0)}}
+@keyframes snow-sway{from{translate:-14px 0}to{translate:14px 0}}
+
+/* string of fairy lights along the bottom edge of the top chrome */
+[data-theme="snowy"] #top-chrome::before,
+[data-theme="snowy"] #top-chrome::after{
+  content:"";position:absolute;left:0;right:0;bottom:0;height:7px;
+  pointer-events:none;z-index:103;
+}
+[data-theme="snowy"] #top-chrome::before{
+  background:
+    radial-gradient(circle at 23px 4px,#ff5a6a 0 1.8px,rgba(255,90,106,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x,
+    radial-gradient(circle at 69px 4px,#ffd36b 0 1.8px,rgba(255,211,107,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x,
+    radial-gradient(circle at 115px 4px,#4ee08f 0 1.8px,rgba(78,224,143,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x,
+    radial-gradient(circle at 161px 4px,#7cc4ff 0 1.8px,rgba(124,196,255,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x,
+    linear-gradient(rgba(200,220,255,.12),rgba(200,220,255,.12)) 0 1px/100% 1px no-repeat;
+  animation:snow-twinkle 2.6s ease-in-out infinite;
+}
+[data-theme="snowy"] #top-chrome::after{
+  background:
+    radial-gradient(circle at 46px 4px,#7cc4ff 0 1.8px,rgba(124,196,255,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x,
+    radial-gradient(circle at 92px 4px,#ff5a6a 0 1.8px,rgba(255,90,106,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x,
+    radial-gradient(circle at 138px 4px,#ffd36b 0 1.8px,rgba(255,211,107,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x,
+    radial-gradient(circle at 180px 4px,#4ee08f 0 1.8px,rgba(78,224,143,.35) 2.6px,transparent 3.6px) 0 0/184px 7px repeat-x;
+  animation:snow-twinkle 2.6s ease-in-out -1.3s infinite;
+}
+@keyframes snow-twinkle{0%,100%{opacity:1}50%{opacity:.25}}
+html:has(#app.content-fullscreen) #snowfall{display:none}
+
+/* sidebar: night sky with a soft snowdrift under the workspace glow */
+[data-theme="snowy"] #sidebar{background:linear-gradient(180deg,#0a1124 0%,#0d1830 60%,#13213f 100%)}
+[data-theme="snowy"] #sidebar::before{
+  content:"";position:absolute;left:-20px;right:-20px;bottom:-10px;height:90px;
+  pointer-events:none;z-index:0;
+  background:
+    radial-gradient(ellipse 60% 55% at 22% 100%,rgba(232,242,255,.16),transparent 70%),
+    radial-gradient(ellipse 55% 45% at 78% 100%,rgba(232,242,255,.13),transparent 70%),
+    radial-gradient(ellipse 80% 30% at 50% 100%,rgba(232,242,255,.10),transparent 75%);
+}
+[data-theme="snowy"] .theme-card.selected{background:rgba(239,79,95,0.10)}
+
+/* new tab: night sky when no wallpaper is shown */
+[data-theme="snowy"] #newtab-placeholder{
+  background:var(--nt-vignette),var(--nt-scrim),var(--nt-bg-image,linear-gradient(transparent,transparent)),var(--snow-sky);
+}
+[data-theme="snowy"] #newtab-placeholder.nt-hide-background{background:var(--snow-sky)}
+
 html,body{height:100%;overflow:hidden;user-select:none;-webkit-user-select:none;background:transparent}
 body{font-family:var(--font);background:transparent;color:var(--text);font-size:13px;line-height:1.5}
 button,input,select,textarea{font-family:var(--font)}
@@ -2507,7 +2669,7 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
   font-family:var(--font);padding:9px;
 }
 .ob-btn-secondary:hover{color:var(--text)}
-.ob-theme-row{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+.ob-theme-row{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
 .ob-sidebar-chips{display:flex;gap:4px;padding:4px;background:var(--modal-bg-2);border:1px solid var(--modal-border);border-radius:13px}
 .ob-sidebar-chip{
   flex:1;padding:8px 6px;border-radius:9px;border:none;
@@ -4243,6 +4405,7 @@ svg{display:block;flex-shrink:0}
 </style>
 </head>
 <body>
+<div id="snowfall" aria-hidden="true"><i></i><i></i><i></i></div>
 <div id="app" class="sidebar-auto-hide">
 
 <div id="top-chrome">
@@ -5028,6 +5191,10 @@ svg{display:block;flex-shrink:0}
               <div class="theme-preview" style="background:linear-gradient(135deg,#f5f5f7,#ffffff)"></div>
               <div class="theme-name">Light</div>
             </div>
+            <div class="theme-card" id="theme-snowy" onclick="setTheme('snowy')">
+              <div class="theme-preview" style="background:radial-gradient(circle at 22% 30%,#fff 0 1px,transparent 1.6px),radial-gradient(circle at 64% 22%,#fff 0 1px,transparent 1.6px),radial-gradient(circle at 82% 62%,#fff 0 1.2px,transparent 1.8px),radial-gradient(circle at 40% 70%,#fff 0 0.9px,transparent 1.5px),radial-gradient(circle at 86% 18%,rgba(255,246,220,.55) 0 4px,transparent 9px),linear-gradient(180deg,#050a17,#172a4d)"></div>
+              <div class="theme-name">Snowy Night</div>
+            </div>
             <div class="theme-card" id="theme-system" onclick="setTheme('system')">
               <div class="theme-preview" style="background:linear-gradient(135deg,#0f0f10 50%,#f5f5f7 50%)"></div>
               <div class="theme-name">System</div>
@@ -5808,6 +5975,10 @@ svg{display:block;flex-shrink:0}
           <div class="theme-card" id="ob-theme-light" onclick="obSelectTheme('light')">
             <div class="theme-preview" style="background:linear-gradient(135deg,#f5f5f7,#ffffff)"></div>
             <div class="theme-name">Light</div>
+          </div>
+          <div class="theme-card" id="ob-theme-snowy" onclick="obSelectTheme('snowy')">
+            <div class="theme-preview" style="background:radial-gradient(circle at 22% 30%,#fff 0 1px,transparent 1.6px),radial-gradient(circle at 64% 22%,#fff 0 1px,transparent 1.6px),radial-gradient(circle at 82% 62%,#fff 0 1.2px,transparent 1.8px),radial-gradient(circle at 40% 70%,#fff 0 0.9px,transparent 1.5px),radial-gradient(circle at 86% 18%,rgba(255,246,220,.55) 0 4px,transparent 9px),linear-gradient(180deg,#050a17,#172a4d)"></div>
+            <div class="theme-name">Snowy Night</div>
           </div>
           <div class="theme-card" id="ob-theme-system" onclick="obSelectTheme('system')">
             <div class="theme-preview" style="background:linear-gradient(135deg,#0f0f10 50%,#f5f5f7 50%)"></div>
@@ -8391,7 +8562,8 @@ function effectiveTheme() {
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     return prefersDark ? 'dark' : 'light';
   }
-  return key === 'light' ? 'light' : 'dark';
+  if (key === 'light' || key === 'snowy') return key;
+  return 'dark';
 }
 
 function defaultNewtabFontColor() {
@@ -9485,7 +9657,7 @@ function populateSettingsPanel() {
   const modeMap = {expanded:'expanded', compact:'compact', auto_hide:'auto_hide'};
   setSelectValue('set-sidebar-mode', modeMap[app.sidebar_mode] || 'expanded');
   renderTabLayoutSettings();
-  const themeMap = {dark:'dark', light:'light', system:'system'};
+  const themeMap = {dark:'dark', light:'light', snowy:'snowy', system:'system'};
   const themeKey = themeMap[(app.theme || '').toLowerCase()] || 'dark';
   document.querySelectorAll('.theme-card').forEach(c => c.classList.remove('selected'));
   const tc = document.getElementById('theme-' + themeKey);
@@ -16838,7 +17010,7 @@ function openOnboarding() {
   obDirection = 1;
   const s = state.settings || {};
   const ap = s.appearance || {};
-  obTheme = ['dark', 'light', 'system'].includes(ap.theme) ? ap.theme : 'dark';
+  obTheme = ['dark', 'light', 'snowy', 'system'].includes(ap.theme) ? ap.theme : 'dark';
   obSidebarMode = ['auto_hide', 'expanded', 'compact'].includes(ap.sidebar_mode) ? ap.sidebar_mode : 'auto_hide';
   obEngine = (s.search && s.search.default_engine) || 'google';
   obRegion = s.region || '';

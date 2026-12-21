@@ -103,7 +103,7 @@ const MAIN_FREEZE_MS: u128 = 3000;
 
 fn webview_theme(theme: &config::Theme) -> WebViewTheme {
     match theme {
-        config::Theme::Dark => WebViewTheme::Dark,
+        config::Theme::Dark | config::Theme::Snowy => WebViewTheme::Dark,
         config::Theme::Light => WebViewTheme::Light,
         config::Theme::System => WebViewTheme::Auto,
     }

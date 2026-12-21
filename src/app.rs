@@ -5621,6 +5621,7 @@ fn handle_save_settings(
             if let Some(t) = value.as_str() {
                 state.settings.appearance.theme = match t {
                     "light" => crate::config::Theme::Light,
+                    "snowy" => crate::config::Theme::Snowy,
                     "system" => crate::config::Theme::System,
                     _ => crate::config::Theme::Dark,
                 };
