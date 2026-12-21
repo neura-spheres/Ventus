@@ -45,7 +45,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build release
-        run: cargo build --release --locked
+        run: cargo --config "build.rustc-workspace-wrapper=''" build --release --locked
 
       - name: Verify and stage private media tools
         shell: pwsh

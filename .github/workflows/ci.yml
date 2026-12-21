@@ -47,7 +47,7 @@ jobs:
           restore-keys: ${{ runner.os }}-ci-cargo-
 
       - name: Cargo check
-        run: cargo check --locked
+        run: cargo --config "build.rustc-workspace-wrapper=''" check --locked
 
       - name: Cargo build
-        run: cargo build --locked
+        run: cargo --config "build.rustc-workspace-wrapper=''" build --locked
