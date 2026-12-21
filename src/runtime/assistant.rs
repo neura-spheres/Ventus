@@ -581,16 +581,17 @@ fn spawn_auth_window(
         width: size.width.max(1),
         height: size.height.max(1),
     };
+    let auth_url = format!("http://localhost:{}/", port);
     let wv = WebViewBuilder::new_as_child(&window)
         .with_bounds(rect)
         .with_background_color((13, 15, 19, 255))
-        .with_url(&format!("http://localhost:{}/", port))
         .with_browser_accelerator_keys(false)
         .with_additional_browser_args(browser_args.to_string())
         .with_web_context(web_context)
         .build()
         .ok()?;
     attach_new_window_handler(&wv, proxy, false);
+    attach_edge_identity(&wv, Some(&auth_url));
     window.set_visible(true);
     Some((window, wv))
 }

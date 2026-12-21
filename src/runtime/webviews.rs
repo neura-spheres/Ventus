@@ -661,11 +661,6 @@ fn build_content_webview_once(
             .with_web_context(web_context)
             .with_html(ui::new_tab::new_tab_html())
             .build()?
-    } else if load_now {
-        builder
-            .with_web_context(web_context)
-            .with_url(url)
-            .build()?
     } else {
         builder.with_web_context(web_context).build()?
     };
@@ -705,6 +700,13 @@ fn build_content_webview_once(
         attach_permission_handler(&wv, proxy.clone(), tab_id.to_string(), incognito);
         attach_download_handler(&wv, proxy.clone(), tab_id.to_string(), (!incognito).then(||state.trust.clone()));
         attach_audio_playing_handler(&wv, proxy.clone(), tab_id.to_string());
+        if !is_neura {
+            attach_edge_identity(&wv, load_now.then_some(url));
+        }
+    }
+    #[cfg(not(windows))]
+    if !is_neura && load_now {
+        let _ = wv.load_url(url);
     }
 
     tracing::info!(target: "ventus::nav", tab = %tab_id, url = %crate::utils::url::log_url(&url), load_now, incognito, "content WebView built");
@@ -1661,7 +1663,9 @@ fn discard_content_view(
             "tab discarded by memory trim"
         );
     }
-    content_views.remove(id);
+    if let Some(wv) = content_views.remove(id) {
+        clear_pending_identity_load(&wv);
+    }
     state.clear_held_content_if(id);
     if let Some(hwnd) = content_hwnds.remove(id) {
         clear_content_hwnd_caches(hwnd);
@@ -2015,21 +2019,13 @@ fn webview_args(settings: &config::AppSettings) -> String {
     if !enable_features.is_empty() {
         args.push(format!("--enable-features={}", enable_features.join(",")));
     }
-    // A browser switch, not a per-WebView override, so pages, workers and requests all send the
-    // same string (captcha checks flag a page and worker that disagree). WebView2 still sends
-    // Chrome's identity on Google sites. Skipped when the runtime version is unknown, so the
-    // string never claims a Chromium version the engine is not.
-    if let Some((_, reduced, _)) = wry::webview_version()
-        .ok()
-        .as_deref()
-        .and_then(chromium_versions_from_raw)
-    {
-        args.push(format!("--user-agent=\"{}\"", user_agent_for(&reduced)));
-    }
+    // Omitting `--user-agent` keeps the UA string consistent across pages, workers, service
+    // workers, iframes, and popups. Per-WebView CDP overrides Client Hints on page targets
+    // (Service and Shared Workers still expose native WebView2 Client Hints).
     args.join(" ")
 }
 
-/// The User-Agent pages send, for requests Ventus makes outside a WebView (downloads, sync).
+/// Native WebView2/Edge User-Agent for requests Ventus makes outside a WebView (downloads, sync).
 fn browser_user_agent() -> String {
     static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     UA.get_or_init(|| {
@@ -2039,17 +2035,30 @@ fn browser_user_agent() -> String {
     .clone()
 }
 
-/// WebView2's own User-Agent with a Ventus tag, the way Opera adds `OPR/`.
+/// Clean reduced Microsoft Edge User-Agent (without a custom brand token that breaks Client Hints).
 fn user_agent_for(reduced: &str) -> String {
-    let version = crate::version::APP_VERSION.split('-').next().unwrap_or_default();
     format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{reduced} Safari/537.36 Edg/{reduced} Ventus/{version}"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{reduced} Safari/537.36 Edg/{reduced}"
     )
 }
 
 const CHROME_IDENTITY_MIN_MAJOR: u32 = 120;
 const CHROME_IDENTITY_FALLBACK_MAJOR: &str = "149";
 const CHROME_IDENTITY_FALLBACK_FULL: &str = "149.0.0.0";
+
+#[cfg(any(windows, test))]
+fn live_chromium_versions() -> Option<(String, String, String)> {
+    static VERSIONS: std::sync::OnceLock<Option<(String, String, String)>> =
+        std::sync::OnceLock::new();
+    VERSIONS
+        .get_or_init(|| {
+            let raw = wry::webview_version().ok()?;
+            let versions = chromium_versions_from_raw(&raw)?;
+            let major = versions.2.parse::<u32>().ok()?;
+            (major >= CHROME_IDENTITY_MIN_MAJOR).then_some(versions)
+        })
+        .clone()
+}
 
 fn chromium_versions() -> (String, String, String) {
     static VERSIONS: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();

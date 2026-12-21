@@ -13,7 +13,10 @@ fn attach_navigation_handler(
     tab_id: String,
 ) {
     use webview2_com::{
-        Microsoft::Web::WebView2::Win32::{ICoreWebView2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT},
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        },
         ContentLoadingEventHandler, NavigationCompletedEventHandler,
         NavigationStartingEventHandler, WebResourceRequestedEventHandler,
     };
@@ -93,6 +96,12 @@ fn attach_navigation_handler(
     let request_handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
         let Some(args) = args else { return Ok(()) };
         unsafe {
+            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            if args.ResourceContext(&mut ctx).is_ok()
+                && ctx != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+            {
+                return Ok(());
+            }
             let request = args.Request()?;
             let mut dest = PWSTR::null();
             let _ = request.Headers()?.GetHeader(wv2core::w!("Sec-Fetch-Dest"), &mut dest);
@@ -373,6 +382,217 @@ fn attach_csp_translate_check(
     unsafe {
         let _ = wv2.add_WebResourceResponseReceived(&handler, &mut token);
     }
+}
+
+#[cfg(any(windows, test))]
+fn windows_platform_version_for_build(os_build: &str) -> &'static str {
+    match os_build
+        .split('.')
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+    {
+        26100.. => "19.0.0",
+        22621.. => "15.0.0",
+        22000.. => "14.0.0",
+        _ => "10.0.0",
+    }
+}
+
+#[cfg(any(windows, test))]
+fn edge_brand_list(major: u32, version: &str, full_grease: bool) -> Vec<serde_json::Value> {
+    const GREASE_CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const GREASE_VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let seed = major as usize;
+    let grease_brand = format!(
+        "Not{}A{}Brand",
+        GREASE_CHARS[seed % GREASE_CHARS.len()],
+        GREASE_CHARS[(seed + 1) % GREASE_CHARS.len()]
+    );
+    let grease_base = GREASE_VERSIONS[seed % GREASE_VERSIONS.len()];
+    let grease_ver = if full_grease {
+        format!("{grease_base}.0.0.0")
+    } else {
+        grease_base.to_string()
+    };
+    let order = ORDERS[seed % ORDERS.len()];
+    let mut list = vec![serde_json::Value::Null; 3];
+    list[order[0]] = serde_json::json!({"brand": grease_brand, "version": grease_ver});
+    list[order[1]] = serde_json::json!({"brand": "Chromium", "version": version});
+    list[order[2]] = serde_json::json!({"brand": "Microsoft Edge", "version": version});
+    list
+}
+
+#[cfg(any(windows, test))]
+fn edge_user_agent_override_params(
+    full: &str,
+    reduced: &str,
+    major: &str,
+    os_build: &str,
+) -> serde_json::Value {
+    let major_num = major.parse::<u32>().unwrap_or(0);
+    serde_json::json!({
+        "userAgent": user_agent_for(reduced),
+        "userAgentMetadata": {
+            "brands": edge_brand_list(major_num, major, false),
+            "fullVersionList": edge_brand_list(major_num, full, true),
+            "fullVersion": full,
+            "platform": "Windows",
+            "platformVersion": windows_platform_version_for_build(os_build),
+            "architecture": if cfg!(target_arch = "aarch64") { "arm" } else { "x86" },
+            "bitness": if cfg!(target_pointer_width = "64") { "64" } else { "32" },
+            "model": "",
+            "mobile": false,
+            "wow64": false,
+        }
+    })
+}
+
+#[cfg(windows)]
+thread_local! {
+    static PENDING_IDENTITY_LOADS: std::cell::RefCell<HashMap<usize, Option<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(windows)]
+struct DeferralGuard(Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral>);
+
+#[cfg(windows)]
+impl DeferralGuard {
+    fn take(
+        &mut self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral> {
+        self.0.take()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DeferralGuard {
+    fn drop(&mut self) {
+        if let Some(deferral) = self.0.take() {
+            unsafe {
+                let _ = deferral.Complete();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply_edge_identity_then(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    on_done: impl FnOnce() + 'static,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+
+    let Some((full, reduced, major)) = live_chromium_versions() else {
+        on_done();
+        return;
+    };
+    let os_build = utils::sysinfo::get().os_build.as_str();
+    let params = edge_user_agent_override_params(&full, &reduced, &major, os_build).to_string();
+    let (params, _params_wide) = pcwstr(&params);
+    let slot: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::new(RefCell::new(Some(Box::new(on_done))));
+    let slot_cb = Rc::clone(&slot);
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+        if let Err(error) = status {
+            tracing::warn!(target: "ventus::nav", %error, "edge identity override failed");
+        }
+        if let Some(cb) = slot_cb.borrow_mut().take() {
+            cb();
+        }
+        Ok(())
+    }));
+    unsafe {
+        if let Err(error) = core.CallDevToolsProtocolMethod(
+            wv2core::w!("Emulation.setUserAgentOverride"),
+            params,
+            &done,
+        ) {
+            tracing::warn!(target: "ventus::nav", %error, "edge identity override call failed");
+            if let Some(cb) = slot.borrow_mut().take() {
+                cb();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn attach_edge_identity(wv: &WebView, initial_url: Option<&str>) {
+    use wv2core::Interface;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        if let Some(url) = initial_url {
+            let _ = wv.load_url(url);
+        }
+        return;
+    };
+    if live_chromium_versions().is_none() {
+        if let Some(url) = initial_url {
+            let _ = wv.load_url(url);
+        }
+        return;
+    }
+    let key = core.as_raw() as usize;
+    PENDING_IDENTITY_LOADS.with(|m| {
+        m.borrow_mut().insert(key, initial_url.map(str::to_owned));
+    });
+    let nav_core = core.clone();
+    apply_edge_identity_then(&core, move || {
+        if let Some(Some(url)) = PENDING_IDENTITY_LOADS.with(|m| m.borrow_mut().remove(&key)) {
+            let (wurl, _buf) = pcwstr(&url);
+            if let Err(error) = unsafe { nav_core.Navigate(wurl) } {
+                tracing::warn!(target: "ventus::nav", %error, "deferred initial navigation failed");
+            }
+        }
+    });
+}
+
+fn navigate_content_webview(wv: &WebView, url: &str) -> wry::Result<()> {
+    #[cfg(windows)]
+    {
+        use wv2core::Interface;
+        if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+            let key = core.as_raw() as usize;
+            let deferred = PENDING_IDENTITY_LOADS.with(|m| {
+                let mut map = m.borrow_mut();
+                if let Some(slot) = map.get_mut(&key) {
+                    *slot = Some(url.to_string());
+                    true
+                } else {
+                    false
+                }
+            });
+            if deferred {
+                return Ok(());
+            }
+        }
+    }
+    wv.load_url(url)
+}
+
+fn clear_pending_identity_load(wv: &WebView) {
+    #[cfg(windows)]
+    {
+        use wv2core::Interface;
+        if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+            let key = core.as_raw() as usize;
+            PENDING_IDENTITY_LOADS.with(|m| {
+                m.borrow_mut().remove(&key);
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = wv;
 }
 
 /// Reloads the page in place the way Chrome does (CDP Page.reload, a real reload):
@@ -737,23 +957,36 @@ thread_local! {
 fn handoff_new_window(
     wv: &WebView,
     args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
 ) -> bool {
-    unsafe {
-        wv.controller()
-            .CoreWebView2()
-            .and_then(|core| args.SetNewWindow(&core))
-            .inspect(|_| {
-                let _ = args.SetHandled(true);
-            })
-            .is_ok()
+    let core = unsafe { wv.controller().CoreWebView2() };
+    let Ok(core) = core else {
+        unsafe {
+            let _ = deferral.Complete();
+        }
+        return false;
+    };
+    if unsafe { args.SetNewWindow(&core) }.is_err() {
+        unsafe {
+            let _ = deferral.Complete();
+        }
+        return false;
     }
+    unsafe {
+        let _ = args.SetHandled(true);
+    }
+    clear_pending_identity_load(wv);
+    apply_edge_identity_then(&core, move || unsafe {
+        let _ = deferral.Complete();
+    });
+    true
 }
 
 #[cfg(windows)]
 fn spawn_popup_window(
     elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
     main_window: &tao::window::Window,
-    pending: &PendingPopup,
+    pending: PendingPopup,
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     web_context: &mut wry::WebContext,
@@ -761,6 +994,7 @@ fn spawn_popup_window(
     theme: WebViewTheme,
     trust: crate::browser::trust::Shared,
 ) -> Option<PopupWindow> {
+    let mut deferral = DeferralGuard(Some(pending.deferral));
     let bar_h = 40u32;
     let w = if pending.width >= 200 {
         pending.width.min(1600)
@@ -816,8 +1050,8 @@ fn spawn_popup_window(
     let bar = build_popup_bar_webview(&window, bar_rect, web_context, proxy.clone(), id)?;
 
     // SetNewWindow is the last fallible step: if it succeeds we keep everything, and if it
-    // fails both WebViews drop and the caller completes the deferral → default popup.
-    if !handoff_new_window(&content, &pending.args) {
+    // fails both WebViews drop and the deferral completes → default popup.
+    if !handoff_new_window(&content, &pending.args, deferral.take()?) {
         return None;
     }
 

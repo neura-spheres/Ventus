@@ -306,10 +306,111 @@ mod webview_arg_tests {
         assert!(ua.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"));
         assert!(ua.contains("Chrome/") && ua.contains("Safari/") && ua.contains(" Edg/"));
         assert!(!ua.contains("Chrome/0."));
-        assert!(ua.ends_with(&format!(" Ventus/{}", crate::version::APP_VERSION.split('-').next().unwrap())));
+        assert!(!ua.contains("Ventus/"));
         let args = webview_args(&config::AppSettings::default());
-        if wry::webview_version().is_ok() {
-            assert!(args.contains(&format!("--user-agent=\"{ua}\"")));
+        assert!(!args.contains("--user-agent="));
+    }
+
+    #[test]
+    fn windows_platform_version_maps_known_builds() {
+        assert_eq!(windows_platform_version_for_build("19045.5011"), "10.0.0");
+        assert_eq!(windows_platform_version_for_build("22000.2538"), "14.0.0");
+        assert_eq!(windows_platform_version_for_build("22621.4317"), "15.0.0");
+        assert_eq!(windows_platform_version_for_build("22631.4602"), "15.0.0");
+        assert_eq!(windows_platform_version_for_build("26100.2894"), "19.0.0");
+        assert_eq!(windows_platform_version_for_build("26300.10253"), "19.0.0");
+        assert_eq!(windows_platform_version_for_build(""), "10.0.0");
+    }
+
+    #[test]
+    fn edge_override_params_match_chromium_grease_and_order() {
+        let cases = [
+            (
+                "136.0.7103.93",
+                "136.0.0.0",
+                "136",
+                [
+                    ("Chromium", "136", "136.0.7103.93"),
+                    ("Microsoft Edge", "136", "136.0.7103.93"),
+                    ("Not.A/Brand", "99", "99.0.0.0"),
+                ],
+            ),
+            (
+                "146.0.7680.0",
+                "146.0.0.0",
+                "146",
+                [
+                    ("Chromium", "146", "146.0.7680.0"),
+                    ("Not-A.Brand", "24", "24.0.0.0"),
+                    ("Microsoft Edge", "146", "146.0.7680.0"),
+                ],
+            ),
+            (
+                "149.0.7820.12",
+                "149.0.0.0",
+                "149",
+                [
+                    ("Microsoft Edge", "149", "149.0.7820.12"),
+                    ("Chromium", "149", "149.0.7820.12"),
+                    ("Not)A;Brand", "24", "24.0.0.0"),
+                ],
+            ),
+            (
+                "159.0.4402.72",
+                "159.0.0.0",
+                "159",
+                [
+                    ("Microsoft Edge", "159", "159.0.4402.72"),
+                    ("Not/A)Brand", "8", "8.0.0.0"),
+                    ("Chromium", "159", "159.0.4402.72"),
+                ],
+            ),
+        ];
+
+        for (full, reduced, major, expected) in cases {
+            let params = edge_user_agent_override_params(full, reduced, major, "26300.10253");
+            let ua = params["userAgent"].as_str().expect("userAgent");
+            assert!(ua.contains(&format!("Chrome/{reduced}")));
+            assert!(ua.contains(&format!("Edg/{reduced}")));
+            assert!(!ua.contains("Ventus"));
+            assert!(params.get("platform").is_none());
+            assert!(params.get("acceptLanguage").is_none());
+
+            let meta = &params["userAgentMetadata"];
+            assert_eq!(meta["platform"], "Windows");
+            assert_eq!(meta["platformVersion"], "19.0.0");
+            assert_eq!(meta["fullVersion"], full);
+            assert_eq!(
+                meta["bitness"],
+                if cfg!(target_pointer_width = "64") {
+                    "64"
+                } else {
+                    "32"
+                }
+            );
+
+            let brands: Vec<(&str, &str)> = meta["brands"]
+                .as_array()
+                .expect("brands")
+                .iter()
+                .map(|b| (b["brand"].as_str().unwrap(), b["version"].as_str().unwrap()))
+                .collect();
+            let expected_brands: Vec<(&str, &str)> =
+                expected.iter().map(|(b, v, _)| (*b, *v)).collect();
+            assert_eq!(brands, expected_brands, "brands mismatch for major {major}");
+
+            let full_list: Vec<(&str, &str)> = meta["fullVersionList"]
+                .as_array()
+                .expect("fullVersionList")
+                .iter()
+                .map(|b| (b["brand"].as_str().unwrap(), b["version"].as_str().unwrap()))
+                .collect();
+            let expected_full: Vec<(&str, &str)> =
+                expected.iter().map(|(b, _, fv)| (*b, *fv)).collect();
+            assert_eq!(
+                full_list, expected_full,
+                "fullVersionList mismatch for major {major}"
+            );
         }
     }
 

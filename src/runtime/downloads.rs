@@ -157,6 +157,7 @@ fn drop_content_view(views: &mut HashMap<String, WebView>, id: &str) {
     let Some(wv) = views.remove(id) else {
         return;
     };
+    clear_pending_identity_load(&wv);
     #[cfg(windows)]
     if let Some(hwnd) = webview_hwnd(&wv) {
         clear_content_hwnd_caches(hwnd);

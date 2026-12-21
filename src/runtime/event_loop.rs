@@ -804,7 +804,7 @@
                         let popup = spawn_popup_window(
                             elwt,
                             &window,
-                            &pending,
+                            pending,
                             id,
                             proxy_main.clone(),
                             web_ctx,
@@ -812,9 +812,6 @@
                             webview_theme(&state.settings.appearance.theme),
                             state.trust.clone(),
                         );
-                        unsafe {
-                            let _ = pending.deferral.Complete();
-                        }
                         if let Some(p) = popup {
                             p.window.set_visible(true);
                             popups.insert(id, p);
@@ -869,11 +866,7 @@
                                 continue;
                             }
                         };
-                        let ok = handoff_new_window(&wv, &pending.args);
-                        unsafe {
-                            let _ = pending.deferral.Complete();
-                        }
-                        if !ok {
+                        if !handoff_new_window(&wv, &pending.args, pending.deferral) {
                             state.tab_manager.close_tab(&tab_id);
                             tracing::warn!("handoff tab SetNewWindow failed");
                             continue;
@@ -4052,7 +4045,7 @@
                         }
                         TabAction::NavigateAppPanel { panel, url } => {
                             if let Some(view) = app_panel_views.get(&panel) {
-                                if let Err(error) = view.load_url(&url) {
+                                if let Err(error) = navigate_content_webview(view, &url) {
                                     tracing::warn!(target: "ventus::nav", %error, "app panel upgrade failed");
                                 }
                             }

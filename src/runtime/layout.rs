@@ -870,7 +870,7 @@ fn load_url_and_watch(
     let Some(wv) = views.get(tab_id) else {
         return false;
     };
-    let _ = wv.load_url(url);
+    let _ = navigate_content_webview(wv, url);
     watch_load(
         rt,
         proxy,
