@@ -18,6 +18,8 @@ pub struct ReleaseInfo {
 pub async fn check_latest(beta: bool) -> Result<Option<ReleaseInfo>> {
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        // Release data and the installer only ever come over TLS, redirects included.
+        .https_only(true)
         .connect_timeout(std::time::Duration::from_secs(6))
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
@@ -139,6 +141,7 @@ pub async fn download_update(
 ) -> Result<std::path::PathBuf> {
     let resp = reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .https_only(true)
         .build()?
         .get(url)
         .send()

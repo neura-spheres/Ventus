@@ -48,6 +48,9 @@ pub struct Tab {
     pub is_muted: bool,
     pub sleeping: bool,
     pub discarded: bool,
+    /// A live renderer instance. Never restored from a URL, session or sync.
+    #[serde(skip)]
+    pub legacy: Option<uuid::Uuid>,
 }
 
 impl Tab {
@@ -85,6 +88,7 @@ impl Tab {
             is_muted: false,
             sleeping: false,
             discarded: false,
+            legacy: None,
         }
     }
 

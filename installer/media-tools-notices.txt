@@ -1,0 +1,20 @@
+Ventus media tools for Windows x64
+
+These are separate, unmodified executables. Ventus starts them only for
+stream requests. They are installed privately and removed with Ventus.
+See GPL-3.0.txt for the license text.
+
+FFmpeg 9.1
+Copyright the FFmpeg developers and contributors. GNU GPL version 3.
+The Windows essentials build is provided by Gyan Doshi.
+Build information and upstream notices are in FFmpeg-README.txt.
+https://github.com/GyanD/codexffmpeg/releases/tag/9.1
+https://github.com/FFmpeg/FFmpeg/commit/74e4393595
+
+yt-dlp 2026.12.12
+Copyright the yt-dlp developers and contributors.
+The bundled Windows executable is distributed under GNU GPL version 3
+or later. The upstream project documents individual dependency licenses.
+https://github.com/yt-dlp/yt-dlp/tree/2026.12.12#licensing
+https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12
+https://github.com/yt-dlp/yt-dlp/archive/refs/tags/2026.12.12.tar.gz

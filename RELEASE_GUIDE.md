@@ -220,6 +220,14 @@ cargo check
 cargo test
 ```
 
+### Media tools
+
+Both the local installer script and the release workflow run `scripts/prepare-media-tools.ps1`. It caches the pinned Windows x64 packages under `target/media-packages`, verifies SHA-256, then stages the executables and notices under `target/media-tools`. The installer includes these files for offline setup. Include the same `media-tools` folder beside `ventus.exe` when manually preparing a ZIP.
+
+When refreshing the tools, review the upstream releases and source, update `installer/media-tools.json` and `installer/media-tools-notices.txt` together, and rebuild Ventus. The runtime reads its expected hashes from the compiled manifest. Check the license notices and provide access to corresponding sources for the binaries with the release.
+
+For a standalone Inno compile, run `scripts/prepare-media-tools.ps1` first. To test a debug copy, place the staged folder beside the debug executable and run `python scripts/test-media-download.py`. The test then runs Ventus with only Windows directories on its PATH.
+
 Build stable installer:
 
 ```powershell

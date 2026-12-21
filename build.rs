@@ -38,6 +38,9 @@ fn main() {
     println!("cargo:rustc-env=NEURA_APP_VERSION={version}");
 
     emit_cloud_env();
+    emit_precomputed_assets();
+    #[cfg(windows)]
+    build_legacy_host();
 
     let png_path = std::path::Path::new("public/ventus.png");
     if !png_path.exists() {
@@ -73,6 +76,48 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=public/ventus.png");
+}
+
+// Embed the optional renderer so portable builds and self-updates carry exactly
+// the same helper as the installer. The compiler is part of Windows .NET 4.x.
+#[cfg(windows)]
+fn build_legacy_host() {
+    println!("cargo:rerun-if-changed=src/runtime/LegacyHost.cs");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let manifest = out.join("legacy.manifest");
+    std::fs::write(
+        &manifest,
+        VENTUS_MANIFEST.replace("NeuraSpheres.Ventus", "NeuraSpheres.VentusLegacy"),
+    )
+    .unwrap();
+    let compiler = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"Microsoft.NET\Framework\v4.0.30319\csc.exe");
+    let status = std::process::Command::new(&compiler)
+        .args([
+            "/nologo",
+            "/target:winexe",
+            "/platform:x86",
+            "/optimize+",
+            "/warnaserror",
+        ])
+        .arg(format!("/win32manifest:{}", manifest.display()))
+        .arg(format!("/out:{}", out.join("VentusLegacy.exe").display()))
+        .arg(r"src\runtime\LegacyHost.cs")
+        .status()
+        .unwrap_or_else(|e| {
+            panic!(
+                "Windows .NET Framework 4 compiler ({}) unavailable: {e}",
+                compiler.display()
+            )
+        });
+    assert!(status.success(), "Legacy host compilation failed");
+    // installer/ventus.iss ships this copy next to ventus.exe, which the app
+    // prefers over extracting one. A running dev helper may hold the old file:
+    // the app then sees a mismatch and extracts the embedded copy instead.
+    let staged = out.ancestors().nth(3).unwrap().join("VentusLegacy.exe");
+    if let Err(err) = std::fs::copy(out.join("VentusLegacy.exe"), &staged) {
+        println!("cargo:warning=Could not stage {}: {err}", staged.display());
+    }
 }
 
 fn emit_cloud_env() {
@@ -147,5 +192,114 @@ fn build_png_ico(png: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&(png.len() as u32).to_le_bytes());
     out.extend_from_slice(&22u32.to_le_bytes());
     out.extend_from_slice(png);
+    out
+}
+
+fn emit_precomputed_assets() {
+    use image::imageops::FilterType;
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+
+    println!("cargo:rerun-if-changed=public/ventus.png");
+    println!("cargo:rerun-if-changed=public/textlogoWhite.png");
+    println!("cargo:rerun-if-changed=public/textlogoBlack.png");
+    println!("cargo:rerun-if-changed=assets/fonts/GoogleSans-Latin.woff2");
+
+    // 1. 64x64 logo data URL + 32x32 RGBA window icon
+    let logo_bytes = std::fs::read("public/ventus.png").unwrap_or_default();
+    let logo_img = image::load_from_memory(&logo_bytes)
+        .unwrap_or_else(|_| image::DynamicImage::new_rgba8(64, 64));
+
+    let logo_64 = logo_img.resize(64, 64, FilterType::Lanczos3);
+    let mut buf64 = Vec::new();
+    let _ = logo_64.write_to(
+        &mut std::io::Cursor::new(&mut buf64),
+        image::ImageFormat::Png,
+    );
+    let logo_data_url = format!("data:image/png;base64,{}", encode_base64(&buf64));
+    std::fs::write(out_dir.join("logo_64_data_url.txt"), logo_data_url).expect("write logo_64");
+
+    let icon_32 = logo_img
+        .resize_exact(32, 32, FilterType::Lanczos3)
+        .to_rgba8();
+    std::fs::write(out_dir.join("window_icon_32.rgba"), icon_32.into_raw())
+        .expect("write window_icon_32");
+
+    // 2. Trimmed & resized wordmarks
+    for (src, dst) in [
+        ("public/textlogoWhite.png", "logo_text_white_data_url.txt"),
+        ("public/textlogoBlack.png", "logo_text_black_data_url.txt"),
+    ] {
+        let bytes = std::fs::read(src).unwrap_or_default();
+        let data_url = build_wordmark_data_url(&bytes);
+        std::fs::write(out_dir.join(dst), data_url).expect("write wordmark");
+    }
+
+    // 3. Google Sans font data URL
+    let font_bytes = std::fs::read("assets/fonts/GoogleSans-Latin.woff2").unwrap_or_default();
+    let font_data_url = format!("data:font/woff2;base64,{}", encode_base64(&font_bytes));
+    std::fs::write(out_dir.join("google_sans_data_url.txt"), font_data_url)
+        .expect("write google_sans");
+}
+
+fn build_wordmark_data_url(bytes: &[u8]) -> String {
+    use image::imageops::FilterType;
+    let Ok(img) = image::load_from_memory(bytes) else {
+        return String::new();
+    };
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    for (x, y, px) in rgba.enumerate_pixels() {
+        if px[3] <= 16 {
+            continue;
+        }
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    if max_x < min_x || max_y < min_y {
+        return String::new();
+    }
+    let pad = 6u32;
+    let cx = min_x.saturating_sub(pad);
+    let cy = min_y.saturating_sub(pad);
+    let cw = (max_x - min_x + 1 + pad * 2).min(w - cx);
+    let ch = (max_y - min_y + 1 + pad * 2).min(h - cy);
+    let trimmed = image::DynamicImage::ImageRgba8(rgba).crop_imm(cx, cy, cw, ch);
+    let resized = trimmed.resize(640, 96, FilterType::Lanczos3);
+    let mut buf = Vec::new();
+    let _ = resized.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png);
+    format!("data:image/png;base64,{}", encode_base64(&buf))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut chunks = input.chunks_exact(3);
+    for chunk in &mut chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push(TABLE[(n & 63) as usize] as char);
+    }
+    match chunks.remainder() {
+        [a] => {
+            let n = (*a as u32) << 16;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = ((*a as u32) << 16) | ((*b as u32) << 8);
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
     out
 }

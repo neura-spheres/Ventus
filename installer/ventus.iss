@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.45"
+  #define MyAppVersion "1.0.47"
 #endif
 
 #define MyAppName      "Ventus"
@@ -12,6 +12,7 @@
 #define MyHtmlProgID   "VentusHTML"
 #define MyHttpProgID   "VentusURLHttp"
 #define MyHttpsProgID  "VentusURLHttps"
+#define MyPdfProgID    "VentusPDF"
 
 [Setup]
 AppId={{8B3F2D91-6A4E-4C7B-9E1D-2F5A8C0B4E6D}
@@ -50,7 +51,19 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+#ifndef VentusBinary
+  #define VentusBinary "..\target\release\ventus.exe"
+#endif
+Source: "{#VentusBinary}"; DestDir: "{app}"; Flags: ignoreversion
+; Legacy Mode helper, staged by build.rs. Installed so endpoint security sees it
+; as part of the app instead of an .exe extracted to AppData at runtime.
+Source: "{#ExtractFilePath(VentusBinary)}VentusLegacy.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Explicit allowlist. A missing staged executable must fail the build.
+Source: "..\target\media-tools\yt-dlp.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "..\target\media-tools\ffmpeg.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "..\target\media-tools\GPL-3.0.txt"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "..\target\media-tools\FFmpeg-README.txt"; DestDir: "{app}\media-tools"; Flags: ignoreversion
+Source: "media-tools-notices.txt"; DestDir: "{app}\media-tools"; Flags: ignoreversion
 Source: "..\assets\extensions\ubol\*"; DestDir: "{app}\assets\extensions\ubol"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
@@ -80,6 +93,7 @@ Root: HKA; Subkey: "Software\Clients\StartMenuInternet\{#MyAppID}\Capabilities\F
 Root: HKA; Subkey: "Software\Clients\StartMenuInternet\{#MyAppID}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".shtml"; ValueData: "{#MyHtmlProgID}"
 Root: HKA; Subkey: "Software\Clients\StartMenuInternet\{#MyAppID}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xht"; ValueData: "{#MyHtmlProgID}"
 Root: HKA; Subkey: "Software\Clients\StartMenuInternet\{#MyAppID}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xhtml"; ValueData: "{#MyHtmlProgID}"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\{#MyAppID}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "{#MyPdfProgID}"
 Root: HKA; Subkey: "Software\Clients\StartMenuInternet\{#MyAppID}\Capabilities\UrlAssociations"; ValueType: string; ValueName: "http"; ValueData: "{#MyHttpProgID}"
 Root: HKA; Subkey: "Software\Clients\StartMenuInternet\{#MyAppID}\Capabilities\UrlAssociations"; ValueType: string; ValueName: "https"; ValueData: "{#MyHttpsProgID}"
 Root: HKA; Subkey: "Software\Classes\{#MyHtmlProgID}"; ValueType: string; ValueName: ""; ValueData: "Ventus HTML Document"; Flags: uninsdeletekey
@@ -108,6 +122,16 @@ Root: HKA; Subkey: "Software\Classes\{#MyHttpsProgID}\Application"; ValueType: s
 Root: HKA; Subkey: "Software\Classes\{#MyHttpsProgID}\Application"; ValueType: string; ValueName: "AppUserModelID"; ValueData: "{#MyAumid}"
 Root: HKA; Subkey: "Software\Classes\{#MyHttpsProgID}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
 Root: HKA; Subkey: "Software\Classes\{#MyHttpsProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""--url"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}"; ValueType: string; ValueName: ""; ValueData: "Ventus PDF Document"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}\Application"; ValueType: string; ValueName: "ApplicationCompany"; ValueData: "{#MyAppPublisher}"
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}\Application"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{#MyAppDesc}"
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}\Application"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}\Application"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}\Application"; ValueType: string; ValueName: "AppUserModelID"; ValueData: "{#MyAumid}"
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKA; Subkey: "Software\Classes\{#MyPdfProgID}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""--url"" ""%1"""
+; Lists Ventus under "Open with" for PDFs without taking the default from the user.
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "{#MyPdfProgID}"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Checking WebView2 Runtime..."; Flags: waituntilterminated runhidden; Check: NeedsWebView2

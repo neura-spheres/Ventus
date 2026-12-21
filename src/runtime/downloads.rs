@@ -7,11 +7,16 @@ struct NativeDownload {
 /// A download WebView2 has announced but that is still waiting for a save path.
 #[cfg(windows)]
 struct PendingDownload {
+    trust: Option<crate::browser::trust::Shared>,
     args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
     owner: String,
     url: String,
     name: String,
+    mime: String,
+    /// Set when WebView2 already prompted the user with its native Save As dialog (e.g.
+    /// `saveImageAs`), so `prepare_download` uses this exact path without prompting twice.
+    chosen_target: Option<std::path::PathBuf>,
     referer: String,
     total: Option<u64>,
 }
@@ -145,9 +150,18 @@ fn view_has_download(_owner: &str) -> bool {
 
 /// Removes a tab's WebView, keeping it hidden and silent until its downloads finish.
 fn drop_content_view(views: &mut HashMap<String, WebView>, id: &str) {
+    clear_pending_context_menu_for_tab(id);
+    MEDIA_IPC_KEYS.with(|m| {
+        m.borrow_mut().remove(id);
+    });
     let Some(wv) = views.remove(id) else {
         return;
     };
+    clear_pending_identity_load(&wv);
+    #[cfg(windows)]
+    if let Some(hwnd) = webview_hwnd(&wv) {
+        clear_content_hwnd_caches(hwnd);
+    }
     #[cfg(windows)]
     if view_has_download(id) {
         let _ = set_webview_muted(&wv, true);
@@ -176,10 +190,11 @@ fn attach_download_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     owner: String,
+    trust: Option<crate::browser::trust::Shared>,
 ) {
     use webview2_com::DownloadStartingEventHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_4};
-    use wv2core::{Interface, PWSTR};
+    use wv2core::Interface;
 
     let controller = wv.controller();
     let webview: ICoreWebView2 = unsafe {
@@ -199,28 +214,41 @@ fn attach_download_handler(
         };
         unsafe {
             let op = args.DownloadOperation()?;
-            let mut uri = PWSTR::null();
-            op.Uri(&mut uri)?;
-            let url = take_pwstr(uri);
-            let mut rp = PWSTR::null();
-            args.ResultFilePath(&mut rp)?;
-            let name = std::path::Path::new(&take_pwstr(rp))
+            let url = read_pwstr(|p| op.Uri(p));
+            let result_path_str = read_pwstr(|p| args.ResultFilePath(p));
+            let raw_name = std::path::Path::new(&result_path_str)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("download")
                 .to_string();
+            let mime = read_pwstr(|p| op.MimeType(p));
+            let name = ensure_extension_for_mime(&raw_name, &mime);
+            let already_prompted = take_native_save_as_download(&owner, &url);
+            let chosen_target = (already_prompted && !result_path_str.is_empty())
+                .then(|| std::path::PathBuf::from(&result_path_str));
             let source = sender.as_ref().map(|w| webview_source(w)).unwrap_or_default();
             let deferral = args.GetDeferral()?;
             let id = uuid::Uuid::new_v4().to_string();
-            tracing::info!(target: "ventus::dl", id = %id, owner = %owner, name = %name, "download requested");
+            tracing::info!(
+                target: "ventus::dl",
+                id = %id,
+                owner = %owner,
+                name = %name,
+                mime = %mime,
+                already_prompted,
+                "download requested"
+            );
             PENDING_DOWNLOADS.with(|m| {
                 m.borrow_mut().insert(
                     id.clone(),
                     PendingDownload {
+                        trust: trust.clone(),
                         deferral,
                         owner: owner.clone(),
                         url: url.clone(),
                         name,
+                        mime,
+                        chosen_target,
                         referer: source.clone(),
                         total: read_download_total(&op),
                         args,
@@ -251,10 +279,17 @@ fn prepare_download(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
-    let Some((url, name, mut referer, total)) = PENDING_DOWNLOADS.with(|m| {
-        m.borrow()
-            .get(&id)
-            .map(|p| (p.url.clone(), p.name.clone(), p.referer.clone(), p.total))
+    let Some((url, name, mime, chosen_target, mut referer, total)) = PENDING_DOWNLOADS.with(|m| {
+        m.borrow().get(&id).map(|p| {
+            (
+                p.url.clone(),
+                p.name.clone(),
+                p.mime.clone(),
+                p.chosen_target.clone(),
+                p.referer.clone(),
+                p.total,
+            )
+        })
     }) else {
         return;
     };
@@ -263,8 +298,16 @@ fn prepare_download(
     }
     let proxy = proxy.clone();
     rt.spawn(async move {
-        let overwrite = prefs.ask;
-        let pick = tokio::task::spawn_blocking(move || resolve_download_target(&name, &prefs));
+        let overwrite = chosen_target.is_some() || prefs.ask;
+        let pick = tokio::task::spawn_blocking(move || {
+            if let Some(target) = chosen_target {
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                return Some(target);
+            }
+            resolve_download_target(&name, &mime, &prefs)
+        });
         let ua = browser_user_agent();
         let probe = async {
             match total {
@@ -302,7 +345,11 @@ fn start_download(
         pending.cancel();
         return;
     };
-    let Some(probe) = accel else {
+    // Keep trusted Java transfers on the native path so the final URI can be checked.
+    let native_java = pending.trust.as_ref().is_some_and(|live| {
+        live.lock().unwrap().java_rule(&pending.referer, &pending.url, &target).is_some()
+    });
+    let Some(probe) = accel.filter(|_|!native_java) else {
         begin_native_download(id, &pending, &target, overwrite, proxy);
         unsafe {
             let _ = pending.deferral.Complete();
@@ -340,14 +387,296 @@ fn start_download(
     ));
 }
 
+const MEDIA_SCRIPT: &str = include_str!("../ui/media-download.js");
+static MEDIA_ENABLED: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static MEDIA_IPC_KEYS: std::cell::RefCell<HashMap<String, String>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+fn media_script_for(key: &str) -> String {
+    format!(
+        "{{const __ventusMediaKey={};{MEDIA_SCRIPT}}}",
+        serde_json::json!(key)
+    )
+}
+
+// A document-ready callback lets existing WebViews follow settings on future
+// navigations without injecting even a bootstrap script into disabled pages.
+#[cfg(windows)]
+fn attach_media_document_handler(view: &WebView, key: String) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use wv2core::Interface;
+    let Ok(core) = (unsafe { view.controller().CoreWebView2() }) else {
+        return;
+    };
+    let Ok(webview) = core.cast::<ICoreWebView2_2>() else {
+        return;
+    };
+    let script = media_script_for(&key);
+    let handler = webview2_com::DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
+        if MEDIA_ENABLED.load(Ordering::Acquire) {
+            if let Some(core) = sender {
+                let _ = run_in_core(&core, &script, false, |_| {});
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = webview.add_DOMContentLoaded(&handler, &mut Default::default());
+    }
+}
+
+fn sync_media_setting(
+    enabled: bool,
+    views: &HashMap<String, WebView>,
+    probe: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    if MEDIA_ENABLED.load(Ordering::Acquire) == enabled {
+        return;
+    }
+    MEDIA_ENABLED.store(enabled, Ordering::Release);
+    if let Some(job) = probe.take() {
+        job.abort();
+    }
+    for (tab_id, view) in views {
+        if enabled {
+            if let Some(key) = MEDIA_IPC_KEYS.with(|m| m.borrow().get(tab_id).cloned()) {
+                eval_page(view, &media_script_for(&key));
+            }
+        } else {
+            eval_page(view, "window.__ventusDownloadMedia?.dispose?.()");
+        }
+    }
+}
+
+// Never look up executables in a page-provided directory, the CWD or PATH.
+fn idm_path() -> Option<&'static std::path::Path> {
+    static IDM: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    IDM.get_or_init(|| {
+        ["ProgramFiles(x86)", "ProgramFiles"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|dir| std::path::PathBuf::from(dir).join("Internet Download Manager").join("IDMan.exe"))
+            .find(|path| path.is_absolute() && path.is_file())
+    }).as_deref()
+}
+
+fn start_media_download(
+    state: &AppState,
+    source: url::Url,
+    action: MediaAction,
+    stream: bool,
+    allow_local: bool,
+    https_only: bool,
+    token: u32,
+    chrome: &WebView,
+    rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    if action == MediaAction::Idm {
+        let risky = source
+            .path_segments()
+            .and_then(|mut s| s.next_back())
+            .is_some_and(|name| browser::downloads::is_risky(std::path::Path::new(name)));
+        if risky {
+            let _ = proxy.send_event(AppEvent::MediaStopped(
+                token,
+                Some("This file type cannot be sent to Internet Download Manager."),
+            ));
+            return;
+        }
+        // Explicit opt-in per click. IDM owns its dialog, transfer and history.
+        if !idm_path().is_some_and(|exe| {
+            std::process::Command::new(exe)
+                .arg("/d")
+                .arg(source.as_str())
+                .spawn()
+                .is_ok()
+        }) {
+            let _ = proxy.send_event(AppEvent::MediaStopped(
+                token,
+                Some("Internet Download Manager could not start."),
+            ));
+        } else {
+            let _ = chrome.evaluate_script(
+                "window.__neura?.mediaNotice('Sent to Internet Download Manager', 'success')",
+            );
+        }
+        return;
+    }
+    let prefs = download_prefs_from_settings(&state.settings);
+    let proxy = proxy.clone();
+    let id = uuid::Uuid::new_v4().to_string();
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura?.mediaTransfer({token}, {})",
+        serde_json::json!(id)
+    ));
+    let ctl = browser::accel_download::AccelControl::new();
+    #[cfg(windows)]
+    ACCEL_DOWNLOADS.with(|m| m.borrow_mut().insert(id.clone(), ctl.clone()));
+    rt.spawn(async move {
+        enum MediaTransfer {
+            Stream(browser::media_stream::Input),
+            Direct(reqwest::Response),
+        }
+        let opened = if stream {
+            let height = if let MediaAction::Height(h) = action {
+                Some(h)
+            } else {
+                None
+            };
+            browser::media_stream::open(&source, height, allow_local, https_only)
+                .await
+                .map(|input| {
+                    let name = input.filename();
+                    (MediaTransfer::Stream(input), name)
+                })
+        } else {
+            // Cross-origin <a download> navigates instead. Stream a public media response
+            // without passing the page's credentials, cookies or referrer to another site.
+            browser::accel_download::open_media(source.clone(), allow_local, &browser_user_agent())
+                .await
+                .map(|(response, name)| (MediaTransfer::Direct(response), name))
+                .ok_or("The host did not return a downloadable media file.")
+        };
+        let error = match opened {
+            Ok((transfer, name)) => {
+                let overwrite = prefs.ask;
+                if prefs.ask {
+                    let _ = proxy.send_event(AppEvent::MediaPrompting(token));
+                }
+                let target = tokio::task::spawn_blocking(move || {
+                    resolve_download_target(&name, "", &prefs)
+                })
+                .await;
+                if let Ok(Some(target)) = target {
+                    if !ctl.cancel.load(Ordering::Relaxed) {
+                        match transfer {
+                            MediaTransfer::Stream(input) => {
+                                input.save(source, target, overwrite, id, ctl, proxy).await;
+                            }
+                            MediaTransfer::Direct(response) => {
+                                browser::accel_download::run_media(
+                                    response, target, overwrite, id, ctl, proxy,
+                                )
+                                .await;
+                            }
+                        }
+                        return;
+                    }
+                }
+                None
+            }
+            Err(msg) => Some(msg),
+        };
+        let _ = proxy.send_event(AppEvent::MediaStopped(token, error));
+        let _ = proxy.send_event(AppEvent::DownloadDone {
+            id,
+            success: false,
+            canceled: true,
+            path: None,
+            review: None,
+        });
+    });
+}
+
+fn extension_for_mime(mime: &str) -> Option<&'static str> {
+    let base = mime.split(';').next().unwrap_or("").trim();
+    match base.to_ascii_lowercase().as_str() {
+        "image/webp" => Some("webp"),
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/avif" => Some("avif"),
+        "image/svg+xml" => Some("svg"),
+        "image/bmp" => Some("bmp"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("ico"),
+        "application/pdf" => Some("pdf"),
+        "application/zip" => Some("zip"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "audio/mpeg" => Some("mp3"),
+        "text/plain" => Some("txt"),
+        "application/json" => Some("json"),
+        "text/csv" => Some("csv"),
+        "text/html" => Some("html"),
+        _ => None,
+    }
+}
+
+/// Appends a matching extension from `mime` only when `name` has no extension of its own
+/// (e.g. a `blob:` UUID filename like `b827a705-c24d-48e8-89b1-26504afaa7d3` with `image/webp`).
+#[cfg(any(windows, test))]
+fn ensure_extension_for_mime(name: &str, mime: &str) -> String {
+    let base = match name.trim() {
+        "" => "download",
+        s => s,
+    };
+    let has_ext = std::path::Path::new(base)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            !e.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric())
+        });
+    if has_ext {
+        return base.to_string();
+    }
+    if let Some(ext) = extension_for_mime(mime) {
+        let stem = match base.trim_end_matches('.') {
+            "" => "download",
+            s => s,
+        };
+        return format!("{stem}.{ext}");
+    }
+    base.to_string()
+}
+
+/// Picks a Chromium-style Windows Save-As filter for the file's extension or MIME type so the
+/// dialog displays e.g. `WEBP File` or `JPEG Image` instead of a generic `All Files`.
+fn save_dialog_filter(
+    filename: &str,
+    mime: &str,
+) -> Option<(&'static str, &'static [&'static str])> {
+    let ext = std::path::Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    match ext.as_deref().or_else(|| extension_for_mime(mime)) {
+        Some("webp") => Some(("WEBP File", &["webp"])),
+        Some("jpg" | "jpeg" | "jfif") => Some(("JPEG Image", &["jpg", "jpeg", "jfif"])),
+        Some("png") => Some(("PNG Image", &["png"])),
+        Some("gif") => Some(("GIF Image", &["gif"])),
+        Some("avif") => Some(("AVIF Image", &["avif"])),
+        Some("svg") => Some(("SVG Document", &["svg"])),
+        Some("bmp") => Some(("BMP Image", &["bmp"])),
+        Some("ico") => Some(("Icon File", &["ico"])),
+        Some("pdf") => Some(("PDF Document", &["pdf"])),
+        Some("zip") => Some(("ZIP Archive", &["zip"])),
+        Some("mp4") => Some(("MP4 Video", &["mp4"])),
+        Some("webm") => Some(("WebM Video", &["webm"])),
+        Some("mp3") => Some(("MP3 Audio", &["mp3"])),
+        Some("txt") => Some(("Text Document", &["txt"])),
+        Some("json") => Some(("JSON File", &["json"])),
+        Some("csv") => Some(("CSV File", &["csv"])),
+        Some("html" | "htm") => Some(("HTML Document", &["html", "htm"])),
+        _ => None,
+    }
+}
+
 fn resolve_download_target(
     default_name: &str,
+    mime: &str,
     prefs: &DownloadPrefs,
 ) -> Option<std::path::PathBuf> {
     let target = if prefs.ask {
         let mut dlg = rfd::FileDialog::new()
             .set_title("Save file")
             .set_file_name(default_name);
+        if let Some((label, exts)) = save_dialog_filter(default_name, mime) {
+            dlg = dlg.add_filter(label, exts);
+        }
+        dlg = dlg.add_filter("All Files", &["*"]);
         if prefs.dir.exists() {
             dlg = dlg.set_directory(&prefs.dir);
         }
@@ -437,6 +766,8 @@ fn begin_native_download(
         let id_s = id.clone();
         let part_s = part.clone();
         let target_s = target.to_path_buf();
+        let source = pending.referer.clone();
+        let trust = pending.trust.clone();
         let resume_tries = std::cell::Cell::new(0u32);
         let resume_anchor = std::cell::Cell::new(0u64);
         let state_handler = StateChangedEventHandler::create(Box::new(move |op, _| {
@@ -465,9 +796,25 @@ fn begin_native_download(
                 tracing::info!(target: "ventus::dl", id = %id_s, "download completed");
                 let (proxy, id) = (proxy_s.clone(), id_s.clone());
                 let (part, target) = (part_s.clone(), target_s.clone());
-                // The move can wait on antivirus, so it stays off the UI thread.
+                let java = trust.as_ref().and_then(|live| {
+                    crate::browser::trust::java_kind(&target)?;
+                    let mut uri = wv2core::PWSTR::null();
+                    op.Uri(&mut uri).ok()?;
+                    Some((live.clone(), source.clone(), take_pwstr(uri)))
+                });
+                // Antivirus and optional fingerprint checks can block, so stay off the UI thread.
                 std::thread::spawn(move || {
-                    let settled = browser::downloads::settle(&part, &target, overwrite);
+                    let settled = if let Some((live, from, url)) = java {
+                        let generation = live.lock().unwrap().clear_generation;
+                        let settled =
+                            browser::trust::settle_java(&live, &from, &url, &part, &target, overwrite);
+                        if generation != live.lock().unwrap().clear_generation {
+                            let _ = proxy.send_event(AppEvent::ClearCertificateDecisions);
+                        }
+                        settled
+                    } else {
+                        browser::downloads::settle(&part, &target, overwrite)
+                    };
                     report_settled(id, settled, overwrite, &proxy);
                 });
                 return Ok(());
@@ -551,6 +898,73 @@ fn read_download_total(
         Some(total as u64)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod download_dialog_tests {
+    use super::{ensure_extension_for_mime, save_dialog_filter};
+
+    #[test]
+    fn appends_mime_extension_to_extensionless_blob_uuid() {
+        assert_eq!(
+            ensure_extension_for_mime("b827a705-c24d-48e8-89b1-26504afaa7d3", "image/webp"),
+            "b827a705-c24d-48e8-89b1-26504afaa7d3.webp"
+        );
+        assert_eq!(
+            ensure_extension_for_mime("Gemini_Generated_Image_u0o422", "image/jpeg; charset=binary"),
+            "Gemini_Generated_Image_u0o422.jpg"
+        );
+    }
+
+    #[test]
+    fn preserves_existing_extension() {
+        assert_eq!(
+            ensure_extension_for_mime("photo.jpeg", "image/jpeg"),
+            "photo.jpeg"
+        );
+        assert_eq!(
+            ensure_extension_for_mime("report.pdf", "application/octet-stream"),
+            "report.pdf"
+        );
+    }
+
+    #[test]
+    fn handles_trailing_dot_and_empty_filenames() {
+        assert_eq!(
+            ensure_extension_for_mime("photo.", "image/webp"),
+            "photo.webp"
+        );
+        assert_eq!(
+            ensure_extension_for_mime("   ", "image/png"),
+            "download.png"
+        );
+        assert_eq!(ensure_extension_for_mime("", ""), "download");
+        assert_eq!(
+            ensure_extension_for_mime("...", "image/jpeg"),
+            "download.jpg"
+        );
+    }
+
+    #[test]
+    fn picks_specific_save_dialog_filter() {
+        assert_eq!(
+            save_dialog_filter("b827a705.webp", "image/webp"),
+            Some(("WEBP File", &["webp"][..]))
+        );
+        assert_eq!(
+            save_dialog_filter("Gemini_Generated_Image_u0o422.jpeg", ""),
+            Some(("JPEG Image", &["jpg", "jpeg", "jfif"][..]))
+        );
+        assert_eq!(
+            save_dialog_filter("photo.jfif", ""),
+            Some(("JPEG Image", &["jpg", "jpeg", "jfif"][..]))
+        );
+        assert_eq!(
+            save_dialog_filter("untitled", "image/png"),
+            Some(("PNG Image", &["png"][..]))
+        );
+        assert_eq!(save_dialog_filter("archive.bin", "application/octet-stream"), None);
     }
 }
 

@@ -87,48 +87,33 @@ pub fn normalize_host(host: &str) -> String {
 }
 
 pub fn host_matches_list<S: AsRef<str>>(host: &str, list: &[S]) -> bool {
-    let host = normalize_host(host);
-    let parts: Vec<&str> = host.split('.').collect();
-    for i in 0..parts.len().saturating_sub(1).max(1) {
-        let candidate = parts[i..].join(".");
+    if list.is_empty() {
+        return false;
+    }
+    let normalized = normalize_host_cow(host);
+    let mut candidate: &str = normalized.as_ref();
+    if candidate.is_empty() {
+        return false;
+    }
+    loop {
         if list.iter().any(|item| item.as_ref() == candidate) {
             return true;
         }
+        let Some(dot) = candidate.find('.') else {
+            return false;
+        };
+        candidate = &candidate[dot + 1..];
+        if !candidate.contains('.') {
+            return false;
+        }
     }
-    false
 }
 
-pub fn is_x_url(url: &str) -> bool {
-    let Ok(url) = url::Url::parse(url) else {
-        return false;
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return false;
+fn normalize_host_cow(host: &str) -> std::borrow::Cow<'_, str> {
+    if !host.contains('/') && !host.bytes().any(|b| b.is_ascii_uppercase()) {
+        return std::borrow::Cow::Borrowed(host.trim_start_matches("www."));
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    host == "x.com"
-        || host.ends_with(".x.com")
-        || host == "twitter.com"
-        || host.ends_with(".twitter.com")
-}
-
-pub fn is_x_auth_url(url: &str) -> bool {
-    let Ok(url) = url::Url::parse(url) else {
-        return false;
-    };
-    if !is_x_url(url.as_str()) {
-        return false;
-    }
-    let path = url.path().to_ascii_lowercase();
-    path == "/"
-        || path == "/login"
-        || path.starts_with("/i/flow/")
-        || path.starts_with("/account/")
-        || path.starts_with("/oauth/")
-        || path.starts_with("/i/oauth")
+    std::borrow::Cow::Owned(normalize_host(host))
 }
 
 #[cfg(test)]
@@ -139,24 +124,6 @@ mod tests {
     fn single_label_hosts_can_be_excepted() {
         assert!(host_matches_list("localhost", &["localhost"]));
         assert!(!host_matches_list("example.com", &["com"]));
-    }
-
-    #[test]
-    fn x_urls_require_real_x_hosts() {
-        assert!(is_x_url("https://x.com/i/flow/login"));
-        assert!(is_x_url("https://mobile.twitter.com/login"));
-        assert!(!is_x_url("https://example.com/x.com"));
-        assert!(!is_x_url("https://x.com.example/login"));
-        assert!(!is_x_url("file:///x.com/login"));
-    }
-
-    #[test]
-    fn x_auth_urls_exclude_normal_browsing() {
-        assert!(is_x_auth_url("https://x.com/i/flow/login"));
-        assert!(is_x_auth_url("https://twitter.com/login"));
-        assert!(is_x_auth_url("https://x.com/account/access"));
-        assert!(!is_x_auth_url("https://x.com/home"));
-        assert!(!is_x_auth_url("https://x.com/someone/status/1"));
     }
 
     #[test]

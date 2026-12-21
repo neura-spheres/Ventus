@@ -1,29 +1,29 @@
 # Ventus — Claude Context File
 
-> **Read `RULES.md` before writing any code.** It defines naming, comments, wording, structure, and IPC conventions for this project. All code must match that style.
+> **Read `AGENTS.md` before writing any code.** It is the full agent guide (source map, IPC contract, layout rules, persistence). If a local `RULES.md` exists, read it too; it is not checked in. Otherwise match the style of the surrounding code.
 
-Rust desktop browser. Frameless window, Zen Browser-inspired UI, AI sidebar.
-Stack: WRY 0.38.2, TAO 0.28, WebView2 (Windows), SQLite (rusqlite), Tokio.
+Rust desktop browser for Windows. Frameless window, Zen Browser-inspired UI, AI sidebar.
+Stack: Tao 0.28, Wry 0.38.2 + webview2-com 0.29 (both patched copies in `vendor/`), WebView2, SQLite (rusqlite), Tokio.
 
 ---
 
 ## Architecture: Two-Layer WebView System
 
-The most critical architectural concept. Two types of WebViews co-exist as Win32 child HWNDs:
+The most critical architectural concept. Two kinds of WebViews co-exist as Win32 child HWNDs.
 
-**Chrome WebView** — full-window overlay (0,0,win_w,win_h), always on top via `SetWindowPos(HWND_TOP)`.
-- Contains all UI: toolbar, sidebar, AI sidebar, settings modal, new-tab page, overlays.
-- `SetWindowRgn` clips it to only the UI regions (toolbar strip + sidebar column + optional AI panel).
-- Outside the clip region: mouse events and painting fall through to the content WebViews below.
+**Chrome WebView** — full-window, transparent (`with_transparent(true)`; debug builds can force it opaque with `settings.dev.opaque_chrome`).
+- Contains all UI: toolbar, tabs, sidebar, AI sidebar, app sidebar, settings, new-tab page, popovers, overlays.
+- `SetWindowRgn` clips it to the UI regions (toolbar rows + sidebar column + optional AI/app panels + floating popover rects). Outside the clip, mouse input and painting fall through to the content WebViews.
 
-**Content WebViews** — one per tab, positioned below chrome in Z-order.
-- Rect is `(content_x, toolbar_h, content_w, content_h)`.
-- In auto-hide-pinned mode: `content_x = sidebar_w`. In all other modes: `content_x = 0`.
-- Managed by `build_content_webview()` in `src/runtime/webviews.rs`.
+**Content WebViews** — one per tab, rect `layout.content` from `AppLayout::calculate()`.
+- Built by `build_content_webview()` in `src/runtime/webviews.rs`.
+- `neura://` pages (new tab, errors, settings pages) are rendered by chrome and have no active content WebView.
 
-**Key constraint**: `WM_MOUSELEAVE` never fires when cursor moves from chrome clip region into content area (content is a sibling HWND, not the chrome's client). The content WebView's `mousemove` IPC is used instead to signal Rust to close the sidebar.
+**Z-order is dynamic** (`sync_content_z_order()` in `src/runtime/layout.rs`):
+- `chrome_needs_top(state)` → chrome HWND raised to top. True when `chrome_owns_content()` (settings/onboarding overlay, spotlight, loading cover, or a `neura://` page) or any popover rect is registered, or the AI or app sidebar is open.
+- Otherwise the active content HWND is raised above chrome so normal pages stay interactable.
 
-**Single WebView2 environment (critical)**: The chrome WebView and all normal content tabs (+ popups) share ONE `WebContext` (`content_web_context`, profile `webview_data`). The context is created BEFORE the chrome builder, and chrome attaches via `.with_web_context(...)`. WRY caches the `ICoreWebView2Environment` on the context and reuses it for every later WebView, so there is a SINGLE `msedgewebview2.exe` browser process tree (one GPU/network/storage utility set) under `ventus.exe`. **Never build a WebView without a shared `WebContext`** — a context-less `WebViewBuilder` makes WRY create a second environment (default `<exe>.WebView2` dir) = a duplicate process tree in Task Manager. Incognito tabs intentionally use a separate `incognito_web_context` (ephemeral profile) → their own environment, only while incognito tabs exist. Because chrome shares the env, browser args (DoH, 3p-cookie block) can't be swapped at runtime — `TabAction::ApplyWebSecurity` relaunches the app (`relaunch_self` → `--wait-for-pid` + `--restore-session`). On exit, `close_chrome_controller()` runs before `shutdown_webview2()` so the shared browser process flushes its cookie DB before `process::exit()`.
+**Single WebView2 environment (critical)**: The chrome WebView and all normal content tabs (+ popups) share ONE `WebContext` (`content_web_context`, profile `webview_data`). The context is created BEFORE the chrome builder, and chrome attaches via `.with_web_context(...)`. WRY caches the `ICoreWebView2Environment` on the context and reuses it for every later WebView, so there is a SINGLE `msedgewebview2.exe` browser process tree under `ventus.exe`. **Never build a WebView without a shared `WebContext`** — a context-less `WebViewBuilder` makes WRY create a second environment (default `<exe>.WebView2` dir) = a duplicate process tree. Incognito tabs intentionally use a separate `incognito_web_context` (ephemeral profile). Because chrome shares the env, browser args (DoH, 3p-cookie block) can't be swapped at runtime — `TabAction::ApplyWebSecurity` relaunches the app (`relaunch_self`). On exit, `close_chrome_controller()` runs before `shutdown_webview2()` so the shared browser process flushes its cookie DB before `process::exit()`.
 
 ---
 
@@ -31,192 +31,149 @@ The most critical architectural concept. Two types of WebViews co-exist as Win32
 
 | File | Purpose |
 |------|---------|
-| `src/main.rs` | Small binary entry point that calls `runtime::run()` |
-| `src/runtime/` | Event loop, WebView creation, layout engine, Win32 clip/Z management, downloads, and native services |
-| `src/app.rs` | `AppState`, all `ChromeCommand` handlers, `TabAction` dispatch |
-| `src/ui/chrome.rs` | Chrome document loader, token replacement, and Rust tests |
-| `src/ui/chrome.html` | Entire browser UI, CSS, and JavaScript compiled into the app |
-| `src/ui/events.rs` | `ChromeCommand` enum (JS→Rust IPC), `AppEvent` enum (Rust→JS+internal) |
+| `src/main.rs` | Binary entry point, calls `runtime::run()` |
+| `src/runtime/mod.rs` | Runtime setup, shared constants, window + WebContext + chrome creation; `include!`s the other runtime files into one module |
+| `src/runtime/event_loop.rs` | Tao event callback and `TabAction` execution |
+| `src/runtime/layout.rs` | `AppLayout`, chrome clip, z-order, content bounds, edge watch, popup shadows, uBOL gating, load watches |
+| `src/runtime/webviews.rs` | Content WebView creation, browser args, tab sleep/discard, settings load |
+| `src/runtime/native_events.rs` | Navigation, popups/new windows, accelerators |
+| `src/runtime/scripts.rs` | Init scripts injected into content pages |
+| `src/runtime/assistant.rs` | AI agent loop and streaming |
+| `src/app.rs` | `AppState`, `ChromeCommand` handlers (`handle_chrome_command`), `handle_app_event_inner`, `TabAction` |
+| `src/ui/chrome.rs` | Chrome document loader (`chrome_html()`), `ChromeRows`, and Rust tests for chrome.html |
+| `src/ui/chrome.html` | Entire browser UI (HTML/CSS/JS, ~19k lines) compiled into the app |
+| `src/ui/events.rs` | `ChromeCommand` (JS→Rust IPC), `AppEvent` (Rust events) |
+| `src/browser/` | Tabs, workspaces, omnibox, navigation, search engines, downloads, split view, extensions |
+| `src/storage/` | SQLite migrations + repositories, settings, keychain, passwords |
+| `src/ai/` | Providers (OpenAI/OpenRouter, Anthropic, Gemini, Ollama) + browser tools |
+| `src/cloud/` | Account auth, sync, crash/error reports |
+| `src/adblock/` | uBlock Origin Lite wrapper + site exceptions |
 | `src/updater.rs` | GitHub release checker + .bat-based self-update |
-| `src/browser/tab_manager.rs` | Tab + workspace state |
-| `src/config.rs` | `AppSettings`, `SidebarMode` enum |
-| `src/storage/` | SQLite: history, bookmarks, downloads, settings, search engines |
+| `src/config.rs` | `AppSettings`, `SidebarMode`, `TabLayout` |
 
 ---
 
 ## Layout Engine (`src/runtime/layout.rs`)
 
-`AppLayout::calculate()` computes all pixel values from `AppState` + `LayoutConfig`.
+`AppLayout::calculate()` is the single source of truth for geometry. `LayoutConfig` is built in `src/runtime/mod.rs`:
 
 ```
-LayoutConfig:
-  sidebar_expanded_w = 240
-  sidebar_collapsed_w = 52
-  toolbar_h = 44
-  ai_sidebar_w = 340
-  min_content_w = 200
+sidebar_expanded_w = settings.sidebar_width
+sidebar_collapsed_w = 52
+ai_sidebar_w = 340   (min_ai_sidebar_w = 280)
+app_sidebar_w = 380  (app_header_h = 46)
+min_content_w = 320
 ```
 
-Sidebar width rules:
-- `is_auto_hide && sidebar_pinned` → `min(240, win_w - 200)` (solid, pushes content)
-- `is_auto_hide && !sidebar_pinned` → `0` (overlay only, content full width)
-- `!is_auto_hide && collapsed` → `52`
-- `!is_auto_hide && !collapsed` → `min(240, win_w - 200)`
+Toolbar height is not fixed: it is `ChromeRows::for_state(state).total()` (tab row + toolbar row + optional bookmarks bar; see `src/ui/chrome.rs`).
 
-`clip_sidebar_w` (for `SetWindowRgn`) = `sidebar_w` in auto-hide, else `0` (sidebar is already an overlay in non-auto-hide, clip only needs toolbar).
+Sidebar width (`sidebar_css_w`, CSS px; expanded is capped at `win_w - min_content_w`):
+- Horizontal tab layout → `0`
+- Auto-hide + pinned → expanded (solid, pushes content)
+- Auto-hide + unpinned → `0` (floating overlay, content full width)
+- Compact mode or collapsed → `52`
+- Otherwise → expanded (live `sidebar_clip_w_override` from JS during slide/resize)
 
-Wait — actually re-check: in non-auto-hide mode `#sidebar` is `position:fixed` with `transform:translateX(0)`. The chrome clip needs to include the sidebar. So `clip_sidebar_w = sidebar_w` for non-auto-hide too. Verify in `AppLayout::calculate` before assuming.
+`content_x = sidebar_w`; content width subtracts sidebar + AI + app panel widths; DevTools dock takes height from the bottom of content.
+
+`clip_sidebar_w` = `sidebar_w`, except auto-hide unpinned: the streamed override width while sliding, the full expanded width while peeking, else `0`.
+
+Full content fullscreen returns a layout with no chrome at all.
 
 ---
 
-## AppState Fields (src/app.rs)
+## AppState (src/app.rs)
 
-```rust
-pub struct AppState {
-    pub tab_manager: TabManager,
-    pub downloads: DownloadManager,
-    pub settings: AppSettings,           // persisted in SQLite
-    pub conn: Connection,
-    pub ai_messages: Vec<ChatMessage>,
-    pub current_ai_provider: String,
-    pub sidebar_collapsed: bool,
-    pub ai_sidebar_open: bool,
-    pub chrome_overlay_open: bool,       // true = settings/onboarding open, clip = full window
-    pub sidebar_auto_hide_open: bool,    // true = sidebar peeking (auto-hide mode)
-    pub sidebar_pinned: bool,            // true = sidebar click-pinned (solid, content pushed)
-    pub suggestion_overlay_rect: Option<ChromeClipRect>,
-    pub pending_update_url: Option<String>,
-}
-```
+`AppState` has ~100 fields; read the struct rather than trusting a copy here. Layout-relevant ones:
+`tab_manager`, `settings`, `sidebar_collapsed`, `sidebar_auto_hide_open`, `sidebar_pinned`, `sidebar_clip_w_override`, `ai_sidebar_open`, `app_sidebar_open`, `app_panel_active`, `chrome_overlay_open`, `spotlight_open`, `content_cover_open`, `held_content`, `suggestion_overlay_rects` (map of popover id → `ChromeClipRect`), `devtools_tabs`, `content_fullscreen`, `minimized`.
 
 ---
 
 ## TabAction Flow
 
-`handle_app_event_inner()` in `app.rs` returns `Option<TabAction>`.
-Main event loop dispatches:
+`handle_app_event_inner()` in `app.rs` returns `Option<TabAction>`; `src/runtime/event_loop.rs` executes it because the runtime owns the WebViews. Common ones:
 
-- `SyncViews` → `apply_layout()` full (content WebView bounds + chrome clip)
-- `SyncClipOnly` → only updates chrome clip region, content WebViews untouched
-- `Create { tab_id, url }` → `build_content_webview()` + `apply_layout()`
-- `Remove(id)` → drop content WebView from HashMap + `apply_layout()`
-- `ContentNavigate(url)` → call `navigate()` on active content WebView
-- `ContentScript(js)` → `evaluate_script()` on active content WebView
+- `SyncViews` → full `apply_layout()` (content bounds + chrome clip + z-order)
+- `SyncClipOnly` / `SyncSidebarClip` / `SyncSidebarWidth` → clip-only updates during peeks and slides
+- `Create { .. }` / `Remove` / `RemoveMany` → build or drop content WebViews
+- `ContentNavigate(url)` / `ContentGoBack` / `ContentGoForward` / `ReloadContent` / `UserReload`
+- `ContentScript(js)` / `ContentScriptOnTab { .. }`
+- `RebuildContent` / `DropContent` / `ShowErrorPage` → load recovery
+- `ApplyWebSecurity` → relaunch; `DownloadUpdate` / `ApplyUpdate` → updater
+
+See the `TabAction` enum for the full list (~50 variants).
 
 ---
 
 ## Chrome Clip Region (`set_chrome_clip_region` in `src/runtime/layout.rs`)
 
-```rust
-fn set_chrome_clip_region(hwnd, window_w, window_h, sidebar_w, toolbar_h, ai_sidebar_w, ai_open, overlay_open)
-```
+Called only from `sync_chrome_clip()`. `overlay_open = chrome_owns_content(state)`.
+- `overlay_open=true` → full-window region.
+- otherwise → toolbar rows OR sidebar column OR AI/app panels OR every floating rect (popovers registered via `SuggestionOverlay`, DevTools header/divider).
+- `SetWindowRgn` is called with `bRedraw=false`.
 
-- `overlay_open=true` → `SetWindowRgn(full_window, bRedraw=true)` — settings/onboarding open
-- `overlay_open=false` → toolbar rect (full width) OR-combined with sidebar rect, optionally AI panel rect
-
-**Known issue (OPEN)**: When `overlay_open=true`, `bRedraw=true` forces chrome repaint → dark `body{background:var(--bg)}` covers content WebView momentarily before settings overlay renders. Fix: change `bRedraw` to `false` for overlay case, OR add `.with_transparent(true)` to chrome WebViewBuilder + make `body{background:transparent}`.
+Popovers that extend over web content must send `SuggestionOverlay` with their bounds (plus a halo matching their real box-shadow) or they get clipped and can't be clicked.
 
 ---
 
 ## Sidebar Auto-Hide System
 
+**Opening**: a native `edge-watch` thread (`spawn_edge_watch` / `sync_edge_watch` in `layout.rs`) watches the window's left edge and sends `AppEvent::WindowEdgePeek`; content pages also report `ContentEdgePeek`. This works even over pages that swallow mouse events (Meet, loading pages).
+
 **JS side** (`src/ui/chrome.html`):
-- `sidebarPeeking` / `sidebarPinned` — module-level state vars
-- `showFloatingSidebar()` → adds `.sidebar-floating-open` class → CSS transition slides sidebar in → sends `SidebarPeek{visible:true, pinned: sidebarPinned}`
-- `_doHideSidebar()` → removes class → 220ms delay → sends `SidebarPeek{visible:false, pinned:false}`
-- Click on toggle btn while peeking → upgrades to pinned: `sidebarPinned=true` → sends `SidebarPeek{visible:true, pinned:true}`
-- `window.__neura.closeSidebar()` — called by Rust when content WebView detects mousemove; respects `sidebarPinned`
+- `sidebarPeeking` / `sidebarPinned` — module-level state
+- `showFloatingSidebar(pin)` → `.sidebar-floating-open` → slide-in → `SidebarPeek{visible:true, pinned}`
+- `_doHideSidebar()` → slide-out → `SidebarPeek{visible:false, pinned:false}`
+- `window.__neura.closeSidebar()` — called by Rust; respects `sidebarPinned`
+- `SidebarClipWidth` streams the live sidebar edge during the slide so the clip follows it
 
 **Rust side** (`app.rs`):
-- `SidebarPeek{visible, pinned}` → updates `sidebar_auto_hide_open` + `sidebar_pinned`; if pinned state changed → `SyncViews`, else → `SyncClipOnly`
-- `SidebarAutoClose` → calls `closeSidebar()` JS if `sidebar_auto_hide_open && !sidebar_pinned`
+- `SidebarPeek{visible, pinned}` → updates `sidebar_auto_hide_open` + `sidebar_pinned`; pinned change → `SyncViews`, else clip-only
+- `SidebarAutoClose` → calls `closeSidebar()` if peeking and not pinned
 
-**Content WebView** (`content_initialization_script`):
-- Throttled `mousemove` at 100ms sends `{"cmd":"sidebar_auto_close"}` to Rust
+**Closing**: `WM_MOUSELEAVE` never fires across the clip boundary (content is a sibling HWND), so the content init script (`src/runtime/scripts.rs`) sends `{"cmd":"sidebar_auto_close"}` on `mousemove` (throttled 300ms, ignored within 5px of the left edge) and on `dragend`.
 
 ---
 
 ## IPC Protocol
 
-**JS → Rust**: `window.ipc.postMessage(JSON.stringify({cmd: "snake_case_cmd", ...fields}))`
+**JS → Rust**: `send('PascalCase', data)` converts to snake_case and posts `{cmd: "snake_case", ...data}`. Serde deserializes via `#[serde(tag = "cmd", rename_all = "snake_case")]` on `ChromeCommand`. Add new commands to `ChromeCommand` and handle them in `app.rs`; WebView work goes back to the runtime as a `TabAction`.
 
-The `send()` helper auto-converts PascalCase → snake_case:
-```js
-function send(cmd, data={}) {
-  const sc = cmd.replace(/([A-Z])/g, (m, c, i) => (i > 0 ? '_' : '') + c.toLowerCase());
-  window.ipc.postMessage(JSON.stringify({cmd: sc, ...data}));
-}
-```
+**Rust → JS**: `chrome.evaluate_script("window.__neura && window.__neura.METHOD(args)")` or `push_state_to_chrome()` → `chrome_state_json()` → `window.__neura.setState(json)` → `render()`.
 
-Serde deserializes via `#[serde(tag = "cmd", rename_all = "snake_case")]` on `ChromeCommand`.
-
-**Rust → JS**: `chrome.evaluate_script("window.__neura && window.__neura.METHOD(args)")` or `push_state_to_chrome()`.
-
-`push_state_to_chrome()` → `chrome_state_json()` → `window.__neura.setState(json)` → `render()`.
-
----
-
-## Chrome JS Interface (`window.__neura` in `src/ui/chrome.html`)
-
-Key methods called by Rust:
-- `setState(s)` — merges into `state`, calls `render()`
-- `setLayout(sidebarW, toolbarH, aiW)` — updates CSS vars
-- `appendAiChunk(text, done)` — streaming AI response
-- `setUrl(url, title)` — updates address bar + newtab check
-- `setHistory(items)` — updates `state.history` + `renderHistory()`
-- `setBookmarked(v)` — bookmark icon state
-- `updateNavState(back, fwd, loading)` — nav button state
-- `closeSidebar()` — auto-close sidebar if unpinned
-- `setUpdateState({status, version, notes, error, received, total})` — update UI
-- `showOnboarding()` — opens onboarding modal
-- `showError(msg)` / `showSuccess(msg)` — toasts
+Key `window.__neura` methods: `setState`, `setLayout`, `appendAiChunk`, `setUrl`, `setHistory`, `setBookmarked`, `updateNavState`, `closeSidebar`, `setUpdateState`, `showOnboarding`, `showError` / `showSuccess`.
 
 ---
 
 ## New Tab Page
 
-The new tab page (`neura://newtab` or `about:blank`) is rendered in the chrome WebView through `#newtab-placeholder`, not a content WebView. `checkNewtabPlaceholder(url)` controls visibility, and `renderNewtabShortcuts()` fills the quick links.
+`neura://newtab` (and `about:blank`) is rendered by chrome in `#newtab-placeholder`, not a content WebView. `checkNewtabPlaceholder(url)` controls visibility and `renderNewtabShortcuts()` fills quick links. When switching from a web page to a new tab, `held_content` keeps the old page visible until chrome reports `NewtabPainted` (or `NewtabHoldTimeout`) so the dark window background never flashes.
 
 ---
 
 ## Updater (src/updater.rs)
 
-```rust
-const GITHUB_OWNER: &str = "neura-spheres";
-const GITHUB_REPO: &str = "Ventus";
-pub const CURRENT_VERSION: &str = crate::version::APP_VERSION;
-```
-
-- `check_latest()` → GitHub API `/releases/latest` → semver compare → finds `.exe` asset
-- `download_update(url, on_progress)` → streams to `%TEMP%\ventus-update.exe`
-- `apply_update(new_exe)` → writes `%TEMP%\neura-update.bat` → cmd /c (CREATE_NO_WINDOW) → process::exit(0)
-
-The bat script loops `tasklist` until the old PID exits, then `copy /y`, then `start`.
+- `GITHUB_OWNER = "neura-spheres"`, `GITHUB_REPO = "Ventus"`, `CURRENT_VERSION = crate::version::APP_VERSION`
+- `check_latest()` → GitHub `/releases/latest` → semver compare → picks the `.exe` asset (installer or portable)
+- Download streams to `%TEMP%`; `apply_update()` writes `%TEMP%\ventus-update.bat`, which waits for the old PID to exit, installs (runs the setup or copies the exe, retrying a few times), then restarts Ventus.
 
 ---
 
 ## Settings Persistence
 
-Settings saved via `SaveSettings{key, value}` command. Key handlers in `app.rs`:
-- `"sidebar_mode"` → `state.sidebar_pinned = false` + `SyncViews`
-- `"theme"` → `SyncViews`
-- Various others → `None` (JS only)
-
-`AppSettings` serialized to/from JSON in SQLite via `settings_store::set/get`.
+Settings saved via `SaveSettings{key, value}` → `handle_save_settings()` in `app.rs`. The full `AppSettings` struct is persisted as JSON under `app_settings`, and saves only write keys changed since this window last loaded them (`settings_saved`) so windows don't overwrite each other. Layout-affecting keys (`sidebar_mode`, `theme`, tab layout, etc.) return `SyncViews`.
 
 ---
 
-## Fixed Bugs (Previous Sessions)
+## Lessons From Past Bugs
 
-1. **Black screen on startup**: `neura://` custom protocol failed silently. Fixed: use `with_html(new_tab_html())` for neura pages.
-2. **Sidebar empty**: `state_json()` used camelCase keys; JS expects snake_case. Fixed all keys.
-3. **Initial state timing**: `evaluate_script` ran before chrome page loaded. Fixed: `with_initialization_script` + `__neura_pending_state` pattern.
-4. **Nav events not tracked**: Content WebViews had no page load handlers. Fixed: added `with_on_page_load_handler`.
-5. **New tab IPC cmd case**: `new_tab.rs` sent `Navigate` (PascalCase), serde needs `navigate`. Fixed.
-6. **`RevealFile` broken**: `.args(["/select,", &path])` passes two args. Fixed: `.arg(format!("/select,{}", path))`.
-7. **`OpenFile` broken**: Fixed: `cmd /c start "" {path}`.
-8. **Sidebar stuck open**: `WM_MOUSELEAVE` never fires at clip boundary. Fixed: content WebView mousemove IPC → `SidebarAutoClose` command.
-9. **Sidebar pin → content resize**: Added `sidebar_pinned` to Rust state. `SidebarPeek` carries `pinned` field. `AppLayout::calculate` adjusts `content_x` and `content_w` when pinned.
+1. Chrome state JSON keys must be snake_case — JS expects them.
+2. `evaluate_script` before chrome finishes loading is lost; initial state goes through `with_initialization_script` + `__neura_pending_state`.
+3. IPC `cmd` values must be snake_case or serde rejects them.
+4. Explorer reveal needs a single arg: `.arg(format!("/select,{}", path))`.
+5. Sidebar stuck open: fixed by content-page `sidebar_auto_close` IPC (see above).
+6. Clip halos must match the element's actual shadow variable, or the shadow is hard-cut.
+7. Wry injects `window.ipc` into every page. It must stay `configurable: true` (patched in `vendor/wry-0.38.2/src/webview2/mod.rs`): a non-configurable global turns any page script with a top-level `let/const/class ipc` into a SyntaxError (broke Google Docs). Always call it as `window.ipc`, never bare `ipc`. Test: `node --test scripts/test-ipc-bridge.cjs`.
 
 ---
 
@@ -228,5 +185,5 @@ cargo build --release # release (lto=true, strip=true, opt-level=3)
 ```
 
 Binary: `target/release/ventus.exe`
-Version: `config.yaml`
-Data dir: `%APPDATA%\ventus\` (via `directories` crate)
+Version: `config.yaml` (must match `Cargo.toml` and the release tag)
+Data dir: `utils::platform::data_dir()` → `ProjectDirs("com","neura","NeuraBrowser")` = `%APPDATA%\neura\NeuraBrowser\data`. Debug builds honor `VENTUS_DATA_DIR` for a throwaway profile.

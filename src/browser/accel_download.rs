@@ -2,7 +2,7 @@ use crate::ui::events::AppEvent;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
@@ -37,11 +37,17 @@ impl AccelControl {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Validator {
+    Etag(String),
+    LastModified(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct ProbeResult {
     pub final_url: String,
     pub total: u64,
-    validator: Option<String>,
+    validator: Validator,
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,14 +57,45 @@ pub enum Outcome {
     Failed(String),
 }
 
-fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .pool_idle_timeout(Duration::from_secs(30))
-        // One TCP connection per worker. Sharing an h2 connection defeats the split.
-        .http1_only()
-        .build()
-        .unwrap_or_default()
+fn redirect_blocked(previous: &[url::Url], next: &url::Url) -> bool {
+    if !matches!(next.scheme(), "http" | "https") {
+        return true;
+    }
+    if next.scheme() == "http" && previous.iter().any(|u| u.scheme() == "https") {
+        return true;
+    }
+    if super::media_stream::is_local_url(next)
+        && !previous.iter().any(super::media_stream::is_local_url)
+    {
+        return true;
+    }
+    false
+}
+
+fn safe_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("too many redirects");
+        }
+        if redirect_blocked(attempt.previous(), attempt.url()) {
+            return attempt.error("blocked redirect");
+        }
+        attempt.follow()
+    })
+}
+
+fn client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .pool_idle_timeout(Duration::from_secs(30))
+            .redirect(safe_redirect_policy())
+            // One TCP connection per worker. Sharing an h2 connection defeats the split.
+            .http1_only()
+            .build()
+            .expect("build accel_download HTTP client")
+    })
 }
 
 /// `expected` is the size WebView2 reported. A probe without the page's cookies can land on a
@@ -85,12 +122,13 @@ pub async fn probe(url: &str, ua: &str, referer: &str, expected: u64) -> Option<
         return None;
     }
     let text = |name: reqwest::header::HeaderName| {
-        let value = resp.headers().get(name)?.to_str().ok()?;
-        Some(value.to_string())
+        let value = resp.headers().get(name)?.to_str().ok()?.trim();
+        (!value.is_empty()).then(|| value.to_string())
     };
     let validator = text(reqwest::header::ETAG)
-        .filter(|tag| !tag.starts_with("W/"))
-        .or_else(|| text(reqwest::header::LAST_MODIFIED));
+        .filter(|tag| tag.len() >= 2 && tag.starts_with('"') && tag.ends_with('"'))
+        .map(Validator::Etag)
+        .or_else(|| text(reqwest::header::LAST_MODIFIED).map(Validator::LastModified))?;
     Some(ProbeResult {
         final_url: resp.url().to_string(),
         total,
@@ -141,8 +179,8 @@ struct Queue {
 }
 
 struct Job {
-    client: reqwest::Client,
     url: String,
+    resolved: Mutex<String>,
     probe: ProbeResult,
     ua: String,
     referer: String,
@@ -160,6 +198,20 @@ impl Job {
 
     fn last_progress(&self) -> MutexGuard<'_, Instant> {
         self.last_progress.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn resolved_url(&self) -> String {
+        self.resolved
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn update_url(&self, expected: &str, new_url: String) {
+        let mut cur = self.resolved.lock().unwrap_or_else(|e| e.into_inner());
+        if *cur == expected {
+            *cur = new_url;
+        }
     }
 
     fn touch(&self) {
@@ -223,10 +275,259 @@ pub async fn run(
             });
         }
     };
+    let outcome = fetch(request, ctl, progress).await;
+    finish(outcome, part, source, target, overwrite, id, proxy).await;
+}
+
+// Use a recognized response type for the extension. Neither the page nor
+// Content-Disposition gets to choose a path or executable suffix.
+fn media_filename(url: &url::Url, mime: &str) -> Option<String> {
+    let ext = match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+        "video/mp4" | "video/x-m4v" => "mp4",
+        "video/webm" | "audio/webm" => "webm",
+        "video/ogg" | "audio/ogg" => "ogg",
+        "video/quicktime" => "mov",
+        "video/x-matroska" => "mkv",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/mpeg" => "mp3",
+        "audio/aac" => "aac",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/opus" => "opus",
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/avif" => "avif",
+        "image/webp" => "webp",
+        _ => return None,
+    };
+    let file = url.path_segments()?.next_back()?;
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let stem: String = stem
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        .take(80)
+        .collect();
+    let name = match stem.to_ascii_uppercase().as_str() {
+        "" | "CON" | "NUL" | "AUX" | "PRN" => "media",
+        s if s
+            .strip_prefix("COM")
+            .or_else(|| s.strip_prefix("LPT"))
+            .is_some_and(|suffix| suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit()) =>
+        {
+            "media"
+        }
+        _ => &stem,
+    };
+    Some(format!("{name}.{ext}"))
+}
+
+pub async fn open_media(
+    url: url::Url,
+    allow_local: bool,
+    ua: &str,
+) -> Option<(reqwest::Response, String)> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(READ_TIMEOUT);
+    if !allow_local {
+        let host = url.host_str()?;
+        let port = url.port_or_known_default()?;
+        let addrs: Vec<_> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
+        if addrs.is_empty()
+            || addrs
+                .iter()
+                .any(|a| super::media_stream::is_local_ip(a.ip()))
+        {
+            return None;
+        }
+        // Pin the validated socket addresses so reqwest cannot rebind to a local IP.
+        builder = builder.resolve_to_addrs(host, &addrs);
+    }
+    let response = builder
+        .build()
+        .ok()?
+        .get(url)
+        .header("User-Agent", ua)
+        .header("Accept-Encoding", "identity")
+        .send()
+        .await
+        .ok()?;
+    if response.status() != reqwest::StatusCode::OK
+        || is_encoded(&response)
+        || response.content_length() == Some(0)
+    {
+        return None;
+    }
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?;
+    let name = media_filename(response.url(), mime)?;
+    Some((response, name))
+}
+
+// Credentials and signed queries are needed for the transfer, not for download history or
+// the Windows Zone.Identifier stream written by finish().
+pub(super) fn media_history_url(mut url: url::Url) -> String {
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
+}
+
+pub(super) enum ChunkSource<'a> {
+    Response(&'a mut reqwest::Response),
+    Pipe(&'a mut tokio::process::ChildStdout, Vec<u8>),
+}
+
+impl ChunkSource<'_> {
+    async fn next(&mut self) -> anyhow::Result<Option<bytes::Bytes>> {
+        use tokio::io::AsyncReadExt;
+        match self {
+            Self::Response(resp) => Ok(resp.chunk().await?),
+            Self::Pipe(pipe, buf) => {
+                let count = pipe.read(buf).await?;
+                Ok((count > 0).then(|| bytes::Bytes::copy_from_slice(&buf[..count])))
+            }
+        }
+    }
+}
+
+pub(super) async fn stream_to_part<E, EFut>(
+    part: &Path,
+    source: &str,
+    target: &Path,
+    id: &str,
+    total: Option<u64>,
+    initial: &[u8],
+    stall: Option<Duration>,
+    fail_reason: &'static str,
+    ctl: &AccelControl,
+    proxy: &EventLoopProxy<AppEvent>,
+    mut chunks: ChunkSource<'_>,
+    on_eof: E,
+) -> Outcome
+where
+    E: FnOnce(u64) -> EFut,
+    EFut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let _ = proxy.send_event(AppEvent::DownloadStarted {
+        id: Some(id.to_owned()),
+        url: source.to_owned(),
+        filename: target
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        path: target.to_string_lossy().into_owned(),
+        total,
+    });
+    let transfer = async {
+        let mut file = tokio::fs::File::create(part).await?;
+        if !initial.is_empty() {
+            file.write_all(initial).await?;
+        }
+        let mut received = initial.len() as u64;
+        let mut last_activity = Instant::now();
+        let mut last_progress = Instant::now();
+        loop {
+            if ctl.cancel.load(Ordering::Relaxed) {
+                return Ok(Outcome::Canceled);
+            }
+            if ctl.paused.load(Ordering::Relaxed) {
+                tokio::time::sleep(CONTROL_POLL).await;
+                last_activity = Instant::now();
+                continue;
+            }
+            if let Some(limit) = stall {
+                anyhow::ensure!(last_activity.elapsed() < limit, "stream stalled");
+            }
+            let chunk = tokio::select! {
+                _ = tokio::time::sleep(CONTROL_POLL) => continue,
+                chunk = chunks.next() => chunk?,
+            };
+            if let Some(bytes) = chunk {
+                file.write_all(&bytes).await?;
+                received += bytes.len() as u64;
+                last_activity = Instant::now();
+                if last_progress.elapsed() >= PROGRESS_EVERY {
+                    let _ = proxy.send_event(AppEvent::DownloadProgress {
+                        id: id.to_owned(),
+                        received,
+                        total,
+                    });
+                    last_progress = last_activity;
+                }
+            } else {
+                on_eof(received).await?;
+                file.flush().await?;
+                let _ = proxy.send_event(AppEvent::DownloadProgress {
+                    id: id.to_owned(),
+                    received,
+                    total: Some(received),
+                });
+                return Ok::<_, anyhow::Error>(Outcome::Done);
+            }
+        }
+    };
+    transfer
+        .await
+        .unwrap_or_else(|_| Outcome::Failed(fail_reason.into()))
+}
+
+pub async fn run_media(
+    mut response: reqwest::Response,
+    target: PathBuf,
+    overwrite: bool,
+    id: String,
+    ctl: AccelControl,
+    proxy: EventLoopProxy<AppEvent>,
+) {
+    let part = super::downloads::part_path(&target, &id);
+    let total = response.content_length();
+    let source = media_history_url(response.url().clone());
+    let outcome = stream_to_part(
+        &part,
+        &source,
+        &target,
+        &id,
+        total,
+        &[],
+        None,
+        "media transfer interrupted",
+        &ctl,
+        &proxy,
+        ChunkSource::Response(&mut response),
+        |received| async move {
+            anyhow::ensure!(
+                received > 0 && total.is_none_or(|n| n == received),
+                "incomplete media"
+            );
+            Ok(())
+        },
+    )
+    .await;
+    drop(response);
+    finish(outcome, part, source, target, overwrite, id, proxy).await;
+}
+
+pub(super) async fn finish(
+    outcome: Outcome,
+    part: PathBuf,
+    source: String,
+    target: PathBuf,
+    overwrite: bool,
+    id: String,
+    proxy: EventLoopProxy<AppEvent>,
+) {
     let mut path = None;
     let mut review = None;
     let mut canceled = false;
-    let outcome = match fetch(request, ctl, progress).await {
+    let outcome = match outcome {
         Outcome::Done => {
             mark_from_web(&part, &source);
             let from = part.clone();
@@ -268,6 +569,21 @@ pub async fn run(
     });
 }
 
+#[cfg(any(windows, test))]
+fn zone_identifier_body(raw: &str) -> String {
+    let host: String = url::Url::parse(raw)
+        .map(media_history_url)
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    if host.is_empty() {
+        "[ZoneTransfer]\r\nZoneId=3\r\n".to_string()
+    } else {
+        format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={host}\r\n")
+    }
+}
+
 /// Chromium tags its downloads so Windows warns before running them. Files written here need
 /// the same tag.
 fn mark_from_web(path: &Path, url: &str) {
@@ -275,11 +591,7 @@ fn mark_from_web(path: &Path, url: &str) {
     {
         let mut stream = path.as_os_str().to_os_string();
         stream.push(":Zone.Identifier");
-        let host: String = url.chars().filter(|c| !c.is_control()).collect();
-        let _ = std::fs::write(
-            stream,
-            format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={host}\r\n"),
-        );
+        let _ = std::fs::write(stream, zone_identifier_body(url));
     }
     #[cfg(not(windows))]
     let _ = (path, url);
@@ -295,13 +607,13 @@ async fn fetch(request: Request, ctl: AccelControl, progress: impl Fn(u64, u64))
     if let Err(e) = file.set_len(total).await {
         return Outcome::Failed(e.to_string());
     }
-    drop(file);
 
     let pieces = split(total);
     let workers = pieces.len().min(MAX_WORKERS);
+    let initial_url = request.probe.final_url.clone();
     let job = Arc::new(Job {
-        client: client(),
         url: request.url,
+        resolved: Mutex::new(initial_url),
         probe: request.probe,
         ua: request.ua,
         referer: request.referer,
@@ -353,6 +665,10 @@ async fn fetch(request: Request, ctl: AccelControl, progress: impl Fn(u64, u64))
         return Outcome::Failed(format!("incomplete: {received} of {total}"));
     }
     progress(total, total);
+    // Commit written bytes before mark_from_web() and the rename into the final path.
+    if let Err(e) = file.sync_data().await {
+        return Outcome::Failed(e.to_string());
+    }
     Outcome::Done
 }
 
@@ -364,28 +680,74 @@ async fn worker(job: Arc<Job>) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut fails = 0u32;
     while let Some((mut pos, end)) = job.next() {
+        let mut refreshes = 0u32;
+        let mut refresh_for: Option<String> = None;
         while pos < end {
             if job.paused() {
                 tokio::time::sleep(CONTROL_POLL).await;
                 continue;
             }
             let before = pos;
-            let result = read_piece(&job, &mut file, &mut pos, end, fails).await;
+            let result = read_piece(&job, &mut file, &mut pos, end, refresh_for.as_deref()).await;
             if pos > before {
                 fails = 0;
+                refreshes = 0;
+                refresh_for = None;
             }
             let reason = match result {
-                Ok(()) => continue,
-                Err(Fault::Disk(reason)) => return Err(reason),
+                Ok(()) => {
+                    refresh_for = None;
+                    continue;
+                }
+                Err(Fault::Fatal(reason)) => return Err(reason),
+                Err(Fault::UrlExpired { expired, reason }) => {
+                    if job.stalled() {
+                        return Err(reason);
+                    }
+                    // Another worker already refreshed the signed redirect URL.
+                    if job.resolved_url() != expired {
+                        refresh_for = None;
+                        continue;
+                    }
+                    if refreshes < 3 {
+                        refreshes += 1;
+                        refresh_for = Some(expired);
+                        if refreshes > 1 {
+                            tokio::time::sleep(Duration::from_millis(250 << (refreshes - 1))).await;
+                        }
+                        continue;
+                    }
+                    refresh_for = None;
+                    if job.retire((pos, end)) {
+                        tracing::debug!(target: "ventus::dl", reason = %reason, "download worker retired after url refresh limit");
+                        return Ok(());
+                    }
+                    reason
+                }
                 Err(Fault::Refused(reason)) => {
+                    let was_refreshing = refresh_for.take().is_some();
                     // Hosts often cap connections per visitor. Carry on with fewer.
                     if job.retire((pos, end)) {
                         tracing::debug!(target: "ventus::dl", reason = %reason, "download worker retired");
                         return Ok(());
                     }
+                    if was_refreshing {
+                        if refreshes >= 3 {
+                            return Err(reason);
+                        }
+                        continue;
+                    }
                     reason
                 }
-                Err(Fault::Dropped(reason)) => reason,
+                Err(Fault::Dropped(reason)) => {
+                    let cur = job.resolved_url();
+                    refresh_for = if refresh_for.is_none() && cur != job.url {
+                        Some(cur)
+                    } else {
+                        None
+                    };
+                    reason
+                }
             };
             if pos >= end {
                 break;
@@ -403,7 +765,18 @@ async fn worker(job: Arc<Job>) -> Result<(), String> {
 enum Fault {
     Refused(String),
     Dropped(String),
-    Disk(String),
+    Fatal(String),
+    UrlExpired { expired: String, reason: String },
+}
+
+fn response_validator_matches(resp: &reqwest::Response, expected: &Validator) -> bool {
+    let (name, want) = match expected {
+        Validator::Etag(tag) => (reqwest::header::ETAG, tag),
+        Validator::LastModified(date) => (reqwest::header::LAST_MODIFIED, date),
+    };
+    resp.headers()
+        .get(name)
+        .is_none_or(|v| v.as_bytes().trim_ascii() == want.as_bytes())
 }
 
 async fn read_piece(
@@ -411,41 +784,68 @@ async fn read_piece(
     file: &mut tokio::fs::File,
     pos: &mut u64,
     end: u64,
-    fails: u32,
+    refresh_for: Option<&str>,
 ) -> Result<(), Fault> {
     use futures_util::StreamExt;
 
-    let disk = |e: std::io::Error| Fault::Disk(e.to_string());
-    // Signed redirect targets expire, so a failing one is refreshed from the original link.
-    let url = if fails % 2 == 1 {
-        &job.url
-    } else {
-        &job.probe.final_url
-    };
-    let mut req = job
-        .client
+    let disk = |e: std::io::Error| Fault::Fatal(e.to_string());
+    // Signed redirect targets expire, so a failing one is refreshed from the original link and
+    // persisted for every worker once a new redirect succeeds.
+    let current = job.resolved_url();
+    let refreshing = refresh_for.is_some_and(|expired| current == expired && expired != job.url);
+    let url = if refreshing { &job.url } else { &current };
+    let mut req = client()
         .get(url)
         .header("User-Agent", &job.ua)
         .header("Accept-Encoding", "identity")
         .header("Range", format!("bytes={}-{}", *pos, end - 1));
-    if let Some(validator) = &job.probe.validator {
-        req = req.header("If-Range", validator);
+    match &job.probe.validator {
+        Validator::Etag(tag) => req = req.header("If-Match", tag),
+        Validator::LastModified(date) => req = req.header("If-Unmodified-Since", date),
     }
     if !job.referer.is_empty() {
         req = req.header("Referer", &job.referer);
     }
     let resp = match tokio::time::timeout(READ_TIMEOUT, req.send()).await {
         Err(_) => return Err(Fault::Refused("server did not answer".into())),
+        Ok(Err(e)) if e.is_redirect() => return Err(Fault::Fatal(e.to_string())),
         Ok(Err(e)) => return Err(Fault::Dropped(e.to_string())),
         Ok(Ok(resp)) => resp,
     };
     let status = resp.status().as_u16();
+    if matches!(status, 200 | 412) {
+        return Err(Fault::Fatal(format!(
+            "file changed (server answered {status})"
+        )));
+    }
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(Fault::Fatal(format!(
+            "redirect rejected (server answered {status})"
+        )));
+    }
+    if matches!(status, 401 | 403 | 410) && !refreshing && current != job.url {
+        return Err(Fault::UrlExpired {
+            expired: current,
+            reason: format!("server answered {status}"),
+        });
+    }
     if status != 206 || is_encoded(&resp) {
         return Err(Fault::Refused(format!("server answered {status}")));
     }
-    if !matches!(content_range(&resp), Some((start, _, total)) if start == *pos && total == job.probe.total)
-    {
-        return Err(Fault::Refused("server returned the wrong range".into()));
+    if !response_validator_matches(&resp, &job.probe.validator) {
+        return Err(Fault::Fatal("file changed (validator mismatch)".into()));
+    }
+    match content_range(&resp) {
+        Some((_, _, total)) if total != job.probe.total => {
+            return Err(Fault::Fatal("file changed (size mismatch)".into()));
+        }
+        Some((start, _, _)) if start == *pos => {}
+        _ => return Err(Fault::Refused("server returned the wrong range".into())),
+    }
+    if refreshing {
+        if let Some(expired) = refresh_for {
+            job.update_url(expired, resp.url().to_string());
+        }
     }
     file.seek(std::io::SeekFrom::Start(*pos))
         .await
@@ -485,6 +885,58 @@ mod tests {
     use tokio::net::TcpListener;
 
     const SIZE: usize = 6 * 1024 * 1024 + 123;
+
+    #[test]
+    fn media_names_use_response_types_and_ignore_query_strings() {
+        let url = url::Url::parse("https://example.test/videos/clip.exe?key=private").unwrap();
+        assert_eq!(
+            media_history_url(url.clone()),
+            "https://example.test/videos/clip.exe"
+        );
+        assert_eq!(
+            media_filename(&url, "Video/MP4; codecs=avc1").as_deref(),
+            Some("clip.mp4")
+        );
+        for mime in [
+            "text/html",
+            "application/octet-stream",
+            "application/dash+xml",
+            "audio/x-mpegurl",
+        ] {
+            assert!(media_filename(&url, mime).is_none());
+        }
+        let url = url::Url::parse("https://example.test/NUL.mp3").unwrap();
+        assert_eq!(
+            media_filename(&url, "audio/mpeg").as_deref(),
+            Some("media.mp3")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_media_rejects_local_ips_unless_allowed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = url::Url::parse(&format!(
+            "http://{}/clip.mp4",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\nTEST",
+                    )
+                    .await;
+            }
+        });
+        assert!(open_media(url.clone(), false, "ua").await.is_none());
+        let (_, name) = open_media(url, true, "ua")
+            .await
+            .expect("same-host local allowed");
+        assert_eq!(name, "clip.mp4");
+    }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Server {
@@ -582,17 +1034,35 @@ mod tests {
         }
     }
 
-    async fn download(kind: Server) -> Outcome {
-        let request = request(kind).await;
-        let part = request.part.clone();
-        let outcome = fetch(request, AccelControl::new(), |_, _| {}).await;
+    async fn download_url(url: String) -> (Outcome, Duration) {
+        let probe = probe(&url, "ua", "", SIZE as u64).await.expect("probe");
+        let part = std::env::temp_dir().join(format!("ventus-dl-{}.part", uuid::Uuid::new_v4()));
+        let t0 = Instant::now();
+        let outcome = fetch(
+            Request {
+                url,
+                probe,
+                ua: "ua".into(),
+                referer: String::new(),
+                part: part.clone(),
+            },
+            AccelControl::new(),
+            |_, _| {},
+        )
+        .await;
+        let elapsed = t0.elapsed();
         if outcome == Outcome::Done {
             let data = std::fs::read(&part).unwrap();
             assert_eq!(data.len(), SIZE);
             assert!(data.iter().enumerate().all(|(i, b)| *b == byte(i)));
         }
         let _ = std::fs::remove_file(&part);
-        outcome
+        (outcome, elapsed)
+    }
+
+    async fn download(kind: Server) -> Outcome {
+        let url = serve(kind).await;
+        download_url(url).await.0
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -681,5 +1151,366 @@ mod tests {
             }
             assert_eq!(next, total);
         }
+    }
+
+    async fn serve_custom(
+        handler: impl Fn(String, usize, usize, String) -> (String, Vec<u8>) + Send + Sync + 'static,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let url = format!("http://{addr}/file.bin");
+        let handler = Arc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let lower = head.to_lowercase();
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .to_string();
+                    let (a, b) = lower
+                        .split("range: bytes=")
+                        .nth(1)
+                        .and_then(|r| r.lines().next())
+                        .and_then(|r| r.split_once('-'))
+                        .map(|(a, b)| {
+                            (a.trim().parse().unwrap_or(0), b.trim().parse().unwrap_or(0))
+                        })
+                        .unwrap_or((0, 0));
+                    let (headers, body) = handler(path, a, b, lower);
+                    let _ = sock.write_all(headers.as_bytes()).await;
+                    for chunk in body.chunks(64 * 1024) {
+                        if sock.write_all(chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn probe_requires_strong_etag_or_last_modified() {
+        let cases = [
+            ("", false),
+            ("ETag: W/\"weak\"\r\n", false),
+            ("ETag: *\r\n", false),
+            ("ETag: unquoted\r\n", false),
+            ("Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\n", true),
+            ("ETag: \"strong\"\r\n", true),
+        ];
+        for (extra_header, expected_some) in cases {
+            let url = serve_custom(move |_, a, b, _| {
+                let len = b - a + 1;
+                (
+                    format!(
+                        "HTTP/1.1 206 Partial\r\nContent-Range: bytes {a}-{b}/{SIZE}\r\nContent-Length: {len}\r\n{extra_header}Connection: close\r\n\r\n"
+                    ),
+                    vec![0u8; len],
+                )
+            })
+            .await;
+            assert_eq!(
+                probe(&url, "ua", "", SIZE as u64).await.is_some(),
+                expected_some,
+                "header: {extra_header:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn changed_file_and_200_fail_fast_with_conditional_headers() {
+        let lm = "Wed, 21 Oct 2015 07:28:00 GMT";
+        let lm2 = "Thu, 22 Oct 2015 07:28:00 GMT";
+
+        // 1. 412 Precondition Failed when worker sends If-Match
+        let saw_if_match = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_if_match);
+        let url_412 = serve_custom(move |_, _a, b, lower| {
+            if b == 0 {
+                return (
+                    format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-0/{SIZE}\r\nContent-Length: 1\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n"),
+                    vec![0],
+                );
+            }
+            if lower.contains("if-match: \"v1\"") {
+                flag.store(true, Ordering::SeqCst);
+            }
+            (
+                "HTTP/1.1 412 Precondition Failed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                vec![],
+            )
+        })
+        .await;
+        let (outcome, elapsed) = download_url(url_412).await;
+        assert!(matches!(outcome, Outcome::Failed(_)));
+        assert!(saw_if_match.load(Ordering::SeqCst), "must send If-Match");
+        assert!(elapsed < Duration::from_secs(2), "412 must fail fast");
+
+        // 2. 206 with mismatched ETag, mismatched Last-Modified, or changed total size
+        let lm_p = format!("Last-Modified: {lm}");
+        let lm_w = format!("Last-Modified: {lm2}");
+        for (probe_hdr, worker_hdr, total) in [
+            ("ETag: \"v1\"", "ETag: \"v2\"", SIZE),
+            (lm_p.as_str(), lm_w.as_str(), SIZE),
+            ("ETag: \"v1\"", "ETag: \"v1\"", SIZE + 10),
+        ] {
+            let (p_hdr, w_hdr) = (probe_hdr.to_string(), worker_hdr.to_string());
+            let url = serve_custom(move |_, a, b, _| {
+                let len = b - a + 1;
+                let (hdr, tot) = if b == 0 { (&p_hdr, SIZE) } else { (&w_hdr, total) };
+                (
+                    format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes {a}-{b}/{tot}\r\nContent-Length: {len}\r\n{hdr}\r\nConnection: close\r\n\r\n"),
+                    (a..a + len).map(byte).collect(),
+                )
+            })
+            .await;
+            let (outcome, elapsed) = download_url(url).await;
+            assert!(
+                matches!(outcome, Outcome::Failed(_)),
+                "{worker_hdr} / {total}"
+            );
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "mismatch must fail fast: {worker_hdr}"
+            );
+        }
+
+        // 3. 200 OK fails fast (does not wait GIVE_UP_AFTER)
+        let (outcome, elapsed) = download_url(serve(Server::IgnoresRange).await).await;
+        assert!(matches!(outcome, Outcome::Failed(_)));
+        assert!(elapsed < Duration::from_secs(2), "200 OK must fail fast");
+
+        // 4. Last-Modified sends If-Unmodified-Since
+        let saw_ius = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_ius);
+        let url_lm = serve_custom(move |_, a, b, lower| {
+            let len = b - a + 1;
+            if b > 0 && lower.contains(&format!("if-unmodified-since: {}", lm.to_lowercase())) {
+                flag.store(true, Ordering::SeqCst);
+            }
+            (
+                format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes {a}-{b}/{SIZE}\r\nContent-Length: {len}\r\nLast-Modified: {lm}\r\nConnection: close\r\n\r\n"),
+                (a..a + len).map(byte).collect(),
+            )
+        })
+        .await;
+        let (outcome, _) = download_url(url_lm).await;
+        assert_eq!(outcome, Outcome::Done);
+        assert!(
+            saw_ius.load(Ordering::SeqCst),
+            "must send If-Unmodified-Since"
+        );
+
+        // 5. Unfollowable non-HTTP redirect and policy-rejected redirect loop both fail fast
+        let url_file_redir = serve_custom(|_, _a, b, _| {
+            if b == 0 {
+                return (
+                    format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-0/{SIZE}\r\nContent-Length: 1\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n"),
+                    vec![0],
+                );
+            }
+            (
+                "HTTP/1.1 302 Found\r\nLocation: file:///C:/Windows/win.ini\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                vec![],
+            )
+        })
+        .await;
+        let (outcome, elapsed) = download_url(url_file_redir).await;
+        assert!(matches!(outcome, Outcome::Failed(_)));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "file redirect must fail fast: {outcome:?} in {elapsed:?}"
+        );
+
+        let url_loop = serve_custom(|path, _a, b, _| {
+            if b == 0 {
+                return (
+                    format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-0/{SIZE}\r\nContent-Length: 1\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n"),
+                    vec![0],
+                );
+            }
+            (
+                format!("HTTP/1.1 302 Found\r\nLocation: {path}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                vec![],
+            )
+        })
+        .await;
+        let (outcome, elapsed) = download_url(url_loop).await;
+        assert!(matches!(outcome, Outcome::Failed(_)));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "redirect loop must fail fast: {outcome:?} in {elapsed:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn expired_signed_url_refreshes_and_caps_dead_origin() {
+        for expired_status in [401, 403, 410] {
+            let probed = Arc::new(AtomicBool::new(false));
+            let origin_hits = Arc::new(AtomicUsize::new(0));
+            let v1_hits = Arc::new(AtomicUsize::new(0));
+            let v2_hits = Arc::new(AtomicUsize::new(0));
+            let (probed_c, orig_c, v1_c, v2_c) = (
+                Arc::clone(&probed),
+                Arc::clone(&origin_hits),
+                Arc::clone(&v1_hits),
+                Arc::clone(&v2_hits),
+            );
+            let origin = serve_custom(move |path, a, b, _| {
+                if path == "/file.bin" {
+                    orig_c.fetch_add(1, Ordering::SeqCst);
+                    let target = if !probed_c.swap(true, Ordering::SeqCst) {
+                        "/v1"
+                    } else {
+                        "/v2"
+                    };
+                    return (
+                        format!("HTTP/1.1 302 Found\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                        vec![],
+                    );
+                }
+                if path == "/v1" {
+                    if b == 0 {
+                        return (
+                            format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-0/{SIZE}\r\nContent-Length: 1\r\nETag: \"same\"\r\nConnection: close\r\n\r\n"),
+                            vec![0],
+                        );
+                    }
+                    v1_c.fetch_add(1, Ordering::SeqCst);
+                    return (
+                        format!("HTTP/1.1 {expired_status} Expired\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                        vec![],
+                    );
+                }
+                let len = b - a + 1;
+                v2_c.fetch_add(1, Ordering::SeqCst);
+                (
+                    format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes {a}-{b}/{SIZE}\r\nContent-Length: {len}\r\nETag: \"same\"\r\nConnection: close\r\n\r\n"),
+                    (a..a + len).map(byte).collect(),
+                )
+            })
+            .await;
+            let (outcome, _) = download_url(origin).await;
+            assert_eq!(outcome, Outcome::Done, "status {expired_status}");
+            assert!(v2_hits.load(Ordering::SeqCst) >= 2);
+            assert!(v1_hits.load(Ordering::SeqCst) <= MAX_WORKERS);
+            // 1 probe hit + at most MAX_WORKERS concurrent first-wave refreshes (never per piece).
+            assert!(
+                origin_hits.load(Ordering::SeqCst) <= 1 + MAX_WORKERS,
+                "origin refreshed too many times for {expired_status}: {}",
+                origin_hits.load(Ordering::SeqCst)
+            );
+        }
+
+        // CAS check: a stale loser must not overwrite the winning worker's refreshed URL.
+        let job = Job {
+            url: "https://example.com/file".into(),
+            resolved: Mutex::new("https://cdn.example.com/v1".into()),
+            probe: ProbeResult {
+                final_url: "https://cdn.example.com/v1".into(),
+                total: SIZE as u64,
+                validator: Validator::Etag("\"x\"".into()),
+            },
+            ua: "ua".into(),
+            referer: String::new(),
+            path: PathBuf::new(),
+            queue: Mutex::new(Queue {
+                pieces: VecDeque::new(),
+                workers: 1,
+            }),
+            received: AtomicU64::new(0),
+            last_progress: Mutex::new(Instant::now()),
+            ctl: AccelControl::new(),
+        };
+        job.update_url(
+            "https://cdn.example.com/v1",
+            "https://cdn.example.com/v2".into(),
+        );
+        job.update_url(
+            "https://cdn.example.com/v1",
+            "https://cdn.example.com/v3".into(),
+        );
+        assert_eq!(job.resolved_url(), "https://cdn.example.com/v2");
+
+        // Dead origin after initial probe hits the refresh cap and fails without stalling.
+        let probed = Arc::new(AtomicBool::new(false));
+        let origin_hits = Arc::new(AtomicUsize::new(0));
+        let (probed_c, orig_c) = (Arc::clone(&probed), Arc::clone(&origin_hits));
+        let dead_origin = serve_custom(move |path, _a, b, _| {
+            if path == "/file.bin" {
+                if !probed_c.swap(true, Ordering::SeqCst) {
+                    return (
+                        "HTTP/1.1 302 Found\r\nLocation: /v1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                        vec![],
+                    );
+                }
+                orig_c.fetch_add(1, Ordering::SeqCst);
+                return (
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                    vec![],
+                );
+            }
+            if b == 0 {
+                return (
+                    format!("HTTP/1.1 206 Partial\r\nContent-Range: bytes 0-0/{SIZE}\r\nContent-Length: 1\r\nETag: \"same\"\r\nConnection: close\r\n\r\n"),
+                    vec![0],
+                );
+            }
+            (
+                "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                vec![],
+            )
+        })
+        .await;
+        let (outcome, elapsed) = download_url(dead_origin).await;
+        assert!(matches!(outcome, Outcome::Failed(_)));
+        assert!(
+            elapsed < GIVE_UP_AFTER,
+            "dead origin should fail via refresh cap: {outcome:?} in {elapsed:?}"
+        );
+        assert!(origin_hits.load(Ordering::SeqCst) >= 3);
+    }
+
+    #[test]
+    fn zone_identifier_and_redirect_guard() {
+        assert_eq!(
+            zone_identifier_body("https://user:pass@example.com/a.exe?token=secret#frag"),
+            "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.exe\r\n"
+        );
+        assert_eq!(
+            zone_identifier_body("not a url?secret=1"),
+            "[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
+        let https = url::Url::parse("https://example.com/file.bin").unwrap();
+        let http = url::Url::parse("http://example.com/file.bin").unwrap();
+        let local_ip = url::Url::parse("http://127.0.0.1:8080/secret").unwrap();
+        let localhost = url::Url::parse("https://localhost:8080/secret").unwrap();
+        let sub_local = url::Url::parse("https://app.localhost/secret").unwrap();
+        let intranet = url::Url::parse("https://intranet/secret").unwrap();
+        let file_url = url::Url::parse("file:///C:/Windows/win.ini").unwrap();
+        let https_other = url::Url::parse("https://cdn.example.net/file.bin").unwrap();
+        let local_origin = url::Url::parse("http://127.0.0.1:9000/start").unwrap();
+        let local_next = url::Url::parse("http://127.0.0.1:9000/v2").unwrap();
+        for blocked in [
+            &http, &local_ip, &localhost, &sub_local, &intranet, &file_url,
+        ] {
+            assert!(redirect_blocked(&[https.clone()], blocked), "{blocked}");
+        }
+        assert!(!redirect_blocked(&[https], &https_other));
+        assert!(!redirect_blocked(&[local_origin], &local_next));
     }
 }

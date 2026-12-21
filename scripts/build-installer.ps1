@@ -37,13 +37,13 @@ Write-Host "Building Ventus v$version"
 if ($Debug) {
     Write-Host "Mode: debug"
     & "$PSScriptRoot\stop-target-ventus.ps1"
-    cargo build
+    cargo build --locked
     if ($LASTEXITCODE -ne 0) { Write-Error "cargo build failed"; exit 1 }
     $exeSource = "target\debug\ventus.exe"
 } else {
     Write-Host "Mode: release"
     & "$PSScriptRoot\stop-target-ventus.ps1" -Release
-    cargo build --release
+    cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { Write-Error "cargo build failed"; exit 1 }
     $exeSource = "target\release\ventus.exe"
 }
@@ -76,8 +76,9 @@ Write-Host "Inno Setup: $iscc"
 New-Item -ItemType Directory -Force -Path dist | Out-Null
 
 # Compile installer
+& "$PSScriptRoot\prepare-media-tools.ps1"
 Write-Host "Compiling installer..."
-& $iscc "/DMyAppVersion=$version" "installer\ventus.iss"
+& $iscc "/DMyAppVersion=$version" "/DVentusBinary=$((Resolve-Path $exeSource).Path)" "installer\ventus.iss"
 if ($LASTEXITCODE -ne 0) { Write-Error "Inno Setup compile failed"; exit 1 }
 
 $out = "dist\Ventus-Setup-$version.exe"

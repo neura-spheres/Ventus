@@ -1,11 +1,24 @@
+#[derive(Default)]
+struct NavigationAttempt {
+    first: String,
+    latest: String,
+    redirected: bool,
+    initial_get: Option<bool>,
+    error_page: bool,
+}
+
 fn attach_navigation_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     tab_id: String,
 ) {
     use webview2_com::{
-        Microsoft::Web::WebView2::Win32::ICoreWebView2, NavigationCompletedEventHandler,
-        NavigationStartingEventHandler,
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+        },
+        ContentLoadingEventHandler, NavigationCompletedEventHandler,
+        NavigationStartingEventHandler, WebResourceRequestedEventHandler,
     };
     use wv2core::PWSTR;
     use wv2win::Win32::Foundation::BOOL;
@@ -18,7 +31,7 @@ fn attach_navigation_handler(
         }
     };
 
-    let navs = Arc::new(Mutex::new(HashMap::<u64, String>::new()));
+    let navs = Arc::new(Mutex::new(HashMap::<u64, NavigationAttempt>::new()));
     let navs_start = Arc::clone(&navs);
     let proxy_start = proxy.clone();
     let tab_start = tab_id.clone();
@@ -52,10 +65,17 @@ fn attach_navigation_handler(
             if id == 0 || !is_recoverable_nav_url(&url) {
                 return Ok(());
             }
+            clear_pending_context_menu_for_tab(&tab_start);
             if let Ok(mut map) = navs_start.lock() {
-                map.insert(id, url.clone());
+                let attempt = map.entry(id)
+                    .and_modify(|attempt| attempt.redirected = true)
+                    .or_insert_with(|| NavigationAttempt {
+                        first: url.clone(),
+                        ..Default::default()
+                    });
+                attempt.latest.clone_from(&url);
             }
-            tracing::info!(target: "ventus::nav", tab = %tab_start, nav_id = id, url = %url, "NavigationStarting");
+            tracing::info!(target: "ventus::nav", tab = %tab_start, nav_id = id, url = %crate::utils::url::log_url(&url), "NavigationStarting");
             let _ = proxy_start.send_event(AppEvent::ContentLoadStart {
                 tab_id: tab_start.clone(),
                 url,
@@ -70,6 +90,71 @@ fn attach_navigation_handler(
         let _ = webview.add_NavigationStarting(&start_handler, &mut start_token);
     }
 
+    // NavigationStarting has the navigation ID but no HTTP method. Observe only document
+    // requests so an interrupted form submission never becomes an automatic GET.
+    let requests = Arc::clone(&navs);
+    let request_handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+            if args.ResourceContext(&mut ctx).is_ok()
+                && ctx != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT
+            {
+                return Ok(());
+            }
+            let request = args.Request()?;
+            let mut dest = PWSTR::null();
+            let _ = request.Headers()?.GetHeader(wv2core::w!("Sec-Fetch-Dest"), &mut dest);
+            let dest = take_pwstr(dest);
+            if !dest.is_empty() && dest != "document" {
+                return Ok(());
+            }
+            let mut uri = PWSTR::null();
+            request.Uri(&mut uri)?;
+            let url = take_pwstr(uri);
+            let mut method = PWSTR::null();
+            request.Method(&mut method)?;
+            let get = take_pwstr(method) == "GET";
+            if let Ok(mut map) = requests.lock() {
+                let unambiguous = map.len() == 1;
+                for attempt in map.values_mut().filter(|a| {
+                    !a.redirected && a.first.split('#').next() == url.split('#').next()
+                }) {
+                    // With overlapping document requests we cannot attribute a method by URL.
+                    attempt.initial_get = Some(unambiguous && attempt.initial_get.is_none() && get);
+                }
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        if webview
+            .AddWebResourceRequestedFilter(wv2core::w!("http*://*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT)
+            .is_ok()
+        {
+            let _ = webview.add_WebResourceRequested(&request_handler, &mut Default::default());
+        }
+    }
+    let navs_loading = Arc::clone(&navs);
+    let loading_handler = ContentLoadingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        unsafe {
+            let mut error_page = BOOL::default();
+            let _ = args.IsErrorPage(&mut error_page);
+            if !error_page.as_bool() {
+                return Ok(());
+            }
+            let mut id = 0u64;
+            let _ = args.NavigationId(&mut id);
+            if let Some(attempt) = navs_loading.lock().ok().as_mut().and_then(|m| m.get_mut(&id)) {
+                attempt.error_page = true;
+            }
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = webview.add_ContentLoading(&loading_handler, &mut Default::default());
+    }
     let navs_done = Arc::clone(&navs);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
         let Some(sender) = sender else {
@@ -83,12 +168,14 @@ fn attach_navigation_handler(
             args.IsSuccess(&mut ok)?;
             let mut id = 0u64;
             let _ = args.NavigationId(&mut id);
-            let start_url = navs_done
+            let Some(attempt) = navs_done
                 .lock()
                 .ok()
                 .and_then(|mut map| map.remove(&id))
-                .filter(|u| !u.trim().is_empty())
-                .unwrap_or_default();
+            else {
+                return Ok(());
+            };
+            let start_url = attempt.latest;
             let source = webview_source(&sender);
             let url = if is_recoverable_nav_url(&source) {
                 source
@@ -97,7 +184,7 @@ fn attach_navigation_handler(
             };
             if ok.as_bool() {
                 if is_recoverable_nav_url(&url) {
-                    tracing::info!(target: "ventus::nav", tab = %tab_id, nav_id = id, url = %url, "NavigationCompleted OK");
+                    tracing::info!(target: "ventus::nav", tab = %tab_id, nav_id = id, url = %crate::utils::url::log_url(&url), "NavigationCompleted OK");
                     let _ = proxy.send_event(AppEvent::ContentLoadEnd {
                         tab_id: tab_id.clone(),
                         start_url,
@@ -105,24 +192,28 @@ fn attach_navigation_handler(
                         nav_id: id,
                     });
                 } else {
-                    tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, source = %url, "NavigationCompleted OK but non-recoverable URL (dropped)");
+                    tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, source = %crate::utils::url::log_url(&url), "NavigationCompleted OK but non-recoverable URL (dropped)");
                 }
                 return Ok(());
             }
+            // Source can still point to the previous page when a request never committed.
+            let url = if start_url.is_empty() { url } else { start_url };
             if !is_recoverable_nav_url(&url) {
                 return Ok(());
             }
             let mut status = Default::default();
             let _ = args.WebErrorStatus(&mut status);
-            if canceled_web_error_status(status.0) {
-                tracing::debug!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %url, "NavigationCompleted canceled");
+            if canceled_web_error_status(status.0) && !attempt.error_page {
+                tracing::debug!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %crate::utils::url::log_url(&url), "NavigationCompleted canceled");
             } else {
-                tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, url = %url, "NavigationCompleted FAILED");
+                tracing::warn!(target: "ventus::nav", tab = %tab_id, nav_id = id, status = status.0, error_page = attempt.error_page, url = %crate::utils::url::log_url(&url), "NavigationCompleted FAILED");
             }
             let _ = proxy.send_event(AppEvent::ContentNavigationFailed {
                 tab_id: tab_id.clone(),
                 url: url.clone(),
+                original_get: (attempt.initial_get == Some(true)).then_some(attempt.first),
                 status: status.0,
+                error_page: attempt.error_page,
                 nav_id: id,
             });
             if let Some(http_url) = https_to_http(&url) {
@@ -158,8 +249,11 @@ fn attach_csp_translate_check(
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2, ICoreWebView2_2};
-    use webview2_com::{NavigationStartingEventHandler, WebResourceResponseReceivedEventHandler};
-    use wv2core::{Interface, PCWSTR, PWSTR};
+    use webview2_com::{
+        NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        WebResourceResponseReceivedEventHandler,
+    };
+    use wv2core::{Interface, PWSTR};
 
     let controller = wv.controller();
     let webview: ICoreWebView2 = match unsafe { controller.CoreWebView2() } {
@@ -172,6 +266,8 @@ fn attach_csp_translate_check(
 
     let nav_url = Arc::new(Mutex::new(String::new()));
     let nav_url_start = Arc::clone(&nav_url);
+    let checked = Arc::new(AtomicBool::new(true));
+    let checked_start = Arc::clone(&checked);
     let start_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
         let Some(args) = args else {
             return Ok(());
@@ -184,6 +280,12 @@ fn attach_csp_translate_check(
                 if let Ok(mut current) = nav_url_start.lock() {
                     *current = key;
                 }
+                checked_start.store(false, Ordering::Release);
+            } else {
+                if let Ok(mut current) = nav_url_start.lock() {
+                    current.clear();
+                }
+                checked_start.store(true, Ordering::Release);
             }
         }
         Ok(())
@@ -193,28 +295,25 @@ fn attach_csp_translate_check(
         let _ = webview.add_NavigationStarting(&start_handler, &mut start_token);
     }
 
-    let last_checked = Arc::new(Mutex::new(String::new()));
+    let checked_done = Arc::clone(&checked);
+    let done_handler = NavigationCompletedEventHandler::create(Box::new(move |_sender, _args| {
+        checked_done.store(true, Ordering::Release);
+        Ok(())
+    }));
+    let mut done_token = Default::default();
+    unsafe {
+        let _ = webview.add_NavigationCompleted(&done_handler, &mut done_token);
+    }
+
     let nav_url_response = Arc::clone(&nav_url);
     let handler = WebResourceResponseReceivedEventHandler::create(Box::new(move |_sender, args| {
+        if checked.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let Some(args) = args else {
             return Ok(());
         };
         unsafe {
-            let Ok(response) = args.Response() else {
-                return Ok(());
-            };
-            let Ok(headers) = response.Headers() else {
-                return Ok(());
-            };
-            let name: Vec<u16> = "Content-Security-Policy"
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            let name_ptr = PCWSTR(name.as_ptr());
-            let mut has = wv2win::Win32::Foundation::BOOL::default();
-            if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
-                return Ok(());
-            }
             let Ok(request) = args.Request() else {
                 return Ok(());
             };
@@ -237,14 +336,31 @@ fn attach_csp_translate_check(
             if current != key {
                 return Ok(());
             }
-            {
-                let Ok(mut last) = last_checked.lock() else {
-                    return Ok(());
-                };
-                if *last == key {
+            let mut mptr = PWSTR::null();
+            if request.Method(&mut mptr).is_ok() {
+                let method = take_pwstr(mptr);
+                if method.eq_ignore_ascii_case("OPTIONS") || method.eq_ignore_ascii_case("HEAD") {
                     return Ok(());
                 }
-                *last = key;
+            }
+            let Ok(response) = args.Response() else {
+                return Ok(());
+            };
+            let mut status = 0i32;
+            if response.StatusCode(&mut status).is_ok()
+                && matches!(status, 300..=399 | 401 | 407)
+            {
+                return Ok(());
+            }
+            checked.store(true, Ordering::Release);
+
+            let Ok(headers) = response.Headers() else {
+                return Ok(());
+            };
+            let name_ptr = wv2core::w!("Content-Security-Policy");
+            let mut has = wv2win::Win32::Foundation::BOOL::default();
+            if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
+                return Ok(());
             }
             let mut vptr = PWSTR::null();
             if headers.GetHeader(name_ptr, &mut vptr).is_err() {
@@ -268,145 +384,215 @@ fn attach_csp_translate_check(
     }
 }
 
-#[cfg(windows)]
-fn attach_client_hints_rewrite(wv: &WebView) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
-    };
-
-    let controller = wv.controller();
-    let webview: ICoreWebView2 = match unsafe { controller.CoreWebView2() } {
-        Ok(w) => w,
-        Err(_) => return,
-    };
-
-    let (_, reduced, major) = chromium_versions();
-    set_browser_identity(&webview, &reduced, &major);
-    rewrite_client_hints_for(
-        &webview,
-        reduced,
-        &major,
-        &[
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
-        ],
-    );
-}
-
-#[cfg(windows)]
-fn rewrite_client_hints_for(
-    webview: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
-    reduced: String,
-    major: &str,
-    contexts: &[webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT],
-) {
-    use webview2_com::WebResourceRequestedEventHandler;
-    use wv2core::PCWSTR;
-
-    let sec_ch_ua =
-        format!("\"Not)A;Brand\";v=\"24\", \"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\"");
-    let sec_ch_ua_full = format!(
-        "\"Not)A;Brand\";v=\"24.0.0.0\", \"Chromium\";v=\"{reduced}\", \"Google Chrome\";v=\"{reduced}\""
-    );
-    let filter = [b'*' as u16, 0];
-    let filter_ptr = PCWSTR(filter.as_ptr());
-    let mut registered = false;
-    for &context in contexts {
-        unsafe {
-            if webview
-                .AddWebResourceRequestedFilter(filter_ptr, context)
-                .is_ok()
-            {
-                registered = true;
-            }
-        }
-    }
-    if !registered {
-        return;
-    }
-
-    let handler = WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
-        let Some(args) = args else {
-            return Ok(());
-        };
-        unsafe {
-            let Ok(request) = args.Request() else {
-                return Ok(());
-            };
-            let Ok(headers) = request.Headers() else {
-                return Ok(());
-            };
-            set_header_if_present(&headers, "Sec-CH-UA", &sec_ch_ua);
-            set_header_if_present(&headers, "Sec-CH-UA-Full-Version-List", &sec_ch_ua_full);
-            set_header_if_present(&headers, "Sec-CH-UA-Full-Version", &format!("\"{reduced}\""));
-            set_header_if_present(&headers, "Sec-CH-UA-Platform", "\"Windows\"");
-            set_header_if_present(&headers, "Sec-CH-UA-Platform-Version", "\"10.0.0\"");
-            set_header_if_present(&headers, "Sec-CH-UA-Arch", "\"x86\"");
-            set_header_if_present(&headers, "Sec-CH-UA-Bitness", "\"64\"");
-            set_header_if_present(&headers, "Sec-CH-UA-WoW64", "?0");
-            set_header_if_present(&headers, "Sec-CH-UA-Mobile", "?0");
-            set_header_if_present(&headers, "Sec-CH-UA-Model", "\"\"");
-        }
-        Ok(())
-    }));
-    let mut token = Default::default();
-    unsafe {
-        let _ = webview.add_WebResourceRequested(&handler, &mut token);
+#[cfg(any(windows, test))]
+fn windows_platform_version_for_build(os_build: &str) -> &'static str {
+    match os_build
+        .split('.')
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+    {
+        26100.. => "19.0.0",
+        22621.. => "15.0.0",
+        22000.. => "14.0.0",
+        _ => "10.0.0",
     }
 }
 
-/// Gives CSS, scripts and images the same identity as the page. Sites like Liquipedia answer 403
-/// when they differ. The engine override keeps ordinary requests on the fast path.
-#[cfg(windows)]
-fn set_browser_identity(
-    webview: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
-    version: &str,
-    major: &str,
-) {
-    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
-    use wv2core::PCWSTR;
-
-    let brands = |chrome: &str, filler: &str| {
-        serde_json::json!([
-            {"brand": "Not)A;Brand", "version": filler},
-            {"brand": "Chromium", "version": chrome},
-            {"brand": "Google Chrome", "version": chrome},
-        ])
+#[cfg(any(windows, test))]
+fn edge_brand_list(major: u32, version: &str, full_grease: bool) -> Vec<serde_json::Value> {
+    const GREASE_CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const GREASE_VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let seed = major as usize;
+    let grease_brand = format!(
+        "Not{}A{}Brand",
+        GREASE_CHARS[seed % GREASE_CHARS.len()],
+        GREASE_CHARS[(seed + 1) % GREASE_CHARS.len()]
+    );
+    let grease_base = GREASE_VERSIONS[seed % GREASE_VERSIONS.len()];
+    let grease_ver = if full_grease {
+        format!("{grease_base}.0.0.0")
+    } else {
+        grease_base.to_string()
     };
-    let params = serde_json::json!({
-        "userAgent": browser_user_agent(),
+    let order = ORDERS[seed % ORDERS.len()];
+    let mut list = vec![serde_json::Value::Null; 3];
+    list[order[0]] = serde_json::json!({"brand": grease_brand, "version": grease_ver});
+    list[order[1]] = serde_json::json!({"brand": "Chromium", "version": version});
+    list[order[2]] = serde_json::json!({"brand": "Microsoft Edge", "version": version});
+    list
+}
+
+#[cfg(any(windows, test))]
+fn edge_user_agent_override_params(
+    full: &str,
+    reduced: &str,
+    major: &str,
+    os_build: &str,
+) -> serde_json::Value {
+    let major_num = major.parse::<u32>().unwrap_or(0);
+    serde_json::json!({
+        "userAgent": user_agent_for(reduced),
         "userAgentMetadata": {
-            "brands": brands(major, "24"),
-            "fullVersionList": brands(version, "24.0.0.0"),
-            "fullVersion": version,
+            "brands": edge_brand_list(major_num, major, false),
+            "fullVersionList": edge_brand_list(major_num, full, true),
+            "fullVersion": full,
             "platform": "Windows",
-            "platformVersion": "10.0.0",
-            "architecture": "x86",
-            "bitness": "64",
+            "platformVersion": windows_platform_version_for_build(os_build),
+            "architecture": if cfg!(target_arch = "aarch64") { "arm" } else { "x86" },
+            "bitness": if cfg!(target_pointer_width = "64") { "64" } else { "32" },
             "model": "",
             "mobile": false,
             "wow64": false,
-        },
-    });
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
-    let method = wide("Emulation.setUserAgentOverride");
-    let params = wide(&params.to_string());
-    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|result, _| {
-        if let Err(error) = result {
-            tracing::warn!(target: "ventus::nav", %error, "browser identity was not set");
+        }
+    })
+}
+
+#[cfg(windows)]
+thread_local! {
+    static PENDING_IDENTITY_LOADS: std::cell::RefCell<HashMap<usize, Option<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(windows)]
+struct DeferralGuard(Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral>);
+
+#[cfg(windows)]
+impl DeferralGuard {
+    fn take(
+        &mut self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral> {
+        self.0.take()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DeferralGuard {
+    fn drop(&mut self) {
+        if let Some(deferral) = self.0.take() {
+            unsafe {
+                let _ = deferral.Complete();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn apply_edge_identity_then(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    on_done: impl FnOnce() + 'static,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+
+    let Some((full, reduced, major)) = live_chromium_versions() else {
+        on_done();
+        return;
+    };
+    let os_build = utils::sysinfo::get().os_build.as_str();
+    let params = edge_user_agent_override_params(&full, &reduced, &major, os_build).to_string();
+    let (params, _params_wide) = pcwstr(&params);
+    let slot: Rc<RefCell<Option<Box<dyn FnOnce()>>>> = Rc::new(RefCell::new(Some(Box::new(on_done))));
+    let slot_cb = Rc::clone(&slot);
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |status, _| {
+        if let Err(error) = status {
+            tracing::warn!(target: "ventus::nav", %error, "edge identity override failed");
+        }
+        if let Some(cb) = slot_cb.borrow_mut().take() {
+            cb();
         }
         Ok(())
     }));
     unsafe {
-        let _ = webview.CallDevToolsProtocolMethod(
-            PCWSTR(method.as_ptr()),
-            PCWSTR(params.as_ptr()),
+        if let Err(error) = core.CallDevToolsProtocolMethod(
+            wv2core::w!("Emulation.setUserAgentOverride"),
+            params,
             &done,
-        );
+        ) {
+            tracing::warn!(target: "ventus::nav", %error, "edge identity override call failed");
+            if let Some(cb) = slot.borrow_mut().take() {
+                cb();
+            }
+        }
     }
+}
+
+#[cfg(windows)]
+fn attach_edge_identity(wv: &WebView, initial_url: Option<&str>) {
+    use wv2core::Interface;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        if let Some(url) = initial_url {
+            let _ = wv.load_url(url);
+        }
+        return;
+    };
+    if live_chromium_versions().is_none() {
+        if let Some(url) = initial_url {
+            let _ = wv.load_url(url);
+        }
+        return;
+    }
+    let key = core.as_raw() as usize;
+    PENDING_IDENTITY_LOADS.with(|m| {
+        m.borrow_mut().insert(key, initial_url.map(str::to_owned));
+    });
+    let nav_core = core.clone();
+    apply_edge_identity_then(&core, move || {
+        if let Some(Some(url)) = PENDING_IDENTITY_LOADS.with(|m| m.borrow_mut().remove(&key)) {
+            let (wurl, _buf) = pcwstr(&url);
+            if let Err(error) = unsafe { nav_core.Navigate(wurl) } {
+                tracing::warn!(target: "ventus::nav", %error, "deferred initial navigation failed");
+            }
+        }
+    });
+}
+
+fn navigate_content_webview(wv: &WebView, url: &str) -> wry::Result<()> {
+    #[cfg(windows)]
+    {
+        use wv2core::Interface;
+        if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+            let key = core.as_raw() as usize;
+            let deferred = PENDING_IDENTITY_LOADS.with(|m| {
+                let mut map = m.borrow_mut();
+                if let Some(slot) = map.get_mut(&key) {
+                    *slot = Some(url.to_string());
+                    true
+                } else {
+                    false
+                }
+            });
+            if deferred {
+                return Ok(());
+            }
+        }
+    }
+    wv.load_url(url)
+}
+
+fn clear_pending_identity_load(wv: &WebView) {
+    #[cfg(windows)]
+    {
+        use wv2core::Interface;
+        if let Ok(core) = unsafe { wv.controller().CoreWebView2() } {
+            let key = core.as_raw() as usize;
+            PENDING_IDENTITY_LOADS.with(|m| {
+                m.borrow_mut().remove(&key);
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = wv;
 }
 
 /// Reloads the page in place the way Chrome does (CDP Page.reload, a real reload):
@@ -447,6 +633,54 @@ fn reload_webview(wv: &WebView, url: &str, bypass_cache: bool) -> bool {
 fn reload_webview(_wv: &WebView, _url: &str, _bypass_cache: bool) -> bool {
     false
 }
+
+#[cfg(windows)]
+fn edit_page_text(wv: &WebView, editor_id: &str, action: ui::events::PageTextEdit) {
+    use ui::events::PageTextEdit;
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        return;
+    };
+    let source = unsafe { webview_source(&core) };
+    let script = format!(
+        "window.__neuraPrepareTextEdit?.({},{}) === true",
+        serde_json::json!(editor_id),
+        serde_json::json!(action),
+    );
+    let command = match action {
+        PageTextEdit::Cut => "Cut",
+        PageTextEdit::Copy => "Copy",
+        PageTextEdit::Paste => "Paste",
+        PageTextEdit::SelectAll => "SelectAll",
+    };
+    let callback_core = core.clone();
+    let prepared = move |result: String| {
+        if result != "true" || unsafe { webview_source(&callback_core) } != source {
+            return;
+        }
+        let (method, _method_wide) = pcwstr("Input.dispatchKeyEvent");
+        let params = serde_json::json!({"type": "rawKeyDown", "commands": [command]}).to_string();
+        let (params, _params_wide) = pcwstr(&params);
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|status, _| {
+            if let Err(error) = status {
+                tracing::warn!(target: "ventus::context", %error, "text edit command failed");
+            }
+            Ok(())
+        }));
+        if let Err(error) = unsafe { callback_core.CallDevToolsProtocolMethod(method, params, &done) }
+        {
+            tracing::warn!(target: "ventus::context", %error, "text edit command failed");
+        }
+    };
+    let _ = wv.focus();
+    if let Err(error) = run_in_core(&core, &script, false, prepared) {
+        tracing::warn!(target: "ventus::context", %error, "could not prepare text field");
+    }
+}
+
+#[cfg(not(windows))]
+fn edit_page_text(_wv: &WebView, _editor_id: &str, _action: ui::events::PageTextEdit) {}
 
 /// Deletes what the current site stored in the browser (local storage, IndexedDB, service
 /// workers, Cache Storage), then hard reloads it. Cookies stay, so the user stays signed in.
@@ -505,24 +739,6 @@ fn same_document_url(a: &str, b: &str) -> bool {
         })
     };
     matches!((parse(a), parse(b)), (Some(a), Some(b)) if a == b)
-}
-
-#[cfg(windows)]
-unsafe fn set_header_if_present(
-    headers: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2HttpRequestHeaders,
-    name: &str,
-    value: &str,
-) {
-    use wv2core::PCWSTR;
-
-    let wname: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    let name_ptr = PCWSTR(wname.as_ptr());
-    let mut has = wv2win::Win32::Foundation::BOOL::default();
-    if headers.Contains(name_ptr, &mut has).is_err() || !has.as_bool() {
-        return;
-    }
-    let wvalue: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-    let _ = headers.SetHeader(name_ptr, PCWSTR(wvalue.as_ptr()));
 }
 
 #[cfg(windows)]
@@ -741,40 +957,44 @@ thread_local! {
 fn handoff_new_window(
     wv: &WebView,
     args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
 ) -> bool {
-    use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-
-    unsafe {
-        wv.controller()
-            .CoreWebView2()
-            .and_then(|core| {
-                args.SetNewWindow(&core)?;
-                // SetNewWindow swaps in the opener's new page, which keeps WebView2's own identity:
-                // the CDP override in set_browser_identity no longer reaches it (re-sending it here or
-                // at NavigationStarting has no effect). Rewrite every request so CSS, images and
-                // fonts match the page. Sites like Liquipedia answer 403 when they differ.
-                let (_, reduced, major) = chromium_versions();
-                rewrite_client_hints_for(&core, reduced, &major, &[COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL]);
-                Ok(())
-            })
-            .inspect(|_| {
-                let _ = args.SetHandled(true);
-            })
-            .is_ok()
+    let core = unsafe { wv.controller().CoreWebView2() };
+    let Ok(core) = core else {
+        unsafe {
+            let _ = deferral.Complete();
+        }
+        return false;
+    };
+    if unsafe { args.SetNewWindow(&core) }.is_err() {
+        unsafe {
+            let _ = deferral.Complete();
+        }
+        return false;
     }
+    unsafe {
+        let _ = args.SetHandled(true);
+    }
+    clear_pending_identity_load(wv);
+    apply_edge_identity_then(&core, move || unsafe {
+        let _ = deferral.Complete();
+    });
+    true
 }
 
 #[cfg(windows)]
 fn spawn_popup_window(
     elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
     main_window: &tao::window::Window,
-    pending: &PendingPopup,
+    pending: PendingPopup,
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     web_context: &mut wry::WebContext,
     browser_args: &str,
     theme: WebViewTheme,
+    trust: crate::browser::trust::Shared,
 ) -> Option<PopupWindow> {
+    let mut deferral = DeferralGuard(Some(pending.deferral));
     let bar_h = 40u32;
     let w = if pending.width >= 200 {
         pending.width.min(1600)
@@ -830,12 +1050,12 @@ fn spawn_popup_window(
     let bar = build_popup_bar_webview(&window, bar_rect, web_context, proxy.clone(), id)?;
 
     // SetNewWindow is the last fallible step: if it succeeds we keep everything, and if it
-    // fails both WebViews drop and the caller completes the deferral → default popup.
-    if !handoff_new_window(&content, &pending.args) {
+    // fails both WebViews drop and the deferral completes → default popup.
+    if !handoff_new_window(&content, &pending.args, deferral.take()?) {
         return None;
     }
 
-    attach_popup_content_handlers(&content, id, proxy, pending.incognito);
+    attach_popup_content_handlers(&content, id, proxy, pending.incognito, trust);
     Some(PopupWindow {
         content,
         bar,
@@ -860,13 +1080,11 @@ fn build_popup_content_webview(
         .with_bounds(rect)
         .with_background_color(CONTENT_BG)
         .with_incognito(false)
-        .with_user_agent(&browser_user_agent())
         .with_browser_accelerator_keys(false)
         .with_theme(theme)
         .with_additional_browser_args(browser_args.to_string());
     let wv = builder.with_web_context(web_context).build().ok()?;
     let _ = wv.set_background_color(CONTENT_BG);
-    attach_client_hints_rewrite(&wv);
     Some(wv)
 }
 
@@ -906,6 +1124,7 @@ fn attach_popup_content_handlers(
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     incognito: bool,
+    trust: crate::browser::trust::Shared,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::ICoreWebView2, SourceChangedEventHandler,
@@ -947,7 +1166,8 @@ fn attach_popup_content_handlers(
         let _ = webview.add_WindowCloseRequested(&close, &mut t2);
     }
 
-    attach_download_handler(content, proxy.clone(), format!("popup:{id}"));
+    attach_trust_handlers(content, trust.clone(), proxy.clone(), incognito, None);
+    attach_download_handler(content, proxy.clone(), format!("popup:{id}"), (!incognito).then_some(trust));
     // Nested new windows from inside the popup follow the same tab/popup rules.
     attach_new_window_handler(content, proxy, incognito);
 }
@@ -1048,7 +1268,9 @@ unsafe fn webview_title(
 }
 
 fn is_recoverable_nav_url(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")
+    ["http://", "https://", "file://", "blob:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
 }
 
 fn is_ubol_strictblock(url: &str) -> bool {
@@ -1078,21 +1300,24 @@ fn https_to_http(url: &str) -> Option<String> {
     Some(parsed.to_string())
 }
 
-fn https_nav_url(url: &str) -> Option<String> {
-    let mut parsed = url::Url::parse(url).ok()?;
-    if parsed.scheme() != "http" || is_local_http_host(parsed.host_str()) {
-        return None;
-    }
-    parsed.set_scheme("https").ok()?;
-    Some(parsed.to_string())
-}
-
-fn is_local_http_host(host: Option<&str>) -> bool {
-    let Some(host) = host else {
-        return false;
-    };
-    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
-    matches!(host.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1")
+/// The content script zooms for unclaimed keys, but never sees keys typed inside a frame or on
+/// a page it does not run on (PDF viewer), so Ventus zooms those itself.
+// shortcut: a frame's own app cannot claim zoom keys; needs a bridge into frames.
+#[cfg(windows)]
+unsafe fn zoom_if_page_cannot(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    code: usize,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) -> windows::core::Result<()> {
+    let script = "(()=>{let a=document.activeElement;\
+         while(a?.shadowRoot?.activeElement)a=a.shadowRoot.activeElement;\
+         return !window.__neuraContentBridgeInstalled\
+         ||/^(IFRAME|FRAME|EMBED|OBJECT)$/.test(a?.tagName)})()";
+    run_in_core(core, script, false, move |result| {
+        if result != "false" {
+            let _ = proxy.send_event(AppEvent::Shortcut { code: code as u32 });
+        }
+    })
 }
 
 #[cfg(windows)]
@@ -1107,7 +1332,7 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 
     let controller = wv.controller();
-    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |sender, args| {
         let Some(args) = args else {
             return Ok(());
         };
@@ -1137,7 +1362,12 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
                 mods |= MOD_ALT;
             }
             let code = msg_shortcut(vk, mods, repeat);
-            if code != SC_NONE {
+            if matches!(code, SC_ZOOM_IN | SC_ZOOM_OUT | SC_ZOOM_RESET) {
+                // Left unhandled so the page can claim it, as in other browsers.
+                if let Some(sender) = sender {
+                    zoom_if_page_cannot(&sender.CoreWebView2()?, code, proxy.clone())?;
+                }
+            } else if code != SC_NONE {
                 args.SetHandled(true)?;
                 let _ = proxy.send_event(AppEvent::Shortcut { code: code as u32 });
             }
@@ -1151,30 +1381,56 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
     }
 }
 
-fn capture_content_blur(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppEvent>) {
+fn capture_content_blur(
+    wv: &WebView,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    from_chrome: bool,
+) {
     use base64::Engine;
     use webview2_com::CapturePreviewCompletedHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
     };
     use wv2win::Win32::Foundation::HGLOBAL;
     use wv2win::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     use wv2win::Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET};
 
+    let (format, mime) = if from_chrome {
+        (COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, "image/png")
+    } else {
+        (COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, "image/jpeg")
+    };
+
+    let send_empty = move |p: &tao::event_loop::EventLoopProxy<AppEvent>| {
+        let _ = p.send_event(AppEvent::ContentBlurReady {
+            data_url: String::new(),
+            from_chrome,
+        });
+    };
+
     let webview: ICoreWebView2 = match unsafe { wv.controller().CoreWebView2() } {
         Ok(w) => w,
-        Err(_) => return,
+        Err(_) => {
+            send_empty(&proxy);
+            return;
+        }
     };
 
     let stream: IStream =
         match unsafe { CreateStreamOnHGlobal(HGLOBAL(std::ptr::null_mut()), true) } {
             Ok(s) => s,
-            Err(_) => return,
+            Err(_) => {
+                send_empty(&proxy);
+                return;
+            }
         };
     let read_stream = stream.clone();
+    let handler_proxy = proxy.clone();
 
     let handler = CapturePreviewCompletedHandler::create(Box::new(move |err| {
         if err.is_err() {
+            send_empty(&handler_proxy);
             return Ok(());
         }
         let bytes = unsafe {
@@ -1183,9 +1439,11 @@ fn capture_content_blur(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<App
                 .Seek(0, STREAM_SEEK_END, Some(&mut len))
                 .is_err()
             {
+                send_empty(&handler_proxy);
                 return Ok(());
             }
             if read_stream.Seek(0, STREAM_SEEK_SET, None).is_err() {
+                send_empty(&handler_proxy);
                 return Ok(());
             }
             let mut buf = vec![0u8; len as usize];
@@ -1206,19 +1464,19 @@ fn capture_content_blur(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<App
             buf
         };
         if bytes.is_empty() {
+            send_empty(&handler_proxy);
             return Ok(());
         }
         let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let data_url = format!("data:image/jpeg;base64,{}", encoded);
-        let _ = proxy.send_event(AppEvent::ContentBlurReady(data_url));
+        let data_url = format!("data:{};base64,{}", mime, encoded);
+        let _ = handler_proxy.send_event(AppEvent::ContentBlurReady {
+            data_url,
+            from_chrome,
+        });
         Ok(())
     }));
 
-    unsafe {
-        let _ = webview.CapturePreview(
-            COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
-            &stream,
-            &handler,
-        );
+    if unsafe { webview.CapturePreview(format, &stream, &handler) }.is_err() {
+        send_empty(&proxy);
     }
 }

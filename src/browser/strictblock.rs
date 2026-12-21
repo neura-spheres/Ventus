@@ -1,7 +1,11 @@
-use regex::Regex;
+use regex::{Regex, RegexSet};
+use regex_syntax::{
+    hir::{Hir, HirKind},
+    Parser,
+};
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -9,7 +13,13 @@ use std::{
 
 #[derive(Default)]
 struct StrictBlockRules {
-    domains: Vec<String>,
+    domains: HashSet<String>,
+    /// Regex rules restricted to specific request domains, indexed by domain for O(1) lookup.
+    domain_regex_rules: HashMap<String, Vec<usize>>,
+    /// Required literals for unscoped rules. Every candidate still runs the original regex.
+    global_literal_set: Option<RegexSet>,
+    global_literal_indices: Vec<usize>,
+    global_fallback_indices: Vec<usize>,
     regex_rules: Vec<StrictRegexRule>,
 }
 
@@ -75,6 +85,7 @@ fn load_rules() -> StrictBlockRules {
     for id in enabled {
         load_file(&strict_dir.join(format!("{id}.json")), &mut rules);
     }
+    rules.finalize_indexes();
     rules
 }
 
@@ -126,7 +137,6 @@ fn load_file(path: &Path, rules: &mut StrictBlockRules) {
         tracing::warn!("strictblock: failed to parse {}", path.display());
         return;
     };
-    let mut seen_domains: HashSet<String> = rules.domains.iter().cloned().collect();
     for item in items {
         let Some(condition) = item.condition else {
             continue;
@@ -134,15 +144,11 @@ fn load_file(path: &Path, rules: &mut StrictBlockRules) {
         if !applies_to_main_frame(&condition) {
             continue;
         }
-        add_condition(condition, rules, &mut seen_domains);
+        add_condition(condition, rules);
     }
 }
 
-fn add_condition(
-    condition: DnrCondition,
-    rules: &mut StrictBlockRules,
-    seen_domains: &mut HashSet<String>,
-) {
+fn add_condition(condition: DnrCondition, rules: &mut StrictBlockRules) {
     let domains = clean_domains(condition.request_domains.unwrap_or_default());
     let excluded_domains = clean_domains(condition.excluded_request_domains.unwrap_or_default());
     let regex = condition.regex_filter.unwrap_or_default();
@@ -151,8 +157,8 @@ fn add_condition(
     }
     if broad_regex(&regex) && !domains.is_empty() && excluded_domains.is_empty() {
         for domain in domains {
-            if domain.contains('.') && seen_domains.insert(domain.clone()) {
-                rules.domains.push(domain);
+            if domain.contains('.') {
+                rules.domains.insert(domain);
             }
         }
         return;
@@ -210,6 +216,44 @@ fn broad_regex(regex: &str) -> bool {
 }
 
 impl StrictBlockRules {
+    fn finalize_indexes(&mut self) {
+        let mut global_literals = Vec::new();
+        for (idx, rule) in self.regex_rules.iter().enumerate() {
+            if !rule.domains.is_empty() {
+                for domain in &rule.domains {
+                    self.domain_regex_rules
+                        .entry(domain.clone())
+                        .or_default()
+                        .push(idx);
+                }
+                continue;
+            }
+            let literal = Parser::new()
+                .parse(rule.regex.as_str())
+                .ok()
+                .as_ref()
+                .and_then(required_literal)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                .map(regex::escape);
+            if let Some(literal) = literal {
+                global_literals.push(literal);
+                self.global_literal_indices.push(idx);
+            } else {
+                self.global_fallback_indices.push(idx);
+            }
+        }
+        if !global_literals.is_empty() {
+            self.global_literal_set = regex::RegexSetBuilder::new(&global_literals)
+                .size_limit(32 * 1024 * 1024)
+                .build()
+                .ok();
+            if self.global_literal_set.is_none() {
+                self.global_fallback_indices
+                    .append(&mut self.global_literal_indices);
+            }
+        }
+    }
+
     fn matches(&self, url: &str) -> bool {
         let Ok(parsed) = url::Url::parse(url) else {
             return false;
@@ -220,13 +264,78 @@ impl StrictBlockRules {
         let Some(host) = parsed.host_str().map(clean_domain) else {
             return false;
         };
-        if domain_matches(&host, &self.domains, false) {
+        if domain_set_matches(&host, &self.domains) {
             return true;
         }
-        self.regex_rules
+        let url_str = parsed.as_str();
+        // Check domain-scoped regex rules in O(host labels) instead of scanning all rules.
+        if !self.domain_regex_rules.is_empty() {
+            let mut suffix: &str = &host;
+            loop {
+                if let Some(indices) = self.domain_regex_rules.get(suffix) {
+                    for &idx in indices {
+                        let rule = &self.regex_rules[idx];
+                        if !domain_matches(&host, &rule.excluded_domains, true)
+                            && rule.regex.is_match(url_str)
+                        {
+                            return true;
+                        }
+                    }
+                }
+                match suffix.find('.') {
+                    Some(dot) => suffix = &suffix[dot + 1..],
+                    None => break,
+                }
+            }
+        }
+        if let Some(set) = &self.global_literal_set {
+            if set.is_match(url_str)
+                && set.matches(url_str).into_iter().any(|match_idx| {
+                    self.regex_rules[self.global_literal_indices[match_idx]].matches(url_str, &host)
+                })
+            {
+                return true;
+            }
+        }
+        self.global_fallback_indices
             .iter()
-            .any(|rule| rule.matches(parsed.as_str(), &host))
+            .any(|&idx| self.regex_rules[idx].matches(url_str, &host))
     }
+}
+
+/// A literal from a required part of the parsed expression appears in every match.
+/// Alternation and optional repeats offer no single guaranteed literal here.
+fn required_literal(hir: &Hir) -> Option<&[u8]> {
+    match hir.kind() {
+        HirKind::Literal(literal) if literal.0.len() >= 3 => Some(&literal.0),
+        HirKind::Capture(capture) => required_literal(&capture.sub),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .filter_map(required_literal)
+            .max_by_key(|s| s.len()),
+        HirKind::Repetition(repeat) if repeat.min > 0 => required_literal(&repeat.sub),
+        _ => None,
+    }
+}
+
+fn domain_set_matches(host: &str, domains: &HashSet<String>) -> bool {
+    if domains.is_empty() {
+        return false;
+    }
+    if domains.contains(host) {
+        return true;
+    }
+    let mut suffix = host;
+    while let Some(dot) = suffix.find('.') {
+        suffix = &suffix[dot + 1..];
+        if !suffix.contains('.') {
+            break;
+        }
+        if domains.contains(suffix) {
+            return true;
+        }
+    }
+    false
 }
 
 impl StrictRegexRule {
@@ -281,13 +390,76 @@ mod tests {
     #[test]
     fn domain_rules_match_subdomains_not_similar_names() {
         let rules = StrictBlockRules {
-            domains: vec!["tracking.example".into()],
-            regex_rules: Vec::new(),
+            domains: HashSet::from(["tracking.example".into()]),
+            ..Default::default()
         };
         assert!(rules.matches("https://tracking.example/"));
         assert!(rules.matches("https://sub.tracking.example/"));
         assert!(!rules.matches("https://nottracking.example/"));
         assert!(!rules.matches("https://tracking.example.safe.example/"));
+    }
+
+    #[test]
+    fn unscoped_regexes_keep_their_original_url_semantics() {
+        let mut rules = StrictBlockRules::default();
+        add_condition(
+            DnrCondition {
+                regex_filter: Some(r"^https?://([^:/]+\.)?catalog\.test".to_string()),
+                excluded_request_domains: Some(vec!["catalog.testing".to_string()]),
+                ..Default::default()
+            },
+            &mut rules,
+        );
+        rules.finalize_indexes();
+        assert!(rules.matches("https://catalog.test/"));
+        assert!(rules.matches("https://sub.catalog.test/"));
+        assert!(rules.matches("https://catalog.testimonials/"));
+        assert!(!rules.matches("https://catalog.testing/"));
+        assert!(!rules.matches("https://unrelated.test/"));
+    }
+
+    #[test]
+    fn indexed_matcher_agrees_with_linear_matching_for_bundled_rules() {
+        let rules = rules();
+        let mut domains: Vec<_> = rules.domains.iter().collect();
+        domains.sort_unstable();
+        let mut corpus = vec![
+            "https://mail.google.com/mail/u/0/#inbox".into(),
+            "https://example.test/".into(),
+            "http://localhost:8080/page".into(),
+            "https://example.test/offers?source=home".into(),
+            "https://[::1]/".into(),
+        ];
+        for domain in domains.iter().step_by(383) {
+            corpus.push(format!("https://{domain}/"));
+            corpus.push(format!("http://www.{domain}/sample?q=search"));
+            corpus.push(format!("https://{domain}.example.test/"));
+        }
+        // Include literal host prefixes from the bundle even if the rule also needs a path.
+        let prefix = Regex::new(r"\)\?([a-z0-9-]+(?:\\\.[a-z0-9-]+)+)").unwrap();
+        for rule in &rules.regex_rules {
+            if let Some(host) = prefix.captures(rule.regex.as_str()).and_then(|c| c.get(1)) {
+                let host = host.as_str().replace(r"\.", ".");
+                corpus.push(format!("https://{host}/"));
+                corpus.push(format!("https://www.{host}/home"));
+            }
+        }
+
+        for url in corpus {
+            let Ok(parsed) = url::Url::parse(&url) else {
+                continue;
+            };
+            let host = clean_domain(parsed.host_str().unwrap());
+            let linear = rules
+                .domains
+                .iter()
+                .any(|domain| domain_match(&host, domain, false))
+                || rules
+                    .regex_rules
+                    .iter()
+                    .any(|rule| rule.matches(parsed.as_str(), &host));
+            assert_eq!(rules.matches(&url), linear, "{url}");
+        }
     }
 
     #[test]

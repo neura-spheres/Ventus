@@ -59,26 +59,8 @@ impl AnthropicProvider {
                     i += 1;
                 }
                 ChatRole::Assistant => {
-                    if let Some(tcs) = &m.tool_calls {
-                        // Anthropic: assistant message with tool_use content blocks
-                        let mut content: Vec<Value> = vec![];
-                        if !m.content.is_empty() {
-                            content.push(json!({"type": "text", "text": m.content}));
-                        }
-                        for tc in tcs {
-                            let input: Value =
-                                serde_json::from_str(&tc.function.arguments).unwrap_or(json!({}));
-                            content.push(json!({
-                                "type": "tool_use",
-                                "id": tc.id,
-                                "name": tc.function.name,
-                                "input": input,
-                            }));
-                        }
-                        messages.push(json!({"role": "assistant", "content": content}));
-                    } else {
-                        messages.push(json!({"role": "assistant", "content": m.content}));
-                    }
+                    let content = m.replay().cloned().unwrap_or_else(|| json!(m.content));
+                    messages.push(json!({"role":"assistant","content":content}));
                     i += 1;
                 }
                 ChatRole::Tool => {
@@ -205,6 +187,9 @@ impl AnthropicProvider {
         model.contains("claude-fable")
             || model.contains("claude-mythos")
             || model.contains("claude-opus-4")
+            || model.contains("claude-opus-5")
+            || model.contains("claude-sonnet-5")
+            || model.contains("claude-haiku-5")
             || model.contains("claude-sonnet-4-6")
     }
 
@@ -215,6 +200,9 @@ impl AnthropicProvider {
             || model.contains("claude-opus-4-6")
             || model.contains("claude-opus-4-7")
             || model.contains("claude-opus-4-8")
+            || model.contains("claude-opus-5")
+            || model.contains("claude-sonnet-5")
+            || model.contains("claude-haiku-5")
             || model.contains("claude-sonnet-4-6")
     }
 
@@ -223,7 +211,10 @@ impl AnthropicProvider {
         !(model.contains("claude-fable")
             || model.contains("claude-mythos")
             || model.contains("claude-opus-4-7")
-            || model.contains("claude-opus-4-8"))
+            || model.contains("claude-opus-4-8")
+            || model.contains("claude-opus-5")
+            || model.contains("claude-sonnet-5")
+            || model.contains("claude-haiku-5"))
     }
 
     fn parse_content_blocks(data: &Value) -> (String, Option<Vec<ToolCall>>) {
@@ -256,6 +247,7 @@ impl AnthropicProvider {
                         let args = serde_json::to_string(&block["input"])
                             .unwrap_or_else(|_| "{}".to_string());
                         tool_calls.push(ToolCall {
+                            replay: tool_calls.is_empty().then(|| Value::Array(arr.clone())),
                             id: id.to_string(),
                             call_type: "function".to_string(),
                             function: ToolCallFunction {
@@ -485,6 +477,15 @@ impl AiProvider for AnthropicProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn signed_blocks_survive_tool_follow_up() {
+        let blocks = json!([{"type":"thinking","thinking":"fixture","signature":"signed"},{"type":"tool_use","name":"navigate","id":"a","input":{"url":"mic"}}]);
+        let (_, calls) = AnthropicProvider::parse_content_blocks(&json!({"content":blocks}));
+        let body = AnthropicProvider::new("", "")
+            .build_body(&crate::ai::agent_task::follow_up(calls.unwrap()), false);
+        assert_eq!(body["messages"][1]["content"], blocks);
+        assert_eq!(body["messages"][2]["content"][0]["tool_use_id"], "a");
+    }
 
     #[test]
     fn pdfs_use_document_blocks() {

@@ -111,14 +111,15 @@ fn currency_code(token: &str) -> Option<&'static str> {
 }
 
 async fn fetch_currency_rate(query: &CurrencyQuery) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
 
     let url = format!("https://open.er-api.com/v6/latest/{}", query.from);
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
     let json: serde_json::Value = resp.json().await.ok()?;
 
     if json["result"].as_str() != Some("success") {
@@ -196,6 +197,7 @@ mod webview_arg_tests {
     fn secure_dns_adds_cloudflare_args() {
         let mut settings = config::AppSettings::default();
         settings.privacy.secure_dns_enabled = true;
+        settings.privacy.secure_dns_provider = config::SecureDnsProvider::Cloudflare;
         let args = webview_args(&settings);
         assert!(args.contains("--enable-async-dns"));
         assert!(args.contains(&doh_feature_arg(
@@ -210,6 +212,7 @@ mod webview_arg_tests {
     fn secure_dns_automatic_allows_fallback_in_feature_params() {
         let mut settings = config::AppSettings::default();
         settings.privacy.secure_dns_enabled = true;
+        settings.privacy.secure_dns_provider = config::SecureDnsProvider::Cloudflare;
         settings.privacy.secure_dns_mode = config::SecureDnsMode::Automatic;
         let args = webview_args(&settings);
         assert!(args.contains(&doh_feature_arg(
@@ -270,9 +273,20 @@ mod webview_arg_tests {
 
     #[test]
     fn secure_dns_off_keeps_doh_out() {
-        let settings = config::AppSettings::default();
+        let mut settings = config::AppSettings::default();
+        settings.privacy.secure_dns_enabled = false;
         let args = webview_args(&settings);
         assert!(!args.contains("dns-over-https"));
+    }
+
+    #[test]
+    fn secure_dns_default_uses_system_automatic_without_templates() {
+        let settings = config::AppSettings::default();
+        let args = webview_args(&settings);
+        assert!(args.contains("--enable-async-dns"));
+        assert!(args.contains("--dns-over-https-mode=automatic"));
+        assert!(!args.contains("dns-over-https-templates"));
+        assert!(!args.contains("DnsOverHttps:"));
     }
 
     #[test]
@@ -281,55 +295,144 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn content_identity_overrides_ua_data() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script = content_initialization_script(
-            1.0,
-            "",
-            false,
-            "test-seed",
-            false,
-            false,
-            &sites,
-            &defaults,
-        );
-        assert!(!script.contains("__ventusIdentity"));
-        assert!(script.contains("userAgentData"));
-        assert!(script.contains("{brand: 'Ventus'"));
-        assert!(script.contains("{brand: 'Chromium'"));
-        assert!(script.contains("{brand: 'Google Chrome'"));
-        assert!(!script.contains("Microsoft Edge"));
+    fn content_keeps_native_ua_data() {
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
+        assert!(!script.contains("userAgentData"));
     }
 
     #[test]
-    fn browser_user_agent_keeps_chromium_and_ventus() {
+    fn browser_user_agent_matches_webview2() {
         let ua = browser_user_agent();
-        assert!(ua.contains("Win64; x64; Ventus"));
-        assert!(ua.contains("Chrome/"));
-        assert!(ua.contains("Safari/"));
-        assert!(!ua.contains("Chrome/0.0.0.0"));
-        assert!(!ua.contains("Edg/"));
-        assert!(!ua.contains("Microsoft Edge"));
+        assert!(ua.starts_with("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"));
+        assert!(ua.contains("Chrome/") && ua.contains("Safari/") && ua.contains(" Edg/"));
+        assert!(!ua.contains("Chrome/0."));
+        assert!(!ua.contains("Ventus/"));
+        let args = webview_args(&config::AppSettings::default());
+        assert!(!args.contains("--user-agent="));
     }
 
     #[test]
-    fn content_zoom_wheel_runs_before_page_handlers() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script = content_initialization_script(
-            1.0,
-            "",
-            false,
-            "test-seed",
-            false,
-            false,
-            &sites,
-            &defaults,
-        );
-        assert!(script.contains("window.addEventListener('wheel'"));
-        assert!(script.contains("e.stopImmediatePropagation()"));
-        assert!(!script.contains("document.addEventListener('wheel'"));
+    fn windows_platform_version_maps_known_builds() {
+        assert_eq!(windows_platform_version_for_build("19045.5011"), "10.0.0");
+        assert_eq!(windows_platform_version_for_build("22000.2538"), "14.0.0");
+        assert_eq!(windows_platform_version_for_build("22621.4317"), "15.0.0");
+        assert_eq!(windows_platform_version_for_build("22631.4602"), "15.0.0");
+        assert_eq!(windows_platform_version_for_build("26100.2894"), "19.0.0");
+        assert_eq!(windows_platform_version_for_build("26300.10253"), "19.0.0");
+        assert_eq!(windows_platform_version_for_build(""), "10.0.0");
+    }
+
+    #[test]
+    fn edge_override_params_match_chromium_grease_and_order() {
+        let cases = [
+            (
+                "136.0.7103.93",
+                "136.0.0.0",
+                "136",
+                [
+                    ("Chromium", "136", "136.0.7103.93"),
+                    ("Microsoft Edge", "136", "136.0.7103.93"),
+                    ("Not.A/Brand", "99", "99.0.0.0"),
+                ],
+            ),
+            (
+                "146.0.7680.0",
+                "146.0.0.0",
+                "146",
+                [
+                    ("Chromium", "146", "146.0.7680.0"),
+                    ("Not-A.Brand", "24", "24.0.0.0"),
+                    ("Microsoft Edge", "146", "146.0.7680.0"),
+                ],
+            ),
+            (
+                "149.0.7820.12",
+                "149.0.0.0",
+                "149",
+                [
+                    ("Microsoft Edge", "149", "149.0.7820.12"),
+                    ("Chromium", "149", "149.0.7820.12"),
+                    ("Not)A;Brand", "24", "24.0.0.0"),
+                ],
+            ),
+            (
+                "159.0.4402.72",
+                "159.0.0.0",
+                "159",
+                [
+                    ("Microsoft Edge", "159", "159.0.4402.72"),
+                    ("Not/A)Brand", "8", "8.0.0.0"),
+                    ("Chromium", "159", "159.0.4402.72"),
+                ],
+            ),
+        ];
+
+        for (full, reduced, major, expected) in cases {
+            let params = edge_user_agent_override_params(full, reduced, major, "26300.10253");
+            let ua = params["userAgent"].as_str().expect("userAgent");
+            assert!(ua.contains(&format!("Chrome/{reduced}")));
+            assert!(ua.contains(&format!("Edg/{reduced}")));
+            assert!(!ua.contains("Ventus"));
+            assert!(params.get("platform").is_none());
+            assert!(params.get("acceptLanguage").is_none());
+
+            let meta = &params["userAgentMetadata"];
+            assert_eq!(meta["platform"], "Windows");
+            assert_eq!(meta["platformVersion"], "19.0.0");
+            assert_eq!(meta["fullVersion"], full);
+            assert_eq!(
+                meta["bitness"],
+                if cfg!(target_pointer_width = "64") {
+                    "64"
+                } else {
+                    "32"
+                }
+            );
+
+            let brands: Vec<(&str, &str)> = meta["brands"]
+                .as_array()
+                .expect("brands")
+                .iter()
+                .map(|b| (b["brand"].as_str().unwrap(), b["version"].as_str().unwrap()))
+                .collect();
+            let expected_brands: Vec<(&str, &str)> =
+                expected.iter().map(|(b, v, _)| (*b, *v)).collect();
+            assert_eq!(brands, expected_brands, "brands mismatch for major {major}");
+
+            let full_list: Vec<(&str, &str)> = meta["fullVersionList"]
+                .as_array()
+                .expect("fullVersionList")
+                .iter()
+                .map(|b| (b["brand"].as_str().unwrap(), b["version"].as_str().unwrap()))
+                .collect();
+            let expected_full: Vec<(&str, &str)> =
+                expected.iter().map(|(b, _, fv)| (*b, *fv)).collect();
+            assert_eq!(
+                full_list, expected_full,
+                "fullVersionList mismatch for major {major}"
+            );
+        }
+    }
+
+    #[test]
+    fn content_zoom_wheel_yields_to_page_handlers() {
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
+        let start = script.find("window.addEventListener('wheel'").unwrap();
+        let wheel = &script[start..start + script[start..].find("passive").unwrap()];
+        assert!(wheel.contains("if (!e.defaultPrevented) post"));
+        assert!(!wheel.contains("preventDefault()"));
+        assert!(!wheel.contains("Propagation()"));
+    }
+
+    #[test]
+    fn content_zoom_keys_yield_to_page_handlers() {
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
+        let keys = &script[script.find("// Zoom keys").unwrap()..];
+        let keys = &keys[..keys.find("}, true);").unwrap()];
+        assert!(keys.contains("window.addEventListener('keydown'"));
+        assert!(keys.contains("if (!e.defaultPrevented) post(zoom)"));
+        assert!(keys.contains("{cmd:'zoom_reset'}"));
+        assert!(!keys.contains("preventDefault()"));
     }
 
     #[test]
@@ -343,47 +446,34 @@ mod webview_arg_tests {
 
     #[test]
     fn fingerprint_noise_is_stable_for_profile_and_site() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(true, "profile-seed", false, false, &sites, &defaults);
+        let script = privacy_initialization_script(true, "profile-seed");
         assert!(script.contains("const fpProfileSeed = \"profile-seed\""));
         assert!(script.contains("fpHash(fpProfileSeed + '|' + location.origin)"));
         assert!(!script.contains("Math.random() * 0x7fffffff"));
     }
 
     #[test]
-    fn fingerprint_compatibility_is_limited_to_x_auth_paths() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(true, "profile-seed", true, false, &sites, &defaults);
-        assert!(script.contains("const fpCompat = true"));
-        assert!(script.contains("const fpAuthHost = fpHost === 'x.com'"));
-        assert!(script.contains("fpPath.startsWith('/i/flow/')"));
-        assert!(!script.contains("fpCompat && fpAuthHost && (location.protocol"));
+    fn content_patches_look_native_and_skip_iframes() {
+        // Bot checks probe toString and marker properties; captcha iframes must stay untouched.
+        let script = content_initialization_script(1.0, "", true, "test-seed", "test-pwd-key");
+        assert!(script.contains("if (!isTop || window.__neuraContentBridgeInstalled) return;"));
+        assert!(script.contains("new Proxy(Native, {construct})"));
+        assert!(script.contains("wrapNative(History.prototype, 'pushState'"));
+        assert!(script.contains("try { if (window.top !== window) return; } catch (_) { return; }"));
+        assert!(!script.contains("__neuraFs"));
+        assert!(!script.contains("__neuraPatched"));
+        assert!(!script.contains("window.Notification = VN"));
     }
 
     #[test]
-    fn strict_permissions_keep_clipboard_copy_available() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(false, "test-seed", false, true, &sites, &defaults);
-        assert!(script.contains("navigator.clipboard.read = blk('read');"));
-        assert!(script.contains("navigator.clipboard.readText = blk('readText');"));
-        assert!(!script.contains("navigator.clipboard.write = blocked;"));
-        assert!(!script.contains("navigator.clipboard.writeText = blocked;"));
-    }
-
-    #[test]
-    fn strict_permissions_keep_media_devices_available() {
-        let sites = config::SitePermissionMap::new();
-        let defaults = config::SitePermissions::default();
-        let script =
-            privacy_initialization_script(false, "test-seed", false, true, &sites, &defaults);
-        assert!(!script.contains("getUserMedia = function"));
-        assert!(!script.contains("enumerateDevices = () => Promise.resolve([])"));
+    fn content_script_leaves_permission_apis_native() {
+        // Permission blocks run in the native PermissionRequested handler; JS overrides
+        // reach captcha iframes and give the page away to bot checks.
+        let script = content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key");
+        assert!(!script.contains("navigator.geolocation.getCurrentPosition ="));
+        assert!(!script.contains("navigator.clipboard.read"));
+        assert!(!script.contains("Notification.requestPermission ="));
+        assert!(!script.contains("Blocked by Ventus"));
     }
 
     #[cfg(windows)]
@@ -403,6 +493,16 @@ mod webview_arg_tests {
         );
         assert_eq!(
             permission_action(true, &sites, &defaults, "https://meet.google.com", "camera"),
+            "ask"
+        );
+        assert_eq!(
+            permission_action(
+                true,
+                &sites,
+                &defaults,
+                "https://meet.google.com",
+                "notifications"
+            ),
             "ask"
         );
         assert_eq!(
@@ -554,6 +654,7 @@ mod webview_arg_tests {
     fn secure_dns_local_state_sets_cloudflare_prefs() {
         let mut settings = config::AppSettings::default();
         settings.privacy.secure_dns_enabled = true;
+        settings.privacy.secure_dns_provider = config::SecureDnsProvider::Cloudflare;
         let mut local_state = serde_json::json!({"existing": true});
 
         apply_secure_dns_local_state(&mut local_state, &settings);
@@ -572,8 +673,25 @@ mod webview_arg_tests {
     }
 
     #[test]
-    fn secure_dns_local_state_turns_off_stale_prefs() {
+    fn secure_dns_local_state_default_uses_automatic_system_dns() {
         let settings = config::AppSettings::default();
+        let mut local_state = serde_json::json!({});
+
+        apply_secure_dns_local_state(&mut local_state, &settings);
+
+        assert_eq!(local_state["dns_over_https"]["mode"], "automatic");
+        assert_eq!(local_state["dns_over_https"]["templates"], "");
+        assert_eq!(
+            local_state["dns_over_https"]["automatic_mode_fallback_to_doh"],
+            false
+        );
+        assert_eq!(local_state["async_dns"]["enabled"], true);
+    }
+
+    #[test]
+    fn secure_dns_local_state_turns_off_stale_prefs() {
+        let mut settings = config::AppSettings::default();
+        settings.privacy.secure_dns_enabled = false;
         let mut local_state = serde_json::json!({
             "dns_over_https": {
                 "mode": "secure",
@@ -714,7 +832,8 @@ mod webview_arg_tests {
         )
         .unwrap();
 
-        let settings = config::AppSettings::default();
+        let mut settings = config::AppSettings::default();
+        settings.privacy.secure_dns_enabled = false;
         write_webview_secure_dns_prefs(&root, &settings).unwrap();
 
         let state = serde_json::from_str::<serde_json::Value>(
@@ -858,6 +977,46 @@ mod shortcut_tests {
         assert_eq!(msg_shortcut(0x54, MOD_CTRL, true), SC_NONE);
         assert_eq!(msg_shortcut(0x54, 0, false), SC_NONE);
     }
+
+    #[test]
+    fn held_tab_keys_keep_repeating() {
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL, true), SC_NEXT_TAB);
+        assert_eq!(msg_shortcut(0x09, MOD_CTRL | MOD_SHIFT, true), SC_PREV_TAB);
+        assert_eq!(msg_shortcut(0x54, MOD_CTRL | MOD_SHIFT, true), SC_REOPEN_TAB);
+        assert_eq!(msg_shortcut(0x09, 0, true), SC_NONE);
+    }
+
+    #[test]
+    fn altgr_never_zooms() {
+        for vk in [0xbb, 0x6b, 0xbd, 0x6d, 0x30, 0x60] {
+            assert_eq!(msg_shortcut(vk, MOD_CTRL | MOD_ALT, false), SC_NONE, "vk {vk:#x}");
+        }
+    }
+
+    #[test]
+    fn pages_cannot_send_fullscreen_or_tab_commands() {
+        let allowed = |json: &str| content_command_allowed(&serde_json::from_str(json).unwrap());
+        for forged in [
+            r#"{"cmd":"toggle_fullscreen"}"#,
+            r#"{"cmd":"content_fullscreen_change","active":true}"#,
+            r#"{"cmd":"begin_spotlight"}"#,
+            r#"{"cmd":"reopen_tab"}"#,
+            r#"{"cmd":"switch_tab_offset","delta":1}"#,
+            r#"{"cmd":"open_history_panel"}"#,
+            r#"{"cmd":"open_downloads_panel"}"#,
+            r#"{"cmd":"download_media","tab_id":"victim","token":7,"action":"idm"}"#,
+        ] {
+            assert!(!allowed(forged), "{forged}");
+        }
+        for needed in [
+            r#"{"cmd":"content_fullscreen_change","active":false}"#,
+            r#"{"cmd":"zoom_delta","delta":0.1}"#,
+            r#"{"cmd":"zoom_reset"}"#,
+            r#"{"cmd":"sidebar_auto_close"}"#,
+        ] {
+            assert!(allowed(needed), "{needed}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -906,16 +1065,20 @@ fn detect_market_query(q: &str) -> Option<(String, String)> {
 }
 
 async fn fetch_market_quote(symbol: &str, name: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
     let url = format!(
         "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1m",
         symbol
     );
-    let json: serde_json::Value = client.get(&url).send().await.ok()?.json().await.ok()?;
+    let json: serde_json::Value = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
     let result = json["chart"]["result"].as_array()?.first()?;
     let meta = &result["meta"];
     let price = meta["regularMarketPrice"]
@@ -951,17 +1114,13 @@ async fn fetch_market_quote(symbol: &str, name: &str) -> Option<String> {
 /// Uses the MediaWiki Action API — completely free, no key, works from any network.
 /// Snippets are HTML-cleaned via `decode_html_text` before being returned.
 async fn fetch_wikipedia_search(query: &str) -> Vec<String> {
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-    {
-        Ok(c) => c,
-        Err(_) => return Vec::new(),
+    let Some(client) = shared_http_client() else {
+        return Vec::new();
     };
 
     let resp = match client
         .get("https://en.wikipedia.org/w/api.php")
+        .timeout(std::time::Duration::from_secs(6))
         .query(&[
             ("action", "query"),
             ("list", "search"),
@@ -1051,14 +1210,11 @@ fn decode_html_text(s: &str) -> String {
 /// Returns a formatted context string when a direct answer or abstract is available,
 /// covering currency conversions, calculations, unit conversions, and factual queries.
 async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .user_agent(crate::version::USER_AGENT)
-        .build()
-        .ok()?;
+    let client = shared_http_client()?;
 
     let resp = client
         .get("https://api.duckduckgo.com/")
+        .timeout(std::time::Duration::from_secs(5))
         .query(&[
             ("q", query),
             ("format", "json"),
@@ -1085,7 +1241,7 @@ async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
     if let Some(text) = json["AbstractText"].as_str() {
         let t = text.trim();
         if !t.is_empty() {
-            let snippet = if t.len() > 500 { &t[..500] } else { t };
+            let snippet: String = t.chars().take(500).collect();
             let source = json["AbstractSource"].as_str().unwrap_or("reference");
             parts.push(format!("**From {}:** {}", source, snippet));
         }
@@ -1095,5 +1251,37 @@ async fn fetch_duckduckgo_instant(query: &str) -> Option<String> {
         None
     } else {
         Some(parts.join("\n\n"))
+    }
+}
+
+#[cfg(test)]
+mod page_script_tests {
+    use super::evaluated_value;
+
+    #[test]
+    fn devtools_reply_reads_like_an_execute_script_result() {
+        let ok = r#"{"result":{"type":"object","value":{"total":3}}}"#;
+        assert_eq!(evaluated_value(ok), r#"{"total":3}"#);
+        assert_eq!(evaluated_value(r#"{"result":{"type":"boolean","value":true}}"#), "true");
+        assert_eq!(evaluated_value(r#"{"result":{"type":"undefined"}}"#), "null");
+        let threw = r#"{"result":{"type":"object","value":{}},"exceptionDetails":{}}"#;
+        assert_eq!(evaluated_value(threw), "null");
+    }
+
+    #[test]
+    fn web_pages_never_get_scripts_that_count_as_a_click() {
+        for source in [
+            include_str!("event_loop.rs"),
+            include_str!("layout.rs"),
+            include_str!("native_events.rs"),
+            include_str!("startup.rs"),
+            include_str!("webviews.rs"),
+            include_str!("assistant.rs"),
+        ] {
+            let code: String = source.split_whitespace().collect();
+            // Use eval_page or run_in_page for a web page.
+            assert!(!code.contains("wv.evaluate_script"));
+            assert!(!code.contains(".ExecuteScript("));
+        }
     }
 }

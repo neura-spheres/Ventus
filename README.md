@@ -18,6 +18,25 @@ The project is early but usable. The goal is a clean, fast, practical browser th
 - Local settings stored in SQLite
 - API keys stored in the OS keychain
 - Windows app icon and GUI release build
+- Optional [Legacy Mode](docs/SECURITY_AND_TRUST.md#legacy-mode-for-ie-only-pages-on-windows) for trusted IE-only pages inside a Windows tab. Enable it in Security & Trust, then choose **More → Reload in Legacy Mode**.
+
+## Media downloads
+
+Hover over a video or audio player and click the round arrow to save the file through Ventus. The arrow disappears when the pointer leaves the player and button. The usual download location, save prompt and progress panel apply. Turn the button on or off in **Settings → General → Show media download button**.
+
+- Right-click a streaming player’s arrow and choose **Choose quality…** to check available resolutions. A normal click prefers an MP4 with H.264 video and AAC audio when available. FFmpeg combines separate tracks without re-encoding. Direct downloads keep their original format, including WebM.
+- Open **Downloads → Page media** to find video, audio, images and streaming playlists. Ventus checks the main document and recent browser resource entries only when you open the list. It may miss resources in embedded frames, expired entries or assets with no recognizable type.
+- Turning the setting off removes the detector from open tabs, hides Page media and cancels pending quality lookups. Transfers you already started continue in Downloads.
+
+If Internet Download Manager is installed in either standard Windows Program Files directory, right-click the arrow and choose **Send URL to Internet Download Manager**. This passes the media URL, including its query string, to the installed app using [IDM's command line](https://www.internetdownloadmanager.com/support/command_line.html). IDM manages that download separately. Ventus sends no cookies and hides this option in private workspaces.
+
+Ventus detects HTML media elements in the main document, including players with a separate controls layer. It can save direct files and readable file-backed blobs. Direct files on a different origin must return a supported media type without redirects or sign-in.
+
+Ventus Setup includes private Windows x64 copies of [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/). They install and update with Ventus, without changing the system PATH. They only run when you request a public stream or check available resolutions. A standalone developer build without the `media-tools` directory can use tools on PATH.
+
+Ventus uses the selected post's permalink when available, or the video page or manifest URL. It does not export browser cookies to the tools. A visible button does not guarantee that a host provides a public download. Private, encrypted and live streams are unsupported.
+
+To verify on Windows, run `cargo build` then `python scripts/test-media-download.py` with Python Playwright, yt-dlp, FFmpeg, FFprobe and Rust installed. The test uses a temporary profile, loopback servers and a recording executable in place of IDM.
 
 ## Developer Tools
 

@@ -1,19 +1,105 @@
+pub(crate) const APP_ID: &str = "NeuraSpheres.Ventus";
+
+#[derive(Default)]
+pub struct TaskbarAttention {
+    flashing: bool,
+}
+
+impl TaskbarAttention {
+    fn start(&mut self, foreground: bool, silent: bool) -> bool {
+        if self.flashing || foreground || silent {
+            return false;
+        }
+        self.flashing = true;
+        true
+    }
+
+    fn stop(&mut self) -> bool {
+        std::mem::take(&mut self.flashing)
+    }
+
+    pub fn request(&mut self, window: &tao::window::Window, silent: bool) {
+        #[cfg(windows)]
+        if window.is_visible() && self.start(imp::is_foreground(window), silent) {
+            imp::flash_taskbar(window, true);
+            tracing::debug!(target: "ventus::notifications", "taskbar attention requested");
+        }
+        #[cfg(not(windows))]
+        let _ = (window, silent);
+    }
+
+    pub fn clear(&mut self, window: &tao::window::Window) {
+        #[cfg(windows)]
+        if self.stop() {
+            imp::flash_taskbar(window, false);
+            tracing::debug!(target: "ventus::notifications", "taskbar attention cleared");
+        }
+        #[cfg(not(windows))]
+        let _ = window;
+    }
+}
+
+#[cfg(any(windows, test))]
+const MAX_TOAST_TITLE_CHARS: usize = 200;
+#[cfg(any(windows, test))]
+const MAX_TOAST_BODY_CHARS: usize = 500;
+#[cfg(any(windows, test))]
+const MAX_TOAST_SITE_CHARS: usize = 100;
+
+/// Strips XML-1.0-illegal control/non-character codepoints and caps length before toast XML escaping.
+#[cfg(any(windows, test))]
+fn sanitize_toast_text(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars().filter(|&c| {
+        (!c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+            && !matches!(c, '\u{FFFE}' | '\u{FFFF}')
+    });
+    let mut out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
+    use tao::platform::windows::WindowExtWindows;
     use windows::core::{IInspectable, HSTRING, PCWSTR};
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::TypedEventHandler;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FlashWindowEx, GetForegroundWindow, FLASHWINFO, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHW_TRAY,
+    };
     use windows::UI::Notifications::{
         ToastDismissedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
     };
 
-    const AUMID: &str = "NeuraSpheres.Ventus";
-
     static TOASTS: OnceLock<Mutex<HashMap<String, ToastNotification>>> = OnceLock::new();
     static NOTIFIER: OnceLock<ToastNotifier> = OnceLock::new();
+
+    pub fn is_foreground(window: &tao::window::Window) -> bool {
+        !window.is_minimized() && unsafe { GetForegroundWindow() } == HWND(window.hwnd())
+    }
+
+    pub fn flash_taskbar(window: &tao::window::Window, enabled: bool) {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: HWND(window.hwnd()),
+            dwFlags: if enabled {
+                FLASHW_TRAY | FLASHW_TIMERNOFG
+            } else {
+                FLASHW_STOP
+            },
+            uCount: if enabled { u32::MAX } else { 0 },
+            dwTimeout: 0,
+        };
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
+    }
 
     fn toasts() -> &'static Mutex<HashMap<String, ToastNotification>> {
         TOASTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -22,7 +108,7 @@ mod imp {
     fn notifier() -> Option<&'static ToastNotifier> {
         if NOTIFIER.get().is_none() {
             if let Ok(n) =
-                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))
+                ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(super::APP_ID))
             {
                 let _ = NOTIFIER.set(n);
             }
@@ -35,7 +121,10 @@ mod imp {
             RegCloseKey, RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
             REG_OPTION_NON_VOLATILE,
         };
-        let subkey = wide("Software\\Classes\\AppUserModelId\\NeuraSpheres.Ventus");
+        let subkey = wide(&format!(
+            "Software\\Classes\\AppUserModelId\\{}",
+            super::APP_ID
+        ));
         let icon_path = ensure_toast_icon(data_dir);
         unsafe {
             let mut hkey = HKEY::default();
@@ -81,24 +170,35 @@ mod imp {
         Some(path)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         id: &str,
         title: &str,
         body: &str,
         site: &str,
         icon: &str,
+        silent: bool,
         mut on_click: Box<dyn FnMut() + Send + 'static>,
         mut on_close: Box<dyn FnMut() + Send + 'static>,
     ) {
         let Some(notifier) = notifier() else { return };
+        let title = super::sanitize_toast_text(title, super::MAX_TOAST_TITLE_CHARS);
+        let body = super::sanitize_toast_text(body, super::MAX_TOAST_BODY_CHARS);
+        let site = super::sanitize_toast_text(site, super::MAX_TOAST_SITE_CHARS);
         let image = image_xml(icon);
-        let site = site_xml(site);
+        let site = site_xml(&site);
+        let audio = if silent {
+            "<audio silent=\"true\"/>"
+        } else {
+            ""
+        };
         let xml = format!(
-            "<toast><visual><binding template=\"ToastGeneric\">{}<text>{}</text><text>{}</text>{}</binding></visual></toast>",
+            "<toast><visual><binding template=\"ToastGeneric\">{}<text>{}</text><text>{}</text>{}</binding></visual>{}</toast>",
             image,
-            esc(title),
-            esc(body),
-            site
+            esc(&title),
+            esc(&body),
+            site,
+            audio
         );
         let Ok(doc) = XmlDocument::new() else { return };
         if doc.LoadXml(&HSTRING::from(xml)).is_err() {
@@ -177,12 +277,14 @@ pub use imp::{hide, register_aumid, show};
 pub fn register_aumid(_data_dir: &std::path::Path) {}
 
 #[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     _id: &str,
     _title: &str,
     _body: &str,
     _site: &str,
     _icon: &str,
+    _silent: bool,
     _on_click: Box<dyn FnMut() + Send + 'static>,
     _on_close: Box<dyn FnMut() + Send + 'static>,
 ) {
@@ -190,3 +292,38 @@ pub fn show(
 
 #[cfg(not(windows))]
 pub fn hide(_id: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::TaskbarAttention;
+
+    #[test]
+    fn background_alerts_coalesce_until_the_window_is_acknowledged() {
+        let mut attention = TaskbarAttention::default();
+        assert!(!attention.start(true, false));
+        assert!(!attention.start(false, true));
+        assert!(attention.start(false, false));
+        assert!(!attention.start(false, false));
+        assert!(attention.stop());
+        assert!(!attention.stop());
+        assert!(attention.start(false, false));
+    }
+
+    #[test]
+    fn sanitize_toast_text_strips_xml_control_chars_and_caps_length() {
+        assert_eq!(
+            super::sanitize_toast_text("hi\0\x07\x1b\u{FFFE}\u{FFFF}\nthere\t!", 50),
+            "hi\nthere\t!"
+        );
+        let exact = "a".repeat(super::MAX_TOAST_TITLE_CHARS);
+        assert_eq!(
+            super::sanitize_toast_text(&exact, super::MAX_TOAST_TITLE_CHARS),
+            exact
+        );
+        let long = "a".repeat(250);
+        let capped = super::sanitize_toast_text(&long, super::MAX_TOAST_TITLE_CHARS);
+        assert_eq!(capped.chars().count(), super::MAX_TOAST_TITLE_CHARS + 1);
+        assert!(capped.ends_with('…'));
+        assert_eq!(super::sanitize_toast_text("🔥🔥🔥🔥🔥", 3), "🔥🔥🔥…");
+    }
+}
