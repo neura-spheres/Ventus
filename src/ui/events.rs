@@ -561,10 +561,9 @@ pub enum ChromeCommand {
     /// Toggle the ad blocker exception for the currently active tab's site.
     /// Rust adds/removes the host from exceptions and reloads the tab.
     AdBlockToggleSite,
-    /// Reported by the content WebView init script: how many DOM elements were hidden/removed.
-    AdBlockStats {
-        killed: u32,
-    },
+    /// Read how many requests were blocked in the active tab: a few times per page load, on a
+    /// tab switch, and when the shield popup opens.
+    GetBlockedCount,
     FetchCurrencyRates,
     OpenIncognito,
     /// A pointer/mouse press landed inside the page content (not the chrome overlay).
@@ -655,6 +654,7 @@ impl ChromeCommand {
             | ChromeCommand::ChromeReady
             | ChromeCommand::ContentPointerDown
             | ChromeCommand::CloseContextMenu
+            | ChromeCommand::GetBlockedCount
             | ChromeCommand::NewtabPainted { .. } => None,
             ChromeCommand::Navigate { .. } => Some("navigate"),
             ChromeCommand::DownloadMedia { .. } => Some("download_media"),
@@ -803,7 +803,6 @@ impl ChromeCommand {
             ChromeCommand::MuteTab { .. } => Some("mute_tab"),
             ChromeCommand::BeginResize { .. } => Some("begin_resize"),
             ChromeCommand::AdBlockToggleSite => Some("adblock_toggle_site"),
-            ChromeCommand::AdBlockStats { .. } => Some("adblock_stats"),
             ChromeCommand::FetchCurrencyRates => Some("fetch_currency_rates"),
             ChromeCommand::OpenIncognito => Some("open_incognito"),
             ChromeCommand::AuthSignUp { .. } => Some("auth_sign_up"),
@@ -968,6 +967,11 @@ pub enum AppEvent {
     UbolSyncTimeout {
         generation: u64,
         incognito: bool,
+    },
+    BlockedCount {
+        tab_id: String,
+        incognito: bool,
+        count: Option<u32>,
     },
     /// Turning the ad blocker off finished (or gave up waiting).
     UbolDisabled {
@@ -1410,6 +1414,7 @@ impl AppEvent {
             AppEvent::UbolSyncComplete { .. } => "ubol_sync_complete",
             AppEvent::UbolExtensionEnabled { .. } => "ubol_extension_enabled",
             AppEvent::UbolSyncTimeout { .. } => "ubol_sync_timeout",
+            AppEvent::BlockedCount { .. } => "blocked_count",
             AppEvent::UbolDisabled { .. } => "ubol_disabled",
             AppEvent::UpgradeHttp { .. } => "upgrade_http",
             AppEvent::HttpsUpgradeFailed { .. } => "https_upgrade_failed",

@@ -861,6 +861,15 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 }
 #address-bar .ab-icon-btn:hover{background:var(--bg-hover);color:var(--text)}
 #address-bar .ab-icon-btn:active{background:var(--bg-active)}
+#address-bar #btn-adblock{position:relative}
+#adblock-count{
+  position:absolute;right:0;bottom:0;width:12px;height:12px;
+  border-radius:50%;background:#065f46;color:#d1fae5;
+  font:700 8px/12px var(--font);letter-spacing:-.2px;text-align:center;
+}
+#adblock-count.over{font-size:6px;letter-spacing:-.3px}
+[data-theme="light"] #adblock-count{background:#15803d;color:#fff}
+#adblock-count:empty{display:none}
 #url-input{
   width:100%;height:100%;border:none;background:transparent;color:var(--text);
   font-size:inherit;outline:none;font-family:var(--font);
@@ -5248,6 +5257,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
     <button class="ab-icon-btn" id="btn-adblock" onclick="event.stopPropagation();openAdBlockModal()" title="Ad blocker">
       <svg id="adblock-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       <svg id="adblock-icon-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+      <span id="adblock-count" aria-hidden="true"></span>
     </button>
   </div>
   </div>
@@ -8609,6 +8619,7 @@ window.__neura = {
     const nextLoading = !!loading;
     if (window._lastNavLoading === nextLoading) return;
     window._lastNavLoading = nextLoading;
+    watchBlockedCount();
     const reloadBtn = document.getElementById('btn-reload');
     if (nextLoading) {
       reloadBtn.innerHTML = xIcon(16);
@@ -8619,6 +8630,10 @@ window.__neura = {
       reloadBtn.onclick = (e) => nav(e && e.shiftKey ? 'HardReload' : 'Reload');
       reloadBtn.title = 'Reload (F5), Shift+click to skip the cache (Ctrl+Shift+R)';
     }
+  },
+  setBlockedCount(tab, count) {
+    blockedCounts.set(tab, count);
+    renderAdBlockBtn();
   },
   startLoadProgress() { setAddressLoading(true); },
   setLoadProgress(progress) { if (progress > 0) setAddressLoading(true); },
@@ -9009,6 +9024,22 @@ function render() {
   // renderBookmarksBar is called inside applySidebarMode after class toggle
 }
 
+// Requests blocked per tab, read from uBOL a few times while a page settles. No polling:
+// ads loaded later show up on the next tab switch or when the shield popup opens.
+const blockedCounts = new Map();
+let blockedKey = '';
+let blockedTimers = [];
+function watchBlockedCount() {
+  const on = state.ad_blocker_active && !state.ad_blocker_site_excepted && /^https?:/.test(state.active_url || '');
+  const loading = !!window._lastNavLoading;
+  const key = on ? `${state.active_tab_id} ${loading} ${state.active_url}` : '';
+  if (key === blockedKey) return;
+  blockedKey = key;
+  blockedTimers.forEach(clearTimeout);
+  if (loading) blockedCounts.delete(state.active_tab_id);
+  blockedTimers = on ? [200, 1500, 5000, 15000].map(ms => setTimeout(() => send('GetBlockedCount'), ms)) : [];
+}
+
 function renderAdBlockBtn() {
   const btn = document.getElementById('btn-adblock');
   const iconOn = document.getElementById('adblock-icon');
@@ -9034,10 +9065,15 @@ function renderAdBlockBtn() {
     iconOff.style.display = 'none';
   } else {
     btn.style.color = 'var(--success)';
-    btn.title = 'Ad blocker active - click for info';
+    btn.title = blockedCountText() + ' - click for info';
     iconOn.style.display = '';
     iconOff.style.display = 'none';
   }
+  watchBlockedCount();
+  const blocked = blockedKey ? blockedCounts.get(state.active_tab_id) || 0 : 0;
+  const badge = document.getElementById('adblock-count');
+  badge.textContent = blocked > 99 ? '99+' : blocked || '';
+  badge.classList.toggle('over', blocked > 99);
   // Keep modal in sync if it's open
   _syncAdBlockModal();
 }
@@ -9125,6 +9161,7 @@ function openAdBlockModal() {
   closeZoomModal();
   if (backdrop) backdrop.classList.add('open');
   modal.classList.add('open');
+  if (blockedKey) send('GetBlockedCount');
   _syncAdBlockModal();
   // Position below the address bar, left-aligned to the adblock button
   const btn = document.getElementById('btn-adblock');
@@ -9147,6 +9184,12 @@ function closeAdBlockModal() {
   if (backdrop) backdrop.classList.remove('open');
   if (modal) modal.classList.remove('open');
   clearChromeOverlay('adblock');
+}
+
+function blockedCountText() {
+  const count = blockedCounts.get(state.active_tab_id);
+  if (count == null) return 'Active on this page';
+  return count ? `${count.toLocaleString()} blocked on this page` : 'Active, nothing blocked yet';
 }
 
 function _syncAdBlockModal() {
@@ -9181,7 +9224,7 @@ function _syncAdBlockModal() {
   } else {
     if (statusRow) statusRow.className = 'abm-status-row';
     if (dot) dot.className = 'abm-status-dot';
-    if (statusText) { statusText.className = 'abm-status-label'; statusText.textContent = 'Active on this page'; }
+    if (statusText) { statusText.className = 'abm-status-label'; statusText.textContent = blockedCountText(); }
     if (toggle) { toggle.className = 'abm-action-btn'; toggle.disabled = false; }
     if (toggleText) toggleText.textContent = 'Pause for this site';
   }

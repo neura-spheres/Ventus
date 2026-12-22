@@ -391,9 +391,18 @@ struct UbolGate {
     owner: Option<String>,
     reloads: HashMap<String, String>,
     probe: Option<WebView>,
+    // Hidden uBOL page that reads the blocked count, and since when it owes an answer.
+    counter: Option<WebView>,
+    count_asked: Option<Instant>,
 }
 
 impl UbolGate {
+    fn close_pages(&mut self) {
+        self.probe = None;
+        self.counter = None;
+        self.count_asked = None;
+    }
+
     fn holds_navigation(&self, tab_id: &str, url: &str) -> bool {
         self.running && self.reloads.get(tab_id).is_some_and(|held| app::same_nav(held, url))
     }
@@ -587,6 +596,9 @@ fn start_ubol_sync(
 ) {
     // A site change needs no extension reload.
     let refresh = gate.enabled != Some(true);
+    if refresh {
+        gate.counter = None;
+    }
     gate.sites = sites;
     gate.owner = owner.map(str::to_owned);
     gate.generation = gate.generation.wrapping_add(1).max(1);
@@ -630,16 +642,78 @@ fn build_ubol_probe(
     generation: u64,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) -> anyhow::Result<WebView> {
-    anyhow::ensure!(
-        !extension_id.is_empty() && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
-        "invalid extension ID"
-    );
-    let url = format!("chrome-extension://{extension_id}/dashboard.html");
-    let allowed = url.clone();
     let script = include_str!("../ui/ubol-ready.js")
         .replace("__UBOL_SITES__", &serde_json::to_string(sites)?)
         .replace("__ANTI_FRAUD__", include_str!("../ui/antifraud.json"));
     let proxy = proxy.clone();
+    build_ubol_page(window, context, extension_id, "dashboard.html", &script, move |value| {
+        if let Some(ready) = value.get("ready").and_then(|v| v.as_bool()) {
+            tracing::info!(target: "ventus::ubol", incognito, details = %value, "ubol: readiness checked");
+            let _ = proxy.send_event(AppEvent::UbolSyncComplete {
+                generation,
+                incognito,
+                ready,
+            });
+        }
+    })
+}
+
+/// Asks uBOL for its own per-tab count, so nothing runs in the web page and nothing is logged.
+/// The page is kept: building a WebView blocks the UI for about 0.1s, asking it does not.
+#[allow(clippy::too_many_arguments)]
+fn ask_blocked_count(
+    gate: &mut UbolGate,
+    window: &tao::window::Window,
+    context: &mut wry::WebContext,
+    extension_id: &str,
+    tab_id: &str,
+    tab_url: &str,
+    incognito: bool,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) -> anyhow::Result<()> {
+    let ask = format!(
+        "window.countBlocked&&countBlocked({},{})",
+        serde_json::to_string(tab_id)?,
+        serde_json::to_string(tab_url)?
+    );
+    // It answers within milliseconds; silence means uBOL was reloaded under it.
+    if gate.count_asked.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
+        gate.counter = None;
+        gate.count_asked = None;
+    }
+    gate.count_asked.get_or_insert_with(Instant::now);
+    if let Some(counter) = &gate.counter {
+        counter.evaluate_script(&ask)?;
+        return Ok(());
+    }
+    let script = format!("{}\n{ask}", include_str!("../ui/ubol-count.js"));
+    let proxy = proxy.clone();
+    let page = "web_accessible_resources/noop.html";
+    gate.counter = Some(build_ubol_page(window, context, extension_id, page, &script, move |value| {
+        let _ = proxy.send_event(AppEvent::BlockedCount {
+            tab_id: value["tab_id"].as_str().unwrap_or_default().to_owned(),
+            incognito,
+            count: value["count"].as_u64().and_then(|n| n.try_into().ok()),
+        });
+    })?);
+    Ok(())
+}
+
+/// A hidden page of the extension itself, where `script` can call its APIs.
+fn build_ubol_page(
+    window: &tao::window::Window,
+    context: &mut wry::WebContext,
+    extension_id: &str,
+    page: &str,
+    script: &str,
+    on_message: impl Fn(serde_json::Value) + 'static,
+) -> anyhow::Result<WebView> {
+    anyhow::ensure!(
+        !extension_id.is_empty() && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+        "invalid extension ID"
+    );
+    let url = format!("chrome-extension://{extension_id}/{page}");
+    let allowed = url.clone();
     Ok(WebViewBuilder::new_as_child(window)
         .with_web_context(context)
         .with_bounds(Rect {
@@ -652,19 +726,12 @@ fn build_ubol_probe(
         // A hidden probe never needs focus, and MoveFocus on it can fail with E_INVALIDARG.
         .with_focused(false)
         .with_devtools(cfg!(debug_assertions))
-        .with_initialization_script(&script)
+        .with_initialization_script(script)
         .with_navigation_handler(move |target| target == allowed)
         .with_new_window_req_handler(|_| false)
         .with_ipc_handler(move |request| {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(request.body()) {
-                if let Some(ready) = value.get("ready").and_then(|v| v.as_bool()) {
-                    tracing::info!(target: "ventus::ubol", incognito, details = %value, "ubol: readiness checked");
-                    let _ = proxy.send_event(AppEvent::UbolSyncComplete {
-                        generation,
-                        incognito,
-                        ready,
-                    });
-                }
+            if let Ok(value) = serde_json::from_str(request.body()) {
+                on_message(value);
             }
         })
         .with_url(url)
@@ -989,6 +1056,7 @@ fn sync_active_ubol(
             let generation = gate.generation;
             gate.running = true;
             gate.owner = Some(id.clone());
+            gate.counter = None;
             tracing::info!(target: "ventus::ubol", generation, incognito, "ubol: disabling");
             let proxy_done = proxy.clone();
             browser::extensions::sync_ubol(wv, dir, false, false, move |_| {
