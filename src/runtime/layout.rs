@@ -2572,7 +2572,6 @@ fn sync_chrome_clip(
 ) {
     #[cfg(windows)]
     if let Some(hwnd) = chrome_hwnd {
-        // The media control needs a clickable region but no floating menu shadow.
         let mut floating_rects = Vec::with_capacity(state.suggestion_overlay_rects.len() + 2);
         let mut popup_rects = Vec::new();
         for (owner, rect) in &state.suggestion_overlay_rects {
@@ -2581,11 +2580,11 @@ fn sync_chrome_clip(
             if state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice") {
                 continue;
             }
-            let physical = rect.to_physical(layout.scale_factor);
+            let mut physical = rect.to_physical(layout.scale_factor);
+            // The media control gets the smooth edge but no floating menu shadow.
+            physical.shadow = owner != "media-download";
             floating_rects.push(physical);
-            if owner != "media-download" {
-                popup_rects.push(physical);
-            }
+            popup_rects.push(physical);
         }
         floating_rects.extend(layout.devtools_header.map(|rect| PhysicalClipRect {
             x: rect.x,
@@ -2596,6 +2595,7 @@ fn sync_chrome_clip(
             flat_top: false,
             border_rgb: None,
             corner_alpha: 255,
+            shadow: false,
         }));
         floating_rects.extend(layout.devtools_divider.map(|rect| PhysicalClipRect {
             x: rect.x,
@@ -2606,6 +2606,7 @@ fn sync_chrome_clip(
             flat_top: false,
             border_rgb: None,
             corner_alpha: 255,
+            shadow: false,
         }));
         let overlay_open = chrome_owns_content(state);
         set_chrome_clip_region(
@@ -2932,18 +2933,21 @@ struct PhysicalClipRect {
     flat_top: bool,
     border_rgb: Option<u32>,
     corner_alpha: u8,
+    shadow: bool,
 }
 
 impl app::ChromeClipRect {
     fn to_physical(self, scale_factor: f64) -> PhysicalClipRect {
         // Snap strictly inward so SetWindowRgn never includes 1px of transparent
         // chrome HWND outside the popup's painted border (which composites as black).
-        let left = (self.x * scale_factor).ceil().max(0.0) as i32;
-        let top = (self.y * scale_factor).ceil().max(0.0) as i32;
-        let right = ((self.x + self.width) * scale_factor)
+        // EPS keeps float error from shaving a pixel off edges already on the grid.
+        const EPS: f64 = 1e-3;
+        let left = (self.x * scale_factor - EPS).ceil().max(0.0) as i32;
+        let top = (self.y * scale_factor - EPS).ceil().max(0.0) as i32;
+        let right = ((self.x + self.width) * scale_factor + EPS)
             .floor()
             .max((left + 1) as f64) as i32;
-        let bottom = ((self.y + self.height) * scale_factor)
+        let bottom = ((self.y + self.height) * scale_factor + EPS)
             .floor()
             .max((top + 1) as f64) as i32;
         PhysicalClipRect {
@@ -2955,6 +2959,7 @@ impl app::ChromeClipRect {
             flat_top: self.flat_top,
             border_rgb: self.border_rgb,
             corner_alpha: self.corner_alpha,
+            shadow: true,
         }
     }
 }
@@ -3097,6 +3102,7 @@ struct ShadowRect {
     flat_top: bool,
     border_rgb: Option<u32>,
     corner_alpha: u8,
+    shadow: bool,
     min_x: f32,
     max_x: f32,
     min_y: f32,
@@ -3170,7 +3176,10 @@ fn composite_popup_overlay_pixel(
         };
 
         // Strictly inside any popup body or non-rounded straight interior: let chrome HWND paint untouched.
-        if d <= style.inner_end || (d <= -0.5 && corner_w <= 0.0) {
+        // A see-through or edge-only rim never overlaps the body either: it would tint it twice.
+        if d <= style.inner_end
+            || (d <= -0.5 && (corner_w <= 0.0 || !r.shadow || r.corner_alpha < 255))
+        {
             return 0;
         }
 
@@ -3196,7 +3205,7 @@ fn composite_popup_overlay_pixel(
 
         // Only add shadow outside the clip seam (`d > -0.5`) when either outside `d > 0`
         // or underneath the semi-transparent outer feather of a smooth corner border.
-        if d > 0.0 || (has_corner_border && d > -0.5) {
+        if r.shadow && (d > 0.0 || (has_corner_border && d > -0.5)) {
             let d_key = sdf(fy - style.dy_key).0.max(0.0);
             let d_amb = sdf(fy - style.dy_amb).0.max(0.0);
 
@@ -3322,6 +3331,7 @@ fn sync_popup_shadow(
             r.flat_top,
             r.border_rgb,
             r.corner_alpha,
+            r.shadow,
         )
     });
 
@@ -3521,6 +3531,7 @@ fn sync_popup_shadow(
                         flat_top: r.flat_top,
                         border_rgb: r.border_rgb,
                         corner_alpha: r.corner_alpha,
+                        shadow: r.shadow,
                         min_x: left - pad_side_f,
                         max_x: right + pad_side_f,
                         min_y: if r.flat_top { top } else { top - pad_top_f },
@@ -4272,6 +4283,27 @@ mod clip_rect_tests {
     }
 
     #[test]
+    fn to_physical_keeps_full_size_for_edges_already_on_the_pixel_grid() {
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            for px in 0..2000 {
+                let rect = ChromeClipRect {
+                    x: f64::from(px) / scale,
+                    y: f64::from(px) / scale,
+                    width: 28.0,
+                    height: 28.0,
+                    radius: 14.0,
+                    flat_top: false,
+                    border_rgb: None,
+                    corner_alpha: 255,
+                };
+                let phys = rect.to_physical(scale);
+                assert_eq!((phys.x, phys.y), (px, px), "scale {scale}");
+                assert_eq!(phys.width, (28.0 * scale + 1e-3).floor() as i32, "scale {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn to_physical_enforces_minimum_one_pixel_extent() {
         let tiny = ChromeClipRect {
             x: 10.6,
@@ -4354,6 +4386,7 @@ mod clip_rect_tests {
             flat_top: false,
             border_rgb: Some(border),
             corner_alpha: 255,
+            shadow: true,
             min_x: 82.0,
             max_x: 318.0,
             min_y: 36.0,
@@ -4411,12 +4444,21 @@ mod clip_rect_tests {
                 assert!((sample(suppressed, 1.0) >> 24) > 0);
             }
 
-            // Mid-fade (corner_alpha == 128) -> smooth partial border coverage on seam.
+            // Edge-only overlay (media button) -> same smooth seam, no shadow around it.
+            let edge_only = super::ShadowRect { shadow: false, ..base_rect };
+            assert_eq!(sample(edge_only, -0.6), 0);
+            assert!((sample(edge_only, -0.49) >> 24) >= 252);
+            let edge_a = sample(edge_only, 0.0) >> 24;
+            assert!((120..=136).contains(&edge_a), "scale={scale} edge_a={edge_a}");
+            assert_eq!(sample(edge_only, 1.0), 0);
+
+            // Mid-fade or glass (corner_alpha == 128) -> partial border coverage outside the seam only.
             let mid_rect = super::ShadowRect {
                 corner_alpha: 128,
                 ..base_rect
             };
-            let mid_a = sample(mid_rect, -0.5) >> 24;
+            assert_eq!(sample(mid_rect, -0.6), 0);
+            let mid_a = sample(mid_rect, -0.49) >> 24;
             assert!(mid_a >= 120 && mid_a <= 136, "scale={scale} mid_a={mid_a}");
         }
 
@@ -4441,6 +4483,7 @@ mod clip_rect_tests {
             flat_top: false,
             border_rgb: Some(0x002E_2E2E),
             corner_alpha: 255,
+            shadow: true,
             min_x: 62.0,
             max_x: 218.0,
             min_y: 186.0,

@@ -3139,30 +3139,28 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 .newtab-search-wrap{
   width:min(650px,100%);
   position:relative;
-  /* The open state's drop-shadow filter makes this wrap a stacking context, so the
-     suggestion list's own z-index only counts inside it. Lift the whole wrap above the
-     shortcut tiles below it: the Add tile's opacity and a hovered tile's transform give
+  /* The suggestion list's own z-index only counts inside this wrap. Lift the whole wrap
+     above the shortcut tiles below it: the Add tile's opacity and a hovered tile's transform give
      them their own layer, which otherwise paints over the list. */
   z-index:2;
 }
-.newtab-search-wrap.suggestions-open{filter:drop-shadow(0 24px 66px rgba(0,0,0,0.28))}
 #newtab-placeholder .newtab-search{
+  position:relative;z-index:1;
   width:100%;height:52px;display:flex;align-items:center;gap:10px;
   background:var(--nt-search-bg);border:1px solid var(--nt-glass-border);
-  border-radius:999px;padding:0 16px;
+  border-radius:26px;padding:0 16px;
   box-shadow:var(--nt-search-shadow);
-  backdrop-filter:saturate(180%) blur(64px);
-  transition:border-color var(--transition),box-shadow var(--transition),background var(--transition);
+  backdrop-filter:blur(64px) saturate(180%);
+  transition:border-color var(--transition),box-shadow var(--transition),background var(--transition),backdrop-filter var(--transition);
 }
 #newtab-placeholder .newtab-search:focus-within{border-color:var(--nt-focus-ring);background:var(--nt-search-bg-focus);box-shadow:var(--nt-search-focus-shadow)}
-#newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search,
-#newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search:focus-within{
-  border-radius:26px 26px 0 0;
-  border-bottom-color:transparent;
-  box-shadow:none;
-  background:var(--nt-suggestion-surface);
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
+/* While open, the list paints one surface behind both itself and the bar, so no seam can show.
+   !important: the light and minimal looks pin their own bar fill. */
+#newtab-placeholder .newtab-hero .newtab-search-wrap.suggestions-open .newtab-search{
+  background:transparent!important;
+  border-color:transparent!important;
+  box-shadow:none!important;
+  backdrop-filter:none!important;
 }
 #newtab-input{
   flex:1;border:none;background:transparent;color:var(--nt-white);
@@ -3175,18 +3173,32 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
   position:absolute;
   left:0;
   right:0;
-  top:100%;
-  max-height:320px;
+  top:0;
+  z-index:0;
+  max-height:372px;
   overflow-y:auto;
   padding:7px 6px 8px;
   text-align:left;
   background:var(--nt-suggestion-surface);
-  border-top:0;
-  border-radius:0 0 24px 24px;
-  border-color:var(--nt-glass-border);
-  box-shadow:none;
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
+  border-radius:26px;
+  outline:1px solid var(--nt-glass-border);
+  outline-offset:-1px;
+  box-shadow:0 24px 66px rgba(0,0,0,0.28);
+}
+/* The clear top border is the search bar's row: painted by the surface, never scrolled into. */
+#newtab-placeholder #newtab-suggestions{border:0 solid transparent;border-top-width:52px}
+/* The list unrolls out of the search bar and rolls back into it. */
+@media(prefers-reduced-motion:no-preference){
+  #newtab-suggestions{
+    interpolate-size:allow-keywords;
+    height:52px;padding-block:0;opacity:0;overflow-y:hidden;pointer-events:none;
+    transition:height .16s cubic-bezier(.4,0,.6,1),padding .16s cubic-bezier(.4,0,.6,1),opacity .16s ease-in,display .16s allow-discrete;
+  }
+  #newtab-suggestions.open{
+    height:auto;padding-block:7px 8px;opacity:1;overflow-y:auto;pointer-events:auto;
+    transition:height .24s cubic-bezier(.16,1,.3,1),padding .24s cubic-bezier(.16,1,.3,1),opacity .12s ease-out,overflow-y 0s .24s allow-discrete;
+  }
+  @starting-style{#newtab-suggestions.open{height:52px;padding-block:0;opacity:0;overflow-y:hidden}}
 }
 .newtab-greeting{font-size:15px;line-height:1.3;font-weight:500;color:var(--nt-hero-soft);text-align:center;letter-spacing:0;max-width:calc(100% - 48px);text-shadow:none;overflow-wrap:anywhere}
 .newtab-sub{display:none}
@@ -3318,13 +3330,6 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 [data-theme="light"] #newtab-placeholder .newtab-search:focus-within{
   background:#ffffff;
   box-shadow:0 4px 24px rgba(0,0,0,0.12),0 0 0 3px var(--accent-dim),0 0 0 1px var(--accent);
-}
-[data-theme="light"] #newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search,
-[data-theme="light"] #newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search:focus-within{
-  background:var(--nt-suggestion-surface);
-  border-bottom-color:transparent;
-  border-radius:26px 26px 0 0;
-  box-shadow:none;
 }
 /* ── Newtab theme: INFORMATIVE is the default (no overrides) */
 
@@ -5043,7 +5048,7 @@ html.transparent-glass #content-loading{
   left:var(--sidebar-w);
   background:var(--glass-newtab-bg);
 }
-html.transparent-glass :is(#url-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover),
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover),
 html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
   background:var(--glass-popup-bg);
   border-color:var(--glass-popup-border);
@@ -5052,17 +5057,39 @@ html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
   backdrop-filter:blur(28px) saturate(170%);
   --bg-hover:var(--soft-btn-bg-hover);
   --bg-active:var(--soft-btn-bg);
+  /* White pages wash dark glass out to mid grey, so dim the backdrop and lift the secondary text. */
+  html:not([data-theme="light"]) &{
+    backdrop-filter:blur(28px) saturate(170%) brightness(.55);
+    --text:var(--glass-text);
+    --text-muted:rgba(255,255,255,0.70);
+    --text-dim:rgba(255,255,255,0.62);
+    --border:var(--glass-popup-border);
+    --border-subtle:var(--glass-border);
+    --modal-bg-2:var(--soft-btn-bg);
+    --bg-elevated:var(--soft-btn-bg-hover);
+  }
 }
-html.transparent-glass #url-suggestions{
+/* The tile is see-through on glass, so hide the fallback letter once a favicon covers it. */
+html.transparent-glass:not([data-theme="light"]) .hist-panel-fav:has(img){color:transparent}
+html.transparent-glass:not([data-theme="light"]) .hist-panel-fav img{background:none}
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions){
   border-top:0;
   box-shadow:0 16px 36px rgba(0,0,0,0.42);
 }
-html.transparent-glass[data-theme="light"] #url-suggestions{
+html.transparent-glass[data-theme="light"] :is(#url-suggestions,#newtab-suggestions){
   box-shadow:0 14px 30px rgba(0,0,0,0.14);
 }
-html.transparent-glass #url-suggestions .suggestion-item-icon{
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions) .suggestion-item-icon{
   background:var(--soft-btn-bg);
 }
+/* A filter on an ancestor hides the wallpaper from backdrop-filter, so shade the hero's parts instead. */
+html.transparent-glass .newtab-hero{filter:none}
+html.transparent-glass .newtab-hero>:not(.newtab-search-wrap){filter:drop-shadow(var(--nt-hero-shadow))}
+/* Without a wallpaper the page is see-through, and backdrop blur leaves sharp content visible underneath. */
+html.transparent-glass #newtab-placeholder.nt-hide-background .suggestions-open~.newtab-shortcuts{filter:drop-shadow(var(--nt-hero-shadow)) blur(14px)}
+html.transparent-glass #newtab-placeholder.nt-hide-background .newtab-hero:has(.suggestions-open)~.newtab-feed{filter:blur(14px)}
+html.transparent-glass #newtab-placeholder.nt-hide-background :is(.newtab-shortcuts,.newtab-feed){transition:filter .16s ease}
+html.transparent-glass #newtab-suggestions{outline-color:var(--glass-popup-border)}
 #popup-blur-stage{
   position:fixed;
   display:none;
@@ -7530,7 +7557,7 @@ function _cancelOverlayAnim(owner) {
   }
 }
 function _overlayStillVisible(owner, el, seq) {
-  if (_chromeOverlaySeq[owner] !== seq || !el || !el.isConnected || el.offsetWidth <= 0) return false;
+  if ((_chromeOverlaySeq[owner] || 0) !== seq || !el || !el.isConnected || el.offsetWidth <= 0) return false;
   if (el.classList && el.classList.contains('hiding')) return false;
   const s = getComputedStyle(el);
   return s.display !== 'none' && s.visibility !== 'hidden';
@@ -7550,29 +7577,20 @@ function parseCssRgba(str) {
   if (s) return [+s[1] * 255, +s[2] * 255, +s[3] * 255, s[4] === undefined ? 1 : +s[4]];
   return null;
 }
-function resolveOverlayBorderRgb(cs) {
+// The popup's edge paint with its own opacity. On glass the native layer blends it over the
+// real page, so guessing what is behind the popup would leave light or dark specks on corners.
+function resolveOverlayEdge(cs) {
   if ((parseFloat(cs.borderBottomWidth) || 0) <= 0) return null;
   const b = parseCssRgba(cs.borderBottomColor);
   if (!b || b[3] <= 0.01) return null;
-  let [r, g, bl, a] = b;
-  if (a < 0.995) {
-    const bg = parseCssRgba(cs.backgroundColor);
-    if (!bg || bg[3] <= 0.01) return null;
-    let [sr, sg, sb, sa] = bg;
-    if (sa < 0.995) {
-      const base = effectiveTheme() === 'light' ? 245 : 20;
-      sr = sr * sa + base * (1 - sa);
-      sg = sg * sa + base * (1 - sa);
-      sb = sb * sa + base * (1 - sa);
-    }
-    r = r * a + sr * (1 - a);
-    g = g * a + sg * (1 - a);
-    bl = bl * a + sb * (1 - a);
-  }
-  const ri = Math.max(0, Math.min(255, Math.round(r)));
-  const gi = Math.max(0, Math.min(255, Math.round(g)));
-  const bi = Math.max(0, Math.min(255, Math.round(bl)));
-  return (ri << 16) | (gi << 8) | bi;
+  const bg = parseCssRgba(cs.backgroundColor) || [0, 0, 0, 0];
+  if (b[3] < 0.995 && bg[3] <= 0.01) return null;
+  const under = (1 - b[3]) * bg[3];
+  // backdrop brightness() dims the page just like that much black over it.
+  const dim = Math.min(1, parseFloat((cs.backdropFilter || '').match(/brightness\(([\d.]+)\)/)?.[1] ?? 1));
+  const alpha = 1 - (1 - b[3]) * (1 - bg[3]) * dim;
+  const [r, g, bl] = [0, 1, 2].map(i => Math.round((b[i] * b[3] + bg[i] * under) / alpha));
+  return { rgb: (r << 16) | (g << 8) | bl, alpha };
 }
 function computeOverlayCornerAlpha(el, cs, runningAnims) {
   if (!runningAnims.length) return 255;
@@ -7688,8 +7706,12 @@ function setChromeOverlayForEl(owner, el, opts = {}) {
   const radius = opts.radius !== undefined
     ? opts.radius
     : (parseFloat(cs.borderBottomLeftRadius) || parseFloat(cs.borderTopLeftRadius) || 0);
-  const border_rgb = resolveOverlayBorderRgb(cs);
-  setChromeOverlay(owner, { x, y, width, height, radius, flat_top: !!opts.flatTop, border_rgb, corner_alpha });
+  const edge = resolveOverlayEdge(cs);
+  setChromeOverlay(owner, {
+    x, y, width, height, radius, flat_top: !!opts.flatTop,
+    border_rgb: edge && edge.rgb,
+    corner_alpha: Math.round(corner_alpha * (edge ? edge.alpha : 1)),
+  });
   if (GLASS_BLUR_OWNERS.has(owner)) {
     const isAnchoredWs = owner !== 'workspace-switcher'
       || !!el.closest('#ws-switcher-modal')?.classList.contains('anchored');
@@ -18890,7 +18912,9 @@ function flashDownloadReview() {
 // Only chrome can dispatch DownloadMedia. The player supplies position and a
 // short-lived reference, never markup, commands, paths or executable names.
 const mediaButton = document.getElementById('media-download');
+const mediaFace = mediaButton.querySelector('.media-face');
 let mediaCandidate = null, mediaLeaveTimer, mediaNoticeTimer;
+let mediaRect = null, mediaEdgeRaf = 0;
 let mediaBounds = null, mediaContentLeft = 0, mediaHandoff = false;
 const mediaList = document.getElementById('media-choices');
 const mediaListButton = document.getElementById('dl-media-btn');
@@ -19031,14 +19055,31 @@ function positionMediaDownload() {
   if (right - mediaContentLeft < 44 || mediaBounds.width * zoom < 44 || y < 0 || y + 28 > limit) {
     return hideMediaDownload();
   }
-  const x = right - 28 - 12;
-  mediaButton.style.left = x + 'px';
-  mediaButton.style.top = y + 'px';
+  // Land on whole device pixels, or the native clip trims the circle unevenly.
+  const snap = (v, origin) => Math.round((origin + v) * devicePixelRatio) / devicePixelRatio;
+  const left = snap(right - 28 - 12, area.left), topPx = snap(y, area.top);
+  mediaButton.style.left = left - area.left + 'px';
+  mediaButton.style.top = topPx - area.top + 'px';
   mediaButton.hidden = false;
-  // Use the same coordinates for the native hit region without forcing a
-  // second layout after moving the button. Only the inner face is animated.
-  setChromeOverlay('media-download', {x:area.left + x, y:area.top + y, width:28, height:28, radius:14});
+  // Use the same coordinates for the native hit region. Only the inner face is animated.
+  mediaRect = {x:left, y:topPx, width:28, height:28, radius:14};
+  syncMediaOverlay();
 }
+// The native layer paints the smooth rim, so it follows the face color and opacity
+// frame by frame and steps aside while the face is scaled.
+function syncMediaOverlay() {
+  cancelAnimationFrame(mediaEdgeRaf);
+  if (mediaButton.hidden) return;
+  const cs = getComputedStyle(mediaFace), anims = mediaFace.getAnimations();
+  const [r, g, b, a] = parseCssRgba(cs.backgroundColor).map((v, i) => i < 3 ? Math.round(v) : v);
+  setChromeOverlay('media-download', {
+    ...mediaRect,
+    border_rgb: (r << 16) | (g << 8) | b,
+    corner_alpha: Math.round(computeOverlayCornerAlpha(mediaFace, cs, [mediaFace]) * a),
+  });
+  if (anims.length) mediaEdgeRaf = requestAnimationFrame(syncMediaOverlay);
+}
+for (const ev of ['transitionrun', 'pointerenter', 'focus', 'blur']) mediaButton.addEventListener(ev, syncMediaOverlay);
 function showMediaDownload(tabId, hover, idm) {
   if (tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
   clearTimeout(mediaLeaveTimer);
