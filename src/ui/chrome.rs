@@ -638,6 +638,7 @@ mod tests {
             "html.transparent-glass #horizontal-tabs{",
             "html.transparent-glass:not(.workspace-glow) #horizontal-tabs{",
             "html.transparent-glass #toolbar{",
+            "html.transparent-glass #horizontal-tab-list .tab-item.active{--chrome-bg:var(--glass-tab-lift);background:linear-gradient(var(--glass-tab-sheen),var(--glass-tab-lift) 85%)}",
             "html.transparent-glass #sidebar{",
             "html.transparent-glass #ai-sidebar,",
             "--ai-text:var(--glass-text);",
@@ -660,9 +661,11 @@ mod tests {
             r#"#popup-blur-stage[data-source="chrome"] .popup-blur-tile{"#,
             "scheduleChromeBlurPreWarm",
             "html.transparent-glass #address-bar.suggestions-open,",
-            "html.transparent-glass #url-suggestions{",
+            "html.transparent-glass :is(#url-suggestions,#newtab-suggestions){",
             "#context-menu,#ctx-menu,#sb-ws-popover",
             "'suggestions'",
+            "backdrop-filter:blur(28px) saturate(170%) brightness(.55);",
+            r#"html.transparent-glass:not([data-theme="light"]) .hist-panel-fav:has(img){color:transparent}"#,
             "GLASS_BLUR_OWNERS",
             "syncPopupBlurStage",
             "const glass = !!ap.transparent_glass && !!state.glass_active;",
@@ -693,12 +696,8 @@ mod tests {
         );
 
         assert!(
-            !html.contains("if (!bg || bg[3] < 0.995) return null;"),
-            "resolveOverlayBorderRgb must not drop semi-transparent glass popups"
-        );
-        assert!(
-            html.contains("if (!bg || bg[3] <= 0.01) return null;"),
-            "resolveOverlayBorderRgb must handle semi-transparent glass backgrounds"
+            html.contains("corner_alpha: Math.round(corner_alpha * (edge ? edge.alpha : 1)),"),
+            "popup corners must blend over the real page at the popup's own opacity"
         );
 
         let content_area_pos = html

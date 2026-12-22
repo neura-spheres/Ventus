@@ -770,8 +770,8 @@
                 }
                 popups.clear();
                 close_chrome_controller(&chrome);
-                drop(normal_ubol.probe.take());
-                drop(incognito_ubol.probe.take());
+                normal_ubol.close_pages();
+                incognito_ubol.close_pages();
                 #[cfg(windows)]
                 legacy_hosts.clear();
                 shutdown_webview2(
@@ -1130,8 +1130,8 @@
                 }
                 popups.clear();
                 close_chrome_controller(&chrome);
-                drop(normal_ubol.probe.take());
-                drop(incognito_ubol.probe.take());
+                normal_ubol.close_pages();
+                incognito_ubol.close_pages();
                 #[cfg(windows)]
                 legacy_hosts.clear();
                 shutdown_webview2(
@@ -2032,6 +2032,16 @@
                     }
                     return;
                 }
+                if let AppEvent::BlockedCount { tab_id, incognito, count } = &app_event {
+                    let gate = if *incognito { &mut incognito_ubol } else { &mut normal_ubol };
+                    gate.count_asked = None;
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.setBlockedCount({},{})",
+                        serde_json::json!(tab_id),
+                        serde_json::json!(count)
+                    ));
+                    return;
+                }
                 if let AppEvent::UbolDisabled { generation, incognito } = &app_event {
                     let gate = if *incognito { &mut incognito_ubol } else { &mut normal_ubol };
                     if finish_ubol_disable(gate, *generation) {
@@ -2567,6 +2577,7 @@
                             | TabAction::ContentScript(_)
                             | TabAction::ContentScriptOnTab { .. }
                             | TabAction::SetTabMuted { .. }
+                            | TabAction::ReadBlockedCount { .. }
                             | TabAction::ReadClipboardForOmnibox
                             | TabAction::WriteClipboardText(_)
                             | TabAction::EditPageText { .. }
@@ -2992,6 +3003,23 @@
                         TabAction::ContentScriptOnTab { tab_id, js } => {
                             if let Some(wv) = content_views.get(&tab_id) {
                                 eval_page(wv, &js);
+                            }
+                        }
+                        TabAction::ReadBlockedCount { tab_id } => {
+                            let incognito = state.tab_manager.tab_is_incognito(&tab_id);
+                            let gate = if incognito { &mut incognito_ubol } else { &mut normal_ubol };
+                            let context = if incognito { incognito_web_context.as_mut() } else { content_web_context.as_mut() };
+                            if let (false, Some(true), Some(dir), Some(context), Some(url)) = (
+                                gate.running,
+                                gate.enabled,
+                                ubol_dir.as_deref(),
+                                context,
+                                content_views.get(&tab_id).and_then(|wv| wv.url().ok()),
+                            ) {
+                                let id = browser::extensions::expected_ubol_id(dir);
+                                if let Err(error) = ask_blocked_count(gate, &window, context, &id, &tab_id, &url, incognito, &proxy_main) {
+                                    tracing::warn!(target: "ventus::ubol", %error, "ubol: blocked count unavailable");
+                                }
                             }
                         }
                         TabAction::SetTabMuted { tab_id, muted } => {
@@ -3617,8 +3645,8 @@
                                 // flush its cookie DB and exit, releasing the profile lock before
                                 // the relaunched instance claims it.
                                 close_chrome_controller(&chrome);
-                                drop(normal_ubol.probe.take());
-                                drop(incognito_ubol.probe.take());
+                                normal_ubol.close_pages();
+                                incognito_ubol.close_pages();
                                 #[cfg(windows)]
                                 legacy_hosts.clear();
                                 shutdown_webview2(
@@ -3704,8 +3732,8 @@
                             }
                             popups.clear();
                             close_chrome_controller(&chrome);
-                            drop(normal_ubol.probe.take());
-                            drop(incognito_ubol.probe.take());
+                            normal_ubol.close_pages();
+                            incognito_ubol.close_pages();
                             #[cfg(windows)]
                             legacy_hosts.clear();
                             shutdown_webview2(
@@ -4098,6 +4126,13 @@
                                 state.settings.privacy.https_only,
                             );
                         }
+                    }
+                    // A private session ends with its last page. The hidden count page must not
+                    // outlive it, or cookies and logins carry over to the next private tab.
+                    if incognito_ubol.counter.is_some()
+                        && !content_views.keys().any(|id| state.tab_manager.tab_is_incognito(id))
+                    {
+                        incognito_ubol.close_pages();
                     }
                     let current_active = state.tab_manager.active_tab_id.clone();
                     if current_active != last_active_tab_id {
@@ -4793,8 +4828,8 @@
                 }
                 popups.clear();
                 close_chrome_controller(&chrome);
-                drop(normal_ubol.probe.take());
-                drop(incognito_ubol.probe.take());
+                normal_ubol.close_pages();
+                incognito_ubol.close_pages();
                 #[cfg(windows)]
                 legacy_hosts.clear();
                 shutdown_webview2(

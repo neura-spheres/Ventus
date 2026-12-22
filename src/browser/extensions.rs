@@ -418,7 +418,7 @@ fn unpacked_id(dir: &Path) -> String {
 /// ID stays identical across profile, program, portable, and dev folders; falls back to the
 /// path-based unpacked ID if `"key"` is absent.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn expected_ubol_id(dir: &Path) -> String {
+pub fn expected_ubol_id(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("manifest.json"))
         .ok()
         .and_then(|text| manifest_key_id(&text))
@@ -468,6 +468,12 @@ mod tests {
             key, PINNED_UBOL_MANIFEST_KEY,
             "assets/extensions/ubol/manifest.json \"key\" drifted from PINNED_UBOL_MANIFEST_KEY; \
              keep the exact pinned key across uBOL updates so user profiles keep one stable extension ID"
+        );
+        assert!(
+            parsed["permissions"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|p| p == "declarativeNetRequestFeedback")),
+            "re-add \"declarativeNetRequestFeedback\" to the uBOL manifest: the shield popup reads the blocked count with it"
         );
 
         let der = base64::engine::general_purpose::STANDARD

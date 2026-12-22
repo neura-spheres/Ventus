@@ -183,8 +183,6 @@ pub struct AppState {
     pub ad_block_engine: AdBlockEngine,
     pub fingerprint_seed: String,
     pub incognito_fingerprint_seed: String,
-    /// Element kill count reported by the init script for the currently active page.
-    pub adblock_page_kills: u32,
     /// Cached DB data — refreshed only when the underlying data changes.
     /// Avoids 3 SQLite queries on every push_state_to_chrome call.
     pub cached_search_engines: Vec<crate::browser::search_engine::SearchEngine>,
@@ -525,7 +523,6 @@ impl AppState {
             ad_block_engine: AdBlockEngine::new(ad_block_enabled, &ad_block_exceptions),
             fingerprint_seed,
             incognito_fingerprint_seed: uuid::Uuid::new_v4().to_string(),
-            adblock_page_kills: 0,
             cached_search_engines,
             search_engines_data_version: None,
             cached_bookmarks,
@@ -914,7 +911,6 @@ impl AppState {
             ad_blocker_active: bool,
             ad_blocker_site_excepted: bool,
             ad_blocker_builtin_excepted: bool,
-            ad_blocker_kills: u32,
             requested_permissions: &'a HashMap<String, BTreeSet<String>>,
             untranslatable_hosts: &'a HashSet<String>,
             translatable_hosts: &'a HashSet<String>,
@@ -981,7 +977,6 @@ impl AppState {
             ad_blocker_active,
             ad_blocker_site_excepted,
             ad_blocker_builtin_excepted,
-            ad_blocker_kills: self.adblock_page_kills,
             requested_permissions: &self.requested_permissions,
             untranslatable_hosts: &self.untranslatable_hosts,
             translatable_hosts: &self.translatable_hosts,
@@ -1075,6 +1070,9 @@ pub enum TabAction {
         tab_id: String,
         editor_id: String,
         action: PageTextEdit,
+    },
+    ReadBlockedCount {
+        tab_id: String,
     },
     ReloadContent {
         tab_id: String,
@@ -2117,11 +2115,11 @@ pub fn handle_chrome_command(
             state.push_state_to_chrome(chrome);
             Some(TabAction::RebuildContent { tab_id, url })
         }
-        ChromeCommand::AdBlockStats { killed } => {
-            state.adblock_page_kills = killed;
-            state.push_state_to_chrome(chrome);
-            None
-        }
+        ChromeCommand::GetBlockedCount => state
+            .tab_manager
+            .active_tab_id
+            .clone()
+            .map(|tab_id| TabAction::ReadBlockedCount { tab_id }),
         ChromeCommand::OpenSettings => {
             state.chrome_overlay_open = true;
             if state.refresh_ai_key_status() {
@@ -4724,7 +4722,6 @@ fn report_context(state: &AppState) -> String {
         },
         "privacy": {
             "ad_blocker": state.settings.privacy.ad_blocker_enabled,
-            "ad_blocker_kills": state.adblock_page_kills,
             "https_only": state.settings.privacy.https_only,
             "strict_permissions": state.settings.privacy.strict_permissions,
             "fingerprint_protection": state.settings.privacy.fingerprint_protection,
@@ -5199,9 +5196,6 @@ pub fn handle_app_event_inner(
             None
         }
         AppEvent::ContentNav { tab_id, url, title } => {
-            if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
-                state.adblock_page_kills = 0;
-            }
             let was_loading = state
                 .tab_manager
                 .get_tab(&tab_id)

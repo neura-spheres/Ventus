@@ -36,5 +36,6 @@ This patch is local. The already-published GitHub v1.0.39 artifacts have not bee
 
 - Bundled uBOL is now the official `uBOLite_2026.1122.1948.chromium.zip` (SHA-256 `7cd72ae78fe6fa007193de633d2dec085a0da50f53283e821918a77978d105fb`).
 - Site exceptions are written to uBOL's no-filtering list. The extension is disabled only by the global setting.
+- The bundle has one local change: `declarativeNetRequestFeedback` in `manifest.json`, so the shield can show the blocked count. Re-add it after every uBOL update; a Rust test checks it.
 - A disabled extension is removed and reinstalled when turned back on, because its worker otherwise never answers.
 - After a failed start, pages load immediately and retries run in the background. Finished pages are not stopped or reloaded.
