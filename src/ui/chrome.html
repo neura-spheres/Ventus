@@ -1015,9 +1015,9 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .site-pop-icon.secure{color:var(--success)}
 .site-pop-icon.warn{color:var(--warning)}
 .site-pop-icon.info{color:var(--accent)}
-.site-pop-main{display:flex;flex-direction:column;gap:1px;min-width:0}
-.site-pop-label{font-size:12.5px;font-weight:550;letter-spacing:-0.01em;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.site-pop-sub{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-pop-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.site-pop-label{font-size:12.5px;line-height:15px;font-weight:550;letter-spacing:-0.01em;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-pop-sub{font-size:11px;line-height:14px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .site-pop-divider{height:1px;background:var(--border-subtle);margin:2px 0}
 .site-perm-select{min-width:96px}
 .site-pop-action{border:none;background:transparent;color:var(--accent);font-size:12px;font-weight:500;cursor:pointer;padding:5px 8px;border-radius:6px;white-space:nowrap}
@@ -2380,7 +2380,7 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 #settings-overlay.open{display:flex}
 #settings-panel{
   background:var(--modal-bg);border:1px solid var(--modal-border);
-  border-radius:20px;width:min(840px,calc(100vw - 32px));max-height:88vh;
+  border-radius:20px;width:min(840px,calc(100vw - 32px));height:min(760px,88vh);
   display:flex;
   box-shadow:var(--modal-shadow);
   overflow:hidden;
@@ -5316,7 +5316,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
     </button>
   </div>
   <button class="tb-btn" id="btn-more" onclick="toggleMoreMenu(event)" title="More options" aria-haspopup="true">
-    <span id="more-btn-dots"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.2" fill="currentColor" stroke="none"/></svg></span>
+    <span id="more-btn-dots"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="18" r="1.5" fill="currentColor" stroke="none"/></svg></span>
     <img id="more-btn-avatar" alt="">
     <span id="more-btn-badge"></span>
   </button>
@@ -10771,7 +10771,6 @@ function applyTheme() {
   if (sig === _lastThemeSig) return;
   _lastThemeSig = sig;
   abRgb = '';
-  _abBarBgCacheKey = '';
   document.documentElement.setAttribute('data-theme', theme);
   document.documentElement.classList.toggle('reduce-motion', rm);
   document.documentElement.classList.toggle('workspace-glow', wsGlow);
@@ -12170,18 +12169,6 @@ function abDistAt(p, laps) {
   const span = t.c[lo + 1] - t.c[lo] || 1;
   return whole * p.total + (lo + (target - t.c[lo]) / span) * t.ds;
 }
-// The bar's current fill (it changes on focus), used to pre-blend the comet's colours.
-let _abBarBgCacheKey = '';
-let _abBarBgCacheVal = [18, 18, 18];
-function abBarRgb(bar) {
-  const key = `${document.documentElement.getAttribute('data-theme') || ''}|${bar.matches(':focus-within') ? 1 : 0}`;
-  if (key === _abBarBgCacheKey) return _abBarBgCacheVal;
-  const m = getComputedStyle(bar).backgroundColor.match(/rgba?\(([^)]+)\)/);
-  const parts = m ? m[1].split(',').map(x => parseFloat(x)) : [18, 18, 18];
-  _abBarBgCacheKey = key;
-  _abBarBgCacheVal = parts.slice(0, 3);
-  return _abBarBgCacheVal;
-}
 function abRingRgb() {
   const v = getComputedStyle(document.documentElement).getPropertyValue('--load-ring');
   const m = v.match(/rgba?\(([^)]+)\)/);
@@ -12215,29 +12202,25 @@ function addressLoadFrame(now) {
   ctx.stroke();
   if (still) { abRaf = 0; return; }
 
-  // Comet: the tail brightens along an ease curve into the head. Each piece is drawn as a
-  // solid colour already blended with the bar's background, so pieces can overlap: with
-  // transparent pieces the joins show as seams or a bright ripple.
+  // Comet: the tail brightens along an ease curve into the head. Each piece first erases what
+  // is under it, so overlapping see-through pieces leave no bright joins on any background.
   const headLaps = (now - abStart) / AB_LAP_MS;
-  const ring = rgb.split(',').map(Number);
-  const r0 = ring[0], r1 = ring[1], r2 = ring[2];
-  const bg = abBarRgb(bar);
-  const b0 = bg[0], b1 = bg[1], b2 = bg[2];
   ctx.lineCap = 'round';
   for (let i = 0; i < AB_SEGMENTS; i++) {
     const t0 = i / AB_SEGMENTS, t1 = (i + 1) / AB_SEGMENTS;
     const u0 = headLaps - AB_TAIL_LAPS * (1 - t0), u1 = headLaps - AB_TAIL_LAPS * (1 - t1);
     // Starts at the track's brightness, so the tail's end melts into the track.
     const a = AB_TRACK_ALPHA + (t1 * t1) * (AB_HEAD_ALPHA - AB_TRACK_ALPHA);
-    const cr = Math.round(b0 + (r0 - b0) * a);
-    const cg = Math.round(b1 + (r1 - b1) * a);
-    const cb = Math.round(b2 + (r2 - b2) * a);
-    ctx.strokeStyle = `rgb(${cr},${cg},${cb})`;
     ctx.beginPath();
     for (let k = 0; k <= 4; k++) {
       const [x, y] = abPoint(p, abDistAt(p, u0 + (u1 - u0) * k / 4));
       if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     }
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = '#000';
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = `rgba(${rgb},${a})`;
     ctx.stroke();
   }
 
