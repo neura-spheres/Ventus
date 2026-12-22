@@ -638,6 +638,7 @@ mod tests {
             "html.transparent-glass #horizontal-tabs{",
             "html.transparent-glass:not(.workspace-glow) #horizontal-tabs{",
             "html.transparent-glass #toolbar{",
+            "html.transparent-glass #horizontal-tab-list .tab-item.active{--chrome-bg:var(--glass-tab-lift);background:linear-gradient(var(--glass-tab-sheen),var(--glass-tab-lift) 85%)}",
             "html.transparent-glass #sidebar{",
             "html.transparent-glass #ai-sidebar,",
             "--ai-text:var(--glass-text);",

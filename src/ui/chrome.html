@@ -414,12 +414,12 @@ html:not(.workspace-glow) .horizontal-workspace-btn:is(:hover,.menu-open){backgr
   transition:transform .18s cubic-bezier(.2,.8,.25,1),opacity .14s ease,width .2s cubic-bezier(.2,.75,.25,1),flex-basis .2s cubic-bezier(.2,.75,.25,1),background var(--transition),border-color var(--transition),box-shadow var(--transition);
 }
 #horizontal-tab-list .tab-item:hover{background:var(--soft-btn-bg)}
-#horizontal-tab-list .tab-item:not(.active):has(+ .tab-item:not(.active))::after{
-  content:'';position:absolute;top:8px;right:-2px;width:1px;height:14px;
+#horizontal-tab-list .tab-item:not(.active):has(+ :is(.tab-item:not(.active),.horizontal-new-tab))::after{
+  content:'';position:absolute;top:calc(50% - 7px);right:-2px;width:1px;height:14px;
   border-radius:1px;background:rgba(255,255,255,0.20);pointer-events:none;
   transition:opacity var(--transition);
 }
-[data-theme="light"] #horizontal-tab-list .tab-item:not(.active):has(+ .tab-item:not(.active))::after{
+[data-theme="light"] #horizontal-tab-list .tab-item:not(.active):has(+ :is(.tab-item:not(.active),.horizontal-new-tab))::after{
   background:rgba(0,0,0,0.22);
 }
 #horizontal-tab-list .tab-info{display:flex;align-items:center;min-width:0}
@@ -4914,9 +4914,10 @@ html.transparent-glass{
   --glass-sidebar-bg:rgba(10,12,16,0.22);
   --glass-newtab-bg:rgba(8,10,14,0.14);
   --glass-border:rgba(255,255,255,0.10);
-  --glass-active-tab:rgba(255,255,255,0.13);
-  --glass-active-tab-border:rgba(255,255,255,0.15);
-  --glass-active-tab-shadow:inset 0 1px 0 rgba(255,255,255,0.15),0 1px 3px rgba(0,0,0,0.18);
+  --glass-tab-lift:rgba(255,255,255,0.075);
+  --glass-tab-sheen:rgba(255,255,255,0.17);
+  --glass-tab-edge:rgba(255,255,255,0.22);
+  --glass-tab-idle:rgba(255,255,255,0.62);
   --glass-address-bg:rgba(0,0,0,0.28);
   --glass-address-border:rgba(255,255,255,0.12);
   --glass-popup-bg:rgba(26,26,30,0.74);
@@ -4934,9 +4935,10 @@ html.transparent-glass[data-theme="light"]{
   --glass-sidebar-bg:rgba(255,255,255,0.24);
   --glass-newtab-bg:rgba(255,255,255,0.16);
   --glass-border:rgba(0,0,0,0.09);
-  --glass-active-tab:rgba(255,255,255,0.58);
-  --glass-active-tab-border:rgba(255,255,255,0.70);
-  --glass-active-tab-shadow:0 1px 4px rgba(0,0,0,0.08);
+  --glass-tab-lift:rgba(255,255,255,0.62);
+  --glass-tab-sheen:rgba(255,255,255,0.88);
+  --glass-tab-edge:#ffffff;
+  --glass-tab-idle:rgba(15,15,18,0.62);
   --glass-address-bg:rgba(255,255,255,0.56);
   --glass-address-border:rgba(0,0,0,0.10);
   --glass-popup-bg:rgba(249,249,252,0.80);
@@ -4992,21 +4994,23 @@ html.transparent-glass #horizontal-tabs{
 html.transparent-glass:not(.workspace-glow) #horizontal-tabs{
   background:var(--horizontal-tabs-bg);
 }
-html.transparent-glass #horizontal-tab-list .tab-item.active{
-  height:30px;min-height:30px;margin-bottom:4px;padding-bottom:0;
-  border-radius:8px;background:var(--glass-active-tab);
-  border:1px solid var(--glass-active-tab-border);
-  box-shadow:var(--glass-active-tab-shadow);
-}
-html.transparent-glass #horizontal-tab-list .tab-item.active::before,
-html.transparent-glass #horizontal-tab-list .tab-item.active::after{
-  display:none;
-}
-html.transparent-glass #app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item.active{
-  height:24px;min-height:24px;margin-bottom:3px;padding-bottom:0;border-radius:7px;
-}
 html.transparent-glass #toolbar{
   background:var(--glass-toolbar-bg);
+}
+/* The tab strip is see-through too, so the active tab only adds the lift, while the toolbar
+   repeats the strip color under the same lift. Both then match at any glass opacity. */
+html.transparent-glass #app.tabs-horizontal :is(#toolbar,#bookmarks-bar){
+  background:linear-gradient(var(--glass-tab-lift),var(--glass-tab-lift)),color-mix(in srgb,var(--ws-color) 12%,var(--horizontal-tabs-bg));
+}
+html.transparent-glass:not(.workspace-glow) #app.tabs-horizontal :is(#toolbar,#bookmarks-bar){
+  background:linear-gradient(var(--glass-tab-lift),var(--glass-tab-lift)),var(--horizontal-tabs-bg);
+}
+/* Light catches the top of the glass and fades back to the lift before the toolbar seam. */
+html.transparent-glass #horizontal-tab-list .tab-item.active{--chrome-bg:var(--glass-tab-lift);background:linear-gradient(var(--glass-tab-sheen),var(--glass-tab-lift) 85%)}
+html.transparent-glass #horizontal-tab-list .tab-item.active:not(.dz-line):not(.dz-line-end){box-shadow:inset 0 1px 0 var(--glass-tab-edge)}
+html.transparent-glass #horizontal-tab-list .tab-item:not(.active) .tab-title{color:var(--glass-tab-idle)}
+html.transparent-glass:not(.workspace-glow) .horizontal-workspace-btn:not(:hover):not(.menu-open){
+  border-color:transparent;background:transparent;
 }
 html.transparent-glass #address-bar:not(:focus-within):not(.suggestions-open){
   --address-fill:var(--glass-address-bg);
