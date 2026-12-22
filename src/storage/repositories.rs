@@ -1121,6 +1121,9 @@ fn download_status_from_str(status: &str) -> DownloadStatus {
 }
 
 pub fn save_download(conn: &Connection, download: &Download) -> Result<()> {
+    if download.incognito {
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO downloads(id, url, filename, local_path, mime_type, total_bytes, received_bytes, status, started_at, completed_at)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
@@ -1170,6 +1173,7 @@ pub fn list_downloads(conn: &Connection, limit: usize) -> Result<Vec<Download>> 
             status: download_status_from_str(&status),
             started_at: row.get(8)?,
             completed_at: row.get(9)?,
+            incognito: false,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

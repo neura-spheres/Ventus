@@ -8931,6 +8931,7 @@ window.__neura = {
   applyClipboardPaste(text) { applyClipboardPaste(text); },
   setAiSessions(list) { setAiSessions(list); },
   showAiConversation(messages) { showAiConversation(messages); },
+  swapAiConversation(messages) { swapAiConversation(messages); },
   setAiAttachments(items) { setAiAttachments(items); },
   attachmentsSent() { setAiAttachments([]); },
   spotlightAiChunk(text, done) {
@@ -8944,7 +8945,8 @@ window.__neura = {
       tspAiHistory.push({role: 'user', content: turn.q});
       tspAiHistory.push({role: 'assistant', content: turn.a});
       renderTspAiThread();
-      if (tspAiSessionId && turn.a && turn.a.trim()) {
+      // Where it was asked: the workspace may already be changing when the answer ends.
+      if (tspAiSessionId && !turn.incognito && turn.a && turn.a.trim()) {
         send('SaveSpotlightChat', {session_id: tspAiSessionId, title: tspAiTitle || turn.q, query: turn.q, answer: turn.a});
       }
       const fu = document.getElementById('tsp-ai-followup');
@@ -16356,13 +16358,16 @@ function scrollAiToBottom() {
   const msgs = document.getElementById('ai-messages');
   msgs.scrollTop = msgs.scrollHeight;
 }
-function aiClear() {
+function emptyAiChat() {
   document.getElementById('ai-messages').innerHTML = '<div class="ai-empty"></div>';
   const sidebar = document.getElementById('ai-sidebar');
   if (sidebar) sidebar.classList.remove('ai-chatting');
   resetAiStreamState();
   finishAiBusy();
   setAiAttachments([]);
+}
+function aiClear() {
+  emptyAiChat();
   send('AiClearChat');
 }
 
@@ -16454,10 +16459,23 @@ function showAiConversation(messages) {
   resetAiStreamState();
   finishAiBusy();
   startAiChat();
+  addAiMessages(messages);
+}
+function addAiMessages(messages) {
   (Array.isArray(messages) ? messages : []).forEach(m => {
     addAiMessage(m.role === 'assistant' ? 'assistant' : 'user', m.content || '', m.attachments || []);
   });
   scrollAiToBottom();
+}
+// Incognito has its own chat. Moving in or out of it shows the other one without opening the sidebar.
+function swapAiConversation(messages) {
+  if (tspAiMode) tspExitAiMode();
+  closeAiHistory();
+  emptyAiChat();
+  document.getElementById('ai-input').value = '';
+  if (!messages.length) return;
+  startAiChat();
+  addAiMessages(messages);
 }
 
 // ============================================================
@@ -17059,7 +17077,7 @@ function tspAiAsk(query) {
   const q = (query || '').trim();
   if (!q) return;
   const history = tspAiHistory.slice();   // prior turns become the model's context
-  tspAiTurns.push({q, a: '', done: false, model: spotlightAiModelLabel(), time: formatNowTime()});
+  tspAiTurns.push({q, a: '', done: false, incognito: isIncognitoWorkspace(), model: spotlightAiModelLabel(), time: formatNowTime()});
   tspAiStreaming = true;
   renderTspAiThread();
   send('SpotlightAiQuery', {text: q, history});

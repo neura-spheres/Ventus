@@ -904,22 +904,20 @@ pub fn run() {
     let initial_layout =
         AppLayout::calculate(win_size, window.scale_factor(), &state, &layout_config);
 
-    // Incognito tabs get their own ephemeral data directory that is wiped on every startup,
-    // so cookies, cache, and localStorage never persist across sessions.
-    // New windows use a per-process incognito dir so concurrent windows don't wipe each other.
-    let incognito_data_dir = if new_window {
-        data_dir.join(format!("incognito_session_{}", std::process::id()))
-    } else {
-        data_dir.join("incognito_session")
-    };
-    trash_incognito_dir(&incognito_data_dir);
-    sweep_incognito_trash(&data_dir);
+    // Incognito tabs get their own data directory, so cookies, cache, and localStorage never
+    // persist across sessions. Folders a crashed window left behind go now.
+    let mut incognito_data_dir = new_incognito_dir(&data_dir, &state.settings);
+    #[cfg(windows)]
+    {
+        let data_dir = data_dir.clone();
+        std::thread::spawn(move || {
+            for dir in dead_incognito_dirs(&data_dir, !new_window, process_running) {
+                remove_incognito_dir(&dir, Duration::ZERO);
+            }
+        });
+    }
     // Off the UI thread: Credential Manager calls can be slow.
     std::thread::spawn(crate::storage::keychain::migrate_fallback_api_keys);
-    std::fs::create_dir_all(&incognito_data_dir).ok();
-    encrypt_app_storage(&incognito_data_dir);
-    #[cfg(windows)]
-    sync_webview_secure_dns_prefs(&incognito_data_dir, &state.settings);
     let mut incognito_web_context = Some(wry::WebContext::new(Some(incognito_data_dir.clone())));
 
     let mut content_views: HashMap<String, WebView> = HashMap::new();
@@ -1074,18 +1072,6 @@ pub fn run() {
             &mut load_watch_next,
         );
     }
-    // Apply screenshot protection immediately if the initial workspace is incognito.
-    #[cfg(windows)]
-    {
-        let is_incog = state
-            .tab_manager
-            .active_workspace()
-            .map(|w| w.is_incognito)
-            .unwrap_or(false);
-        let allow_ss = state.settings.dev.enabled && state.settings.dev.allow_incognito_screenshot;
-        set_screenshot_protection(window.hwnd() as isize, is_incog && !allow_ss);
-    }
-
     // Clipboard writes must name a real owner window before EmptyClipboard.
     #[cfg(windows)]
     let clipboard_owner = window.hwnd() as isize;
@@ -1096,9 +1082,11 @@ pub fn run() {
     #[cfg(windows)]
     spawn_edge_watch(window.hwnd() as isize, edge_watch.clone(), proxy.clone());
     let ai_generation = Arc::new(AtomicUsize::new(0));
+    let spotlight_generation = Arc::new(AtomicUsize::new(0));
     let mut agent_paused = false;
     let mut held_agent_request: Option<AgentRequest> = None;
     let mut agent_approval: Option<String> = None;
+    let mut incognito_open = state.tab_manager.has_incognito();
     let mut chrome_shown = true;
     let mut chrome_ready_done = false;
     let mut browser_relaunching = false;

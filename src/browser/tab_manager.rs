@@ -9,7 +9,8 @@ pub struct TabManager {
     pub active_workspace_id: String,
     pub tabs: Vec<Tab>,
     pub active_tab_id: Option<String>,
-    pub closed_tab_urls: VecDeque<String>,
+    /// Addresses of closed tabs, newest first: `[normal, incognito]`.
+    pub closed_tabs: [VecDeque<String>; 2],
 }
 
 impl TabManager {
@@ -24,7 +25,7 @@ impl TabManager {
             active_workspace_id: ws_id,
             tabs: vec![initial_tab],
             active_tab_id: Some(tab_id),
-            closed_tab_urls: VecDeque::new(),
+            closed_tabs: Default::default(),
         }
     }
 
@@ -37,6 +38,10 @@ impl TabManager {
             .find(|w| w.id == tab.workspace_id)
             .map(|w| w.is_incognito)
             .unwrap_or(false)
+    }
+
+    pub fn has_incognito(&self) -> bool {
+        self.workspaces.iter().any(|w| w.is_incognito)
     }
 
     pub fn active_workspace(&self) -> Option<&Workspace> {
@@ -189,15 +194,32 @@ impl TabManager {
         self.tabs.last().unwrap()
     }
 
+    /// Opens a page's new window in a workspace that uses the same profile as that page, which may
+    /// be in the background by now. None when its last workspace is gone.
+    pub fn new_tab_in_profile(&mut self, url: &str, incognito: bool) -> Option<&Tab> {
+        if self.active_workspace()?.is_incognito == incognito {
+            return Some(self.new_tab(Some(url)));
+        }
+        let ws_id = self
+            .tabs
+            .iter()
+            .filter(|t| self.tab_is_incognito(&t.id) == incognito)
+            .max_by_key(|t| t.last_active_at)?
+            .workspace_id
+            .clone();
+        self.tabs.push(Tab::new(ws_id, url));
+        self.tabs.last()
+    }
+
     pub fn close_tab(&mut self, id: &str) -> Option<Tab> {
         let pos = self.tabs.iter().position(|t| t.id == id)?;
+        let incognito = self.tab_is_incognito(id);
         let tab = self.tabs.remove(pos);
 
         if !tab.is_neura_page() {
-            self.closed_tab_urls.push_front(tab.url.clone());
-            if self.closed_tab_urls.len() > MAX_CLOSED_TABS {
-                self.closed_tab_urls.pop_back();
-            }
+            let closed = &mut self.closed_tabs[usize::from(incognito)];
+            closed.push_front(tab.url.clone());
+            closed.truncate(MAX_CLOSED_TABS);
         }
 
         let ws_id = self.active_workspace_id.as_str();
@@ -235,8 +257,10 @@ impl TabManager {
         true
     }
 
+    /// The last tab closed in this kind of workspace: Incognito addresses never open outside it.
     pub fn reopen_closed_tab(&mut self) -> Option<String> {
-        self.closed_tab_urls.pop_front()
+        let incognito = self.active_workspace().is_some_and(|w| w.is_incognito);
+        self.closed_tabs[usize::from(incognito)].pop_front()
     }
 
     pub fn sleep_tab(&mut self, id: &str) {
@@ -568,6 +592,52 @@ mod tests {
         let counts = tabs.workspace_tab_counts();
         assert_eq!(counts.get(&main_id), Some(&2));
         assert_eq!(counts.get(&work_id), Some(&2));
+    }
+
+    #[test]
+    fn closed_tabs_reopen_only_in_the_same_kind_of_workspace() {
+        let mut tabs = TabManager::new();
+        let main = tabs.active_workspace_id.clone();
+        let normal = tabs.new_tab(Some("https://normal.test")).id.clone();
+        tabs.close_tab(&normal);
+        let private = tabs.add_workspace("Incognito", true, None).id.clone();
+        tabs.switch_workspace(&private);
+        // More than the list holds: they must not push the normal one out either.
+        for _ in 0..=MAX_CLOSED_TABS {
+            let secret = tabs.new_tab(Some("https://secret.test")).id.clone();
+            tabs.close_tab(&secret);
+        }
+
+        tabs.switch_workspace(&main);
+        assert_eq!(
+            tabs.reopen_closed_tab().as_deref(),
+            Some("https://normal.test")
+        );
+        assert_eq!(tabs.reopen_closed_tab(), None);
+        tabs.switch_workspace(&private);
+        assert_eq!(
+            tabs.reopen_closed_tab().as_deref(),
+            Some("https://secret.test")
+        );
+    }
+
+    #[test]
+    fn new_windows_stay_in_the_profile_that_opened_them() {
+        let mut tabs = TabManager::new();
+        let main = tabs.active_workspace_id.clone();
+        assert!(tabs.new_tab_in_profile("https://gone.test", true).is_none());
+
+        let private = tabs.add_workspace("Incognito", true, None).id.clone();
+        let before = tabs.active_tab_id.clone();
+        let tab = tabs.new_tab_in_profile("https://a.test", true).unwrap();
+        assert_eq!(tab.workspace_id, private);
+        assert_eq!(tabs.active_tab_id, before);
+        assert_eq!(tabs.active_workspace_id, main);
+
+        let tab = tabs.new_tab_in_profile("https://b.test", false).unwrap();
+        assert_eq!(tab.workspace_id, main);
+        let id = tab.id.clone();
+        assert_eq!(tabs.active_tab_id, Some(id));
     }
 
     #[test]

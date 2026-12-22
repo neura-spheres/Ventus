@@ -77,6 +77,27 @@ include!("agent.rs");
 /// call get_page_text), this function reads the page text DIRECTLY before calling the AI,
 /// then sends a single prompt with the page content baked in.  No tool calls, no indirection,
 /// no risk of the AI skipping the tool and returning an empty response.
+/// Tags what an AI run sends with that run. The event loop drops what is still queued once the
+/// run is stopped or replaced, so an answer never lands in another chat.
+struct RunProxy {
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    run: usize,
+    current: Arc<AtomicUsize>,
+}
+
+impl RunProxy {
+    fn send_event(
+        &self,
+        event: AppEvent,
+    ) -> std::result::Result<(), tao::event_loop::EventLoopClosed<AppEvent>> {
+        self.proxy.send_event(AppEvent::AiRun {
+            run: self.run,
+            current: Arc::clone(&self.current),
+            event: Box::new(event),
+        })
+    }
+}
+
 fn handle_ai_quick_action(
     action: String,
     state: &AppState,
@@ -110,7 +131,6 @@ fn handle_ai_quick_action(
     .to_string();
 
     let pending = state.ai_pending_tools.clone();
-    let proxy_task = proxy.clone();
     let model = state.settings.ai.default_model.clone();
     let temperature = state.settings.ai.temperature;
     let max_tokens = state.settings.ai.max_tokens;
@@ -118,6 +138,11 @@ fn handle_ai_quick_action(
     let tab_id = state.tab_manager.active_tab_id.clone().unwrap_or_default();
     let request_generation = ai_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let ai_generation_guard = Arc::clone(ai_generation);
+    let proxy_task = RunProxy {
+        proxy: proxy.clone(),
+        run: request_generation,
+        current: Arc::clone(ai_generation),
+    };
     let provider = prov.provider_id();
     let supports_streaming = prov.supports_streaming();
     tracing::info!(
@@ -133,7 +158,7 @@ fn handle_ai_quick_action(
 
     rt.spawn(async move {
         let started = Instant::now();
-        let mut agent = BrowserAgent::new(tab_id, request_generation, pending, proxy_task.clone());
+        let mut agent = BrowserAgent::new(tab_id, request_generation, pending, proxy_task.proxy.clone());
         let page_text_raw = agent.read_text().await.unwrap_or_default();
         if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
             return;
@@ -782,7 +807,11 @@ fn handle_ai_message(
 
     let target_tab = state.tab_manager.active_tab_id.clone().unwrap_or_default();
     let pending = state.ai_pending_tools.clone();
-    let proxy_agent = proxy.clone();
+    let proxy_agent = RunProxy {
+        proxy: proxy.clone(),
+        run: request_generation,
+        current: Arc::clone(ai_generation),
+    };
     let user_text = if text.trim().is_empty() {
         "Analyze the attached files".to_string()
     } else {
@@ -826,7 +855,7 @@ fn handle_ai_message(
     rt.spawn(async move {
         let started = Instant::now();
 
-        let mut agent = BrowserAgent::new(target_tab, request_generation, pending, proxy_agent.clone());
+        let mut agent = BrowserAgent::new(target_tab, request_generation, pending, proxy_agent.proxy.clone());
         let mut progress = ai::agent_task::TaskProgress::default();
         let mut text_mode = false;
         // Extend long tasks only with an explicit decision every twelve rounds.
@@ -1018,7 +1047,9 @@ fn handle_spotlight_ai_query(
     state: &AppState,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
     rt: &tokio::runtime::Runtime,
+    spotlight_generation: &Arc<AtomicUsize>,
 ) {
+    let run = spotlight_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(prov) = ai::build_provider(&state.settings) else {
         let _ = proxy.send_event(AppEvent::SpotlightAiError {
             message: "Configure an AI provider in Settings → AI Providers."
@@ -1027,7 +1058,11 @@ fn handle_spotlight_ai_query(
         return;
     };
 
-    let proxy_task = proxy.clone();
+    let proxy_task = RunProxy {
+        proxy: proxy.clone(),
+        run,
+        current: Arc::clone(spotlight_generation),
+    };
     let model = state.settings.ai.default_model.clone();
     let provider_id = state.settings.ai.default_provider.clone();
     let temperature = state.settings.ai.temperature;
@@ -1241,7 +1276,7 @@ fn handle_spotlight_ai_query(
 
 /// Stream an already-complete text answer back to the Spotlight UI word-by-word
 /// so it feels like a live response.
-async fn stream_spotlight_text(text: String, proxy: &tao::event_loop::EventLoopProxy<AppEvent>) {
+async fn stream_spotlight_text(text: String, proxy: &RunProxy) {
     let words: Vec<&str> = text.split(' ').collect();
     let chunk_size = 3.max(words.len() / 25);
     let mut i = 0;
