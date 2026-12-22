@@ -19,6 +19,7 @@ test('replacing an uploaded wallpaper with equal-length data refreshes the page'
     customNewtabFontColor: () => '',
     effectiveTheme: () => 'dark',
     applyAppsWallpaper() {},
+    refreshChromeBlurIfIdle() {},
     syncNewtabSettingsUI() {},
     rendered,
   });
