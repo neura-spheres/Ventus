@@ -205,6 +205,30 @@ test('a tab opened from the sidebar has its picture taken before it blurs itself
   assert.deepEqual(s.take(), ['picture', 'blur'], 'without an answer it blurs anyway');
 });
 
+test('a picture does not follow its address into another workspace', async () => {
+  const still = { style: {} };
+  const [kept, late] = await new Function('still', `
+    let _frostShot = null, _frostShotUrl = 'https://a.test/';
+    const state = { active_url: 'https://a.test/', active_tab_id: 't1' }, _frostLive = false, _frostTab = '', sidebarPeeking = false;
+    const window = { innerWidth: 800, innerHeight: 600 }, document = { getElementById: () => still };
+    const getContentViewportRect = () => ({ top: 60, width: 800, height: 540 });
+    const Image = class { decode() { return Promise.resolve(); } };
+    ${cut('function isChromeRenderedPage', 'function shouldUsePopupContentBlur')}
+    ${cut('function sidebarInPicture', 'function setSidebarLive')}
+    ${cut('function forgetSidebarFrostShot', 'function preCapturePopupBlur')}
+    return (async () => {
+      await takeSidebarFrostShot('data:', false);
+      const kept = sidebarFrostShotFits();
+      forgetSidebarFrostShot();
+      await takeSidebarFrostShot('data:', false); // was still on its way
+      return [kept, sidebarFrostShotFits()];
+    })();
+  `)(still);
+  assert.deepEqual([kept, late], [true, false]);
+  assert.equal(still.style.backgroundImage, '');
+  assert.match(html, /if \(wsChanged\) \{\s+forgetSidebarFrostShot\(\);/);
+});
+
 test('every way of closing the sidebar takes the strip along', () => {
   const s = opened();
   s.close();

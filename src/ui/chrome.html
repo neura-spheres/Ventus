@@ -7977,6 +7977,12 @@ function markSidebarClosed() {
   if (!isChromeRenderedPage() || !sidebarFrostShotFits()) scheduleChromeBlurPreWarm(400);
 }
 
+// Normal and Incognito tabs can show the same address, so a picture never leaves its workspace.
+function forgetSidebarFrostShot() {
+  _frostShot = _frostShotUrl = null;
+  document.getElementById('sidebar-still').style.backgroundImage = '';
+}
+
 async function takeSidebarFrostShot(dataUrl, fromChrome) {
   const url = _frostShotUrl;
   const current = () => url === (state.active_url || '') && isChromeRenderedPage() === fromChrome;
@@ -8528,6 +8534,7 @@ window.__neura = {
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
     const wsChanged = state.active_workspace_id !== prevWs || isIncognitoWorkspace() !== prevIncognito;
     if (wsChanged) {
+      forgetSidebarFrostShot();
       cancelSearchSuggestions();
       lastTypedOmnibox = '';
     }
