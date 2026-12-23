@@ -140,6 +140,8 @@ pub struct AppState {
     pub sidebar_pinned: bool,
     /// Visible sidebar width (CSS px) streamed by JS during a slide or resize.
     pub sidebar_clip_w_override: Option<f64>,
+    /// The website asked to blur itself under the floating sidebar, and whether it does.
+    pub sidebar_frost: Option<(String, bool)>,
     pub suggestion_overlay_rects: HashMap<String, ChromeClipRect>,
     pub content_cover_open: bool,
     /// When the loading cover last appeared (or a held page was released under it).
@@ -493,6 +495,7 @@ impl AppState {
             sidebar_auto_hide_open: false,
             sidebar_pinned: false,
             sidebar_clip_w_override: None,
+            sidebar_frost: None,
             suggestion_overlay_rects: HashMap::new(),
             content_cover_open: false,
             content_cover_since: None,
@@ -738,6 +741,50 @@ impl AppState {
         self.tab_manager
             .active_workspace()
             .is_some_and(|w| w.is_incognito)
+    }
+
+    /// Whether the auto-hide sidebar floats over the page, so the page may blur itself under it.
+    pub fn sidebar_floats(&self) -> bool {
+        self.sidebar_auto_hide_open && !self.sidebar_pinned && !self.content_fullscreen
+    }
+
+    /// The website asks to blur itself under the floating sidebar, or to stop. Returns the tab to
+    /// run in, and another tab whose strip must go.
+    pub fn set_sidebar_frost(&mut self, show: bool) -> (Option<String>, Option<String>) {
+        // The UI can ask a moment too late, after a reload or fullscreen took the sidebar away.
+        if show && !self.sidebar_floats() {
+            return (None, self.take_stale_sidebar_frost());
+        }
+        let previous = self.sidebar_frost.as_ref().map(|(id, _)| id.clone());
+        if !show {
+            self.sidebar_frost = None;
+            return (previous, None);
+        }
+        let tab_id = self.tab_manager.active_tab_id.clone();
+        if previous != tab_id {
+            self.sidebar_frost = tab_id.clone().map(|id| (id, false));
+        }
+        let stop = previous.filter(|id| Some(id) != tab_id.as_ref());
+        (tab_id, stop)
+    }
+
+    /// The tab whose strip has to go because the sidebar no longer floats over it.
+    pub fn take_stale_sidebar_frost(&mut self) -> Option<String> {
+        if self.sidebar_floats() {
+            return None;
+        }
+        self.sidebar_frost.take().map(|(id, _)| id)
+    }
+
+    /// Whether `tab_id`'s strip is drawn. Returns true if that changed anything.
+    pub fn sidebar_frost_ready(&mut self, tab_id: &str, ready: bool) -> bool {
+        match &mut self.sidebar_frost {
+            Some((id, was)) if id == tab_id && *was != ready => {
+                *was = ready;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn clear_held_content(&mut self) {
@@ -1049,6 +1096,13 @@ pub enum TabAction {
     SyncClipOnly,
     SyncSidebarClip,
     SyncSidebarWidth,
+    /// Runs in `tab_id`; `stop` is another tab whose strip must go.
+    SidebarFrost {
+        tab_id: Option<String>,
+        stop: Option<String>,
+        show: bool,
+        light: bool,
+    },
     ContentScript(String),
     SetTabMuted {
         tab_id: String,
@@ -2489,6 +2543,8 @@ pub fn handle_chrome_command(
             let was_pinned = state.sidebar_pinned;
             state.sidebar_auto_hide_open = visible;
             state.sidebar_pinned = visible && pinned;
+            // A reopened sidebar waits for its page again: the strip may be on its way out.
+            state.sidebar_frost = None;
             // Pinning/unpinning changes the solid sidebar width, so the content WebViews
             // must be repositioned and resized (full layout pass). A pure hover-peek (no
             // change in pin state) only needs the chrome clip column updated.
@@ -2499,18 +2555,18 @@ pub fn handle_chrome_command(
             }
         }
         ChromeCommand::SidebarClipWidth { w } => {
+            // The auto-hide sidebar slides over the page, so only the other modes move its edge.
             if matches!(
                 state.settings.appearance.tab_layout,
                 crate::config::TabLayout::Horizontal
+            ) || matches!(
+                state.settings.appearance.sidebar_mode,
+                crate::config::SidebarMode::AutoHide
             ) {
                 state.sidebar_clip_w_override = None;
                 return None;
             }
-            let auto_hide = matches!(
-                state.settings.appearance.sidebar_mode,
-                crate::config::SidebarMode::AutoHide
-            );
-            if !auto_hide && state.sidebar_clip_w_override.is_none() {
+            if state.sidebar_clip_w_override.is_none() {
                 return None;
             }
             let width = (w.is_finite() && w >= 0.0).then_some(w);
@@ -2518,10 +2574,15 @@ pub fn handle_chrome_command(
                 return None;
             }
             state.sidebar_clip_w_override = width;
-            Some(if auto_hide {
-                TabAction::SyncSidebarClip
-            } else {
-                TabAction::SyncSidebarWidth
+            Some(TabAction::SyncSidebarWidth)
+        }
+        ChromeCommand::SidebarFrost { show, light } => {
+            let (tab_id, stop) = state.set_sidebar_frost(show);
+            Some(TabAction::SidebarFrost {
+                tab_id,
+                stop,
+                show,
+                light,
             })
         }
         ChromeCommand::SidebarAutoClose => {
@@ -5471,6 +5532,13 @@ pub fn handle_app_event_inner(
             url,
             progress,
         } => {
+            // 0.65 is DOMContentLoaded time: from here on a new document takes the sidebar strip.
+            if progress >= 0.65
+                && matches!(&state.sidebar_frost, Some((id, false)) if *id == tab_id)
+            {
+                let _ =
+                    chrome.evaluate_script("window.__neura && window.__neura.sidebarFrostLost()");
+            }
             let clean_url = crate::utils::url::clean_tracking_url(&url);
             let native = state.native_loads.get(&tab_id).cloned();
             if let Some(expected) = state.pending_nav_urls.get(&tab_id) {
@@ -5999,6 +6067,20 @@ pub fn handle_app_event_inner(
                 "window.__neura && window.__neura.appendAiChunk({}, {})",
                 text_js, done
             ));
+            None
+        }
+        AppEvent::SidebarFrostReady { tab_id, ready } => {
+            let changed = state.sidebar_frost_ready(&tab_id, ready);
+            // Every time, not only on a change: the UI covers the blur by itself before a tab switch.
+            if state.sidebar_frost.is_some() && state.tab_manager.active_tab_id == Some(tab_id) {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura && window.__neura.sidebarFrostReady({ready})"
+                ));
+            }
+            changed.then_some(TabAction::SyncSidebarClip)
+        }
+        AppEvent::SidebarFrostGone => {
+            let _ = chrome.evaluate_script("window.__neura && window.__neura.sidebarFrostGone()");
             None
         }
         AppEvent::ContentBlurReady {
@@ -6698,15 +6780,25 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
     if state.settings.settings_rev > 0 && settings.settings_rev <= state.settings.settings_rev {
         return false;
     }
+    let sidebar = |s: &AppSettings| {
+        (
+            std::mem::discriminant(&s.appearance.sidebar_mode),
+            std::mem::discriminant(&s.appearance.tab_layout),
+        )
+    };
+    let sidebar_before = sidebar(&state.settings);
     state.settings = with_local_security_settings(settings, &state.settings);
     state.trust.lock().unwrap().https_only = state.settings.privacy.https_only;
-    state.sidebar_collapsed = matches!(
-        state.settings.appearance.sidebar_mode,
-        crate::config::SidebarMode::Compact
-    );
-    state.sidebar_auto_hide_open = false;
-    state.sidebar_pinned = false;
-    state.sidebar_clip_w_override = None;
+    // An open sidebar stays open unless its own settings changed. The UI goes by the same rule.
+    if sidebar(&state.settings) != sidebar_before {
+        state.sidebar_collapsed = matches!(
+            state.settings.appearance.sidebar_mode,
+            crate::config::SidebarMode::Compact
+        );
+        state.sidebar_auto_hide_open = false;
+        state.sidebar_pinned = false;
+        state.sidebar_clip_w_override = None;
+    }
     state.save_settings();
     true
 }
@@ -8306,6 +8398,79 @@ mod held_content_tests {
         assert!(lost_files_reload(&mut state, &first).is_some());
         clear_crash_reloads(&mut state, &first);
         assert!(lost_files_reload(&mut state, &first).is_none());
+    }
+
+    #[test]
+    fn sidebar_frost_follows_the_active_tab() {
+        let mut state = test_state();
+        let a = state.tab_manager.new_tab(Some("https://a.test")).id.clone();
+        assert_eq!(state.set_sidebar_frost(false), (None, None));
+        // Asked for after the sidebar closed.
+        assert_eq!(state.set_sidebar_frost(true), (None, None));
+        assert_eq!(state.sidebar_frost, None);
+        state.sidebar_auto_hide_open = true;
+
+        assert_eq!(state.set_sidebar_frost(true), (Some(a.clone()), None));
+        assert!(!state.sidebar_frost_ready("other", true));
+        assert!(state.sidebar_frost_ready(&a, true));
+        assert!(!state.sidebar_frost_ready(&a, true));
+        // The next pulse keeps it drawn.
+        state.set_sidebar_frost(true);
+        assert_eq!(state.sidebar_frost, Some((a.clone(), true)));
+
+        // Another tab starts undrawn, and the first one loses its strip.
+        let b = state.tab_manager.new_tab(Some("https://b.test")).id.clone();
+        assert_eq!(
+            state.set_sidebar_frost(true),
+            (Some(b.clone()), Some(a.clone()))
+        );
+        assert!(!state.sidebar_frost_ready(&a, true));
+        assert_eq!(state.sidebar_frost, Some((b.clone(), false)));
+
+        state.sidebar_frost_ready(&b, true);
+        assert_eq!(state.set_sidebar_frost(false), (Some(b.clone()), None));
+        assert_eq!(state.sidebar_frost, None);
+
+        // A reload closes the sidebar: its strip goes first, and a refresh already on its way
+        // must not bring it back.
+        state.set_sidebar_frost(true);
+        state.sidebar_frost_ready(&b, true);
+        assert_eq!(state.take_stale_sidebar_frost(), None);
+        state.sidebar_auto_hide_open = false;
+        assert_eq!(state.take_stale_sidebar_frost(), Some(b.clone()));
+        assert_eq!(state.set_sidebar_frost(true), (None, None));
+        assert!(!state.sidebar_frost_ready(&b, true));
+        assert_eq!(state.sidebar_frost, None);
+        state.sidebar_auto_hide_open = true;
+
+        // A new document has no strip until it reports one.
+        state.set_sidebar_frost(true);
+        state.sidebar_frost_ready(&b, true);
+        assert!(state.sidebar_frost_ready(&b, false));
+        assert_eq!(state.sidebar_frost, Some((b.clone(), false)));
+
+        // Synced settings leave an open sidebar alone unless they change it.
+        let mut synced = state.settings.clone();
+        synced.settings_rev = state.settings.settings_rev + 1;
+        assert!(super::apply_cloud_settings(
+            &mut state,
+            &serde_json::to_string(&synced).unwrap()
+        ));
+        assert!(state.sidebar_floats());
+        synced.settings_rev = state.settings.settings_rev + 1;
+        synced.appearance.sidebar_mode = crate::config::SidebarMode::Compact;
+        assert!(super::apply_cloud_settings(
+            &mut state,
+            &serde_json::to_string(&synced).unwrap()
+        ));
+        assert!(!state.sidebar_floats() && state.sidebar_collapsed);
+        state.sidebar_auto_hide_open = true;
+
+        // A fullscreen page must not get a strip across it.
+        state.set_sidebar_frost(true);
+        state.content_fullscreen = true;
+        assert_eq!(state.set_sidebar_frost(true), (None, Some(b)));
+        assert_eq!(state.sidebar_frost, None);
     }
 
     #[test]

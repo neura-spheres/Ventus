@@ -17,12 +17,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check SignPath settings
+        shell: pwsh
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+          SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
+          SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG != '' }}
+          SIGNPATH_INSTALLER_ARTIFACT_CONFIG_SLUG: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIG_SLUG != '' }}
+        run: |
+          $missing = Get-ChildItem Env:SIGNPATH_* | Where-Object Value -eq 'false'
+          if ($missing) {
+            throw "Missing GitHub Actions settings: $($missing.Name -join ', '). See installer/SIGNING.md."
+          }
+
       - name: Read version and verify tag
         id: ver
         shell: pwsh
         run: |
           $v = (Get-Content config.yaml | Where-Object { $_ -match '^\s*version:' }) -replace '^\s*version:\s*','' -replace '[''"]','' -replace '\s',''
-          if ($env:GITHUB_REF_NAME -ne "v$v") {
+          if ($v -notmatch '^\d+\.\d+\.\d+$' -or $env:GITHUB_REF_NAME -ne "v$v") {
             Write-Error "Tag $env:GITHUB_REF_NAME does not match config.yaml version v$v"
             exit 1
           }
@@ -70,17 +84,33 @@ jobs:
           if-no-files-found: error
 
       - name: Sign installer (SignPath)
-        uses: signpath/github-action-submit-signing-request@v1
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
-          connector-url: https://app.signpath.io
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIG_SLUG }}
           github-artifact-id: ${{ steps.upload_installer.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(steps.ver.outputs.VERSION) }}
           wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: dist/signed-installer
+
+      - name: Verify Windows installer signature
+        shell: pwsh
+        run: |
+          $installer = Get-Item -LiteralPath "dist/signed-installer/Ventus-Setup-${{ steps.ver.outputs.VERSION }}.exe" -ErrorAction Stop
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer.FullName
+          if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode') {
+            throw "Invalid installer signature: $($signature.StatusMessage)"
+          }
+          $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+          if ($publisher -ne 'SignPath Foundation') {
+            throw "Unexpected installer publisher: $($signature.SignerCertificate.Subject)"
+          }
+          Write-Host "Verified publisher: $($signature.SignerCertificate.Subject)"
 
       - name: Create release
         uses: softprops/action-gh-release@v2

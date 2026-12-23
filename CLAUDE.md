@@ -20,7 +20,7 @@ The most critical architectural concept. Two kinds of WebViews co-exist as Win32
 - `neura://` pages (new tab, errors, settings pages) are rendered by chrome and have no active content WebView.
 
 **Z-order is dynamic** (`sync_content_z_order()` in `src/runtime/layout.rs`):
-- `chrome_needs_top(state)` → chrome HWND raised to top. True when `chrome_owns_content()` (settings/onboarding overlay, spotlight, loading cover, or a `neura://` page) or any popover rect is registered, or the AI or app sidebar is open.
+- `chrome_needs_top(state)` → chrome HWND raised to top. True when `chrome_owns_content()` (settings/onboarding overlay, spotlight, loading cover, or a `neura://` page) or any popover rect is registered, or the AI or app sidebar is open, or `sidebar_floats()` (unpinned auto-hide sidebar open).
 - Otherwise the active content HWND is raised above chrome so normal pages stay interactable.
 
 **Single WebView2 environment (critical)**: The chrome WebView and all normal content tabs (+ popups) share ONE `WebContext` (`content_web_context`, profile `webview_data`). The context is created BEFORE the chrome builder, and chrome attaches via `.with_web_context(...)`. WRY caches the `ICoreWebView2Environment` on the context and reuses it for every later WebView, so there is a SINGLE `msedgewebview2.exe` browser process tree under `ventus.exe`. **Never build a WebView without a shared `WebContext`** — a context-less `WebViewBuilder` makes WRY create a second environment (default `<exe>.WebView2` dir) = a duplicate process tree. Incognito tabs intentionally use a separate `incognito_web_context` (ephemeral profile). Because chrome shares the env, browser args (DoH, 3p-cookie block) can't be swapped at runtime — `TabAction::ApplyWebSecurity` relaunches the app (`relaunch_self`). On exit, `close_chrome_controller()` runs before `shutdown_webview2()` so the shared browser process flushes its cookie DB before `process::exit()`.
@@ -76,7 +76,7 @@ Sidebar width (`sidebar_css_w`, CSS px; expanded is capped at `win_w - min_conte
 
 `content_x = sidebar_w`; content width subtracts sidebar + AI + app panel widths; DevTools dock takes height from the bottom of content.
 
-`clip_sidebar_w` = `sidebar_w`, except auto-hide unpinned: the streamed override width while sliding, the full expanded width while peeking, else `0`.
+`clip_sidebar_w` = `sidebar_w`, except auto-hide unpinned: the full expanded width from the first frame of the slide until it is gone, else `0`.
 
 Full content fullscreen returns a layout with no chrome at all.
 
@@ -125,7 +125,8 @@ Popovers that extend over web content must send `SuggestionOverlay` with their b
 - `showFloatingSidebar(pin)` → `.sidebar-floating-open` → slide-in → `SidebarPeek{visible:true, pinned}`
 - `_doHideSidebar()` → slide-out → `SidebarPeek{visible:false, pinned:false}`
 - `window.__neura.closeSidebar()` — called by Rust; respects `sidebarPinned`
-- `SidebarClipWidth` streams the live sidebar edge during the slide so the clip follows it
+- `SidebarClipWidth` streams the live edge while the other sidebar modes change width; the auto-hide slide needs no streaming
+- Glass blur: two WebViews cannot animate in step, so only `#sidebar` moves. It carries a blurred picture of the page (`#sidebar-still`, or a plain tint without one). After the slide the website blurs itself underneath (`sidebar_frost_script`, `<ventus-frost>`), and the picture fades on `sidebarFrostReady`. Closing covers first, removes the strip, then slides out on `sidebarFrostGone` (300 ms at most)
 
 **Rust side** (`app.rs`):
 - `SidebarPeek{visible, pinned}` → updates `sidebar_auto_hide_open` + `sidebar_pinned`; pinned change → `SyncViews`, else clip-only

@@ -450,6 +450,11 @@ pub enum ChromeCommand {
         pinned: bool,
     },
     SidebarAutoClose,
+    /// Blur the website under the floating sidebar, or stop.
+    SidebarFrost {
+        show: bool,
+        light: bool,
+    },
     /// Cursor dwelled at the left window edge during a drag — open the auto-hide sidebar so
     /// the user can drop onto it.
     DragEdgePeek,
@@ -649,6 +654,7 @@ impl ChromeCommand {
             | ChromeCommand::SidebarPeek { .. }
             | ChromeCommand::SidebarAutoClose
             | ChromeCommand::SidebarClipWidth { .. }
+            | ChromeCommand::SidebarFrost { .. }
             | ChromeCommand::SuggestionOverlay { .. }
             | ChromeCommand::MediaButtonHover { .. }
             | ChromeCommand::ChromeReady
@@ -1081,6 +1087,13 @@ pub enum AppEvent {
     AiError {
         message: String,
     },
+    /// Whether a website now blurs its strip under the floating sidebar.
+    SidebarFrostReady {
+        tab_id: String,
+        ready: bool,
+    },
+    /// The website dropped its strip, and a frame without it is on screen.
+    SidebarFrostGone,
     ContentBlurReady {
         data_url: String,
         from_chrome: bool,
@@ -1436,6 +1449,8 @@ impl AppEvent {
             AppEvent::PwdOfferHide { .. } => "pwd_offer_hide",
             AppEvent::AiChunk { .. } => "ai_chunk",
             AppEvent::AiError { .. } => "ai_error",
+            AppEvent::SidebarFrostReady { .. } => "sidebar_frost_ready",
+            AppEvent::SidebarFrostGone => "sidebar_frost_gone",
             AppEvent::ContentBlurReady { .. } => "content_blur_ready",
             AppEvent::DownloadStarted { .. } => "download_started",
             AppEvent::DownloadProgress { .. } => "download_progress",

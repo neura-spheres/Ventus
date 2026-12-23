@@ -2290,6 +2290,13 @@
                     false
                 };
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
+                // Reload, Back and Forward close the sidebar, and fullscreen hides it. Its strip has to
+                // go before a load starts: the page's last frame stays on screen until the next page
+                // has something to show.
+                let stale = state.take_stale_sidebar_frost();
+                if let Some(view) = stale.and_then(|id| content_views.get(&id)) {
+                    eval_page(view, &sidebar_frost_script(false, false, 0.0));
+                }
                 #[cfg(windows)]
                 {
                     sync_active_dialog_context(&state, &chrome);
@@ -2533,6 +2540,12 @@
                         }
                         action => (action, None),
                     };
+                    let (action, frost) = match action {
+                        TabAction::SidebarFrost { tab_id, stop, show, light } => {
+                            (TabAction::SyncSidebarClip, Some((tab_id, stop, show, light)))
+                        }
+                        action => (action, None),
+                    };
                     if matches!(action, TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth) {
                         let layout = AppLayout::calculate(
                             layout_size(&window, &state),
@@ -2555,12 +2568,41 @@
                         }
                         sync_chrome_clip(chrome_hwnd, &state, layout, &window);
                         #[cfg(windows)]
-                        sync_content_clip(&content_views, &state, layout);
-                        #[cfg(windows)]
                         {
-                            native_inspector::sync_hosted(&state, layout, chrome_hwnd);
+                            // The sidebar goes above the page before the page shows under it, and
+                            // the page is whole again before it goes back on top.
                             let repaint = matches!(action, TabAction::SyncClipOnly);
-                            sync_content_z_order(&content_views, chrome_hwnd, &state, repaint);
+                            let sidebar_first = state.sidebar_floats();
+                            if sidebar_first {
+                                sync_content_z_order(&content_views, chrome_hwnd, &state, repaint);
+                            }
+                            sync_content_clip(&content_views, &state, layout);
+                            native_inspector::sync_hosted(&state, layout, chrome_hwnd);
+                            if !sidebar_first {
+                                sync_content_z_order(&content_views, chrome_hwnd, &state, repaint);
+                            }
+                        }
+                        if let Some((tab_id, stop, show, light)) = frost {
+                            let width = f64::from(layout_config.sidebar_expanded_w) * layout.scale_factor;
+                            if let Some(view) = stop.and_then(|id| content_views.get(&id)) {
+                                eval_page(view, &sidebar_frost_script(false, light, width));
+                            }
+                            if let Some((id, view)) =
+                                tab_id.and_then(|id| content_views.get(&id).map(|view| (id, view)))
+                            {
+                                let proxy = proxy_main.clone();
+                                let js = sidebar_frost_script(show, light, width);
+                                let _ = run_in_page(view, &js, false, move |value| {
+                                    let _ = proxy.send_event(if show {
+                                        AppEvent::SidebarFrostReady {
+                                            tab_id: id.clone(),
+                                            ready: value == "true",
+                                        }
+                                    } else {
+                                        AppEvent::SidebarFrostGone
+                                    });
+                                });
+                            }
                         }
                         return;
                     }
@@ -2665,7 +2707,10 @@
                                 }
                             }
                         }
-                        TabAction::SyncClipOnly | TabAction::SyncSidebarClip | TabAction::SyncSidebarWidth => unreachable!(),
+                        TabAction::SyncClipOnly
+                        | TabAction::SyncSidebarClip
+                        | TabAction::SyncSidebarWidth
+                        | TabAction::SidebarFrost { .. } => unreachable!(),
                         TabAction::FetchSearchSuggestions { .. } | TabAction::LoadFileIcons(_) => unreachable!(),
                         TabAction::UserReload { .. } => unreachable!(),
                         TabAction::CacheFavicon {
