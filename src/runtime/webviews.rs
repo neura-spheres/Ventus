@@ -455,15 +455,18 @@ fn build_content_webview_once(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     if !host.is_empty() {
-                        let _ = proxy_ipc
-                            .send_event(AppEvent::TranslateUnavailable { host, silent });
+                        let _ = proxy_ipc.send_event(AppEvent::TranslateUnavailable {
+                            host,
+                            silent,
+                            incognito,
+                        });
                     }
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("translate_available") {
                     // The host WebView2 reports, not the one the page names.
                     let host = ipc_source_host(&req);
-                    if !host.is_empty() {
+                    if !host.is_empty() && !incognito {
                         let _ = proxy_ipc.send_event(AppEvent::TranslateAvailable { host });
                     }
                     return;

@@ -535,12 +535,16 @@ mod ubol_update_tests {
     }
 }
 
-fn ubol_sites(state: &AppState) -> Vec<String> {
+fn ubol_sites(state: &AppState, incognito: bool) -> Vec<String> {
     let mut sites: Vec<String> = crate::adblock::BUILTIN_AD_BLOCK_EXCEPTION_HOSTS
         .iter()
         .map(|host| host.to_string())
         .chain(state.ad_block_engine.exceptions().iter().cloned())
-        .chain(state.session_ad_block_exceptions.iter().cloned())
+        .chain(
+            state.session_ad_block_exceptions[usize::from(incognito)]
+                .iter()
+                .cloned(),
+        )
         .filter(|host| !host.is_empty())
         .collect();
     sites.sort();
@@ -973,7 +977,7 @@ fn load_url_or_gate_ubol(
     } else {
         normal_gate
     };
-    let sites = ubol_sites(state);
+    let sites = ubol_sites(state, incognito);
     let wanted = state.settings.privacy.ad_blocker_enabled
         && is_web_url(url)
         && !ubol_ready(gate, &sites);
@@ -1073,7 +1077,7 @@ fn sync_active_ubol(
     if !is_web_url(&tab.url) {
         return;
     }
-    let sites = ubol_sites(state);
+    let sites = ubol_sites(state, incognito);
     if let Some(hold) = ubol_start_mode(gate, &sites, active_tab_loading(state)) {
         // Covers native links that start before the blocker is ready.
         if hold {
@@ -2049,7 +2053,6 @@ thread_local! {
     static LAST_BG_BRUSH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static GLASS_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static MAIN_BG_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static LAST_AFFINITY: std::cell::Cell<Option<(isize, bool)>> = const { std::cell::Cell::new(None) };
     static LAST_CHROME_BOUNDS: std::cell::Cell<Option<(isize, u32, u32)>> = const { std::cell::Cell::new(None) };
     static LAST_CHROME_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static LAST_DEVTOOLS_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -2209,17 +2212,21 @@ fn set_window_surface(
     false
 }
 
+/// Whether an Incognito window must stay out of screenshots and recordings.
+#[cfg(windows)]
+fn incognito_capture_blocked(state: &AppState) -> bool {
+    !(state.settings.dev.enabled && state.settings.dev.allow_incognito_screenshot)
+}
+
 /// Prevent the window from appearing in screenshots/screen-recordings when in incognito mode.
 /// Uses WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+). Silently no-ops on older builds.
 #[cfg(windows)]
 fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
-    let unchanged = LAST_AFFINITY.with(|c| c.get() == Some((hwnd_val, protect)));
-    if unchanged {
-        return;
-    }
     use windows::Win32::{
         Foundation::HWND,
-        UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
+        UI::WindowsAndMessaging::{
+            GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        },
     };
     unsafe {
         let hwnd = HWND(hwnd_val);
@@ -2228,9 +2235,11 @@ fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
         } else {
             WDA_NONE
         };
-        if SetWindowDisplayAffinity(hwnd, affinity).is_ok() {
-            LAST_AFFINITY.with(|c| c.set(Some((hwnd_val, protect))));
+        let mut current = 0;
+        if GetWindowDisplayAffinity(hwnd, &mut current).is_ok() && current == affinity.0 {
+            return;
         }
+        let _ = SetWindowDisplayAffinity(hwnd, affinity);
     }
 }
 

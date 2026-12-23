@@ -1011,6 +1011,7 @@ pub enum AppEvent {
     TranslateUnavailable {
         host: String,
         silent: bool,
+        incognito: bool,
     },
     TranslateAvailable {
         host: String,
@@ -1091,6 +1092,7 @@ pub enum AppEvent {
         filename: String,
         path: String,
         total: Option<u64>,
+        incognito: bool,
     },
     /// Live byte-count update for a native WebView2 download, keyed by the id handed
     /// out in `DownloadStarted`. `total` may still be unknown early in the transfer.
@@ -1247,6 +1249,12 @@ pub enum AppEvent {
         assistant_text: String,
         attachments: Vec<crate::ai::AiAttachment>,
     },
+    /// Anything an AI run sends. `current` is the run its chat is on now.
+    AiRun {
+        run: usize,
+        current: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        event: Box<AppEvent>,
+    },
     /// Spotlight AI answer chunk (streamed back from the AI task)
     SpotlightAiChunk {
         text: String,
@@ -1383,6 +1391,18 @@ pub enum AppEvent {
 }
 
 impl AppEvent {
+    /// Unwraps what an AI run sent. None once that run was stopped or replaced.
+    pub fn from_current_run(self) -> Option<Self> {
+        match self {
+            AppEvent::AiRun {
+                run,
+                current,
+                event,
+            } => (current.load(std::sync::atomic::Ordering::SeqCst) == run).then_some(*event),
+            event => Some(event),
+        }
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             AppEvent::Chrome(_) => "chrome_cmd",
@@ -1434,6 +1454,7 @@ impl AppEvent {
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",
             AppEvent::PwdSignupForm { .. } => "pwd_signup_form",
             AppEvent::PwdOfferHide { .. } => "pwd_offer_hide",
+            AppEvent::AiRun { event, .. } => event.label(),
             AppEvent::AiChunk { .. } => "ai_chunk",
             AppEvent::AiError { .. } => "ai_error",
             AppEvent::ContentBlurReady { .. } => "content_blur_ready",
@@ -1510,6 +1531,26 @@ impl AppEvent {
 mod tests {
     use super::FieldRect;
     use serde_json::json;
+
+    #[test]
+    fn answers_queued_by_a_replaced_ai_run_are_dropped() {
+        use super::AppEvent;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let current = std::sync::Arc::new(AtomicUsize::new(1));
+        let sent = AppEvent::AiRun {
+            run: 1,
+            current: current.clone(),
+            event: Box::new(AppEvent::AiChunk {
+                text: "secret".into(),
+                done: false,
+            }),
+        };
+        let now = sent.clone().from_current_run();
+        assert!(matches!(now, Some(AppEvent::AiChunk { text, .. }) if text == "secret"));
+        current.fetch_add(1, Ordering::SeqCst);
+        assert!(sent.from_current_run().is_none());
+        assert!(AppEvent::CurrencyRatesFailed.from_current_run().is_some());
+    }
 
     #[test]
     fn field_rect_from_page_keeps_only_sane_boxes() {
