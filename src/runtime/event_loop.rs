@@ -800,6 +800,7 @@
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
                 }
+                push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
                 save_open_cookies(&content_views, &state, &data_dir);
                 #[cfg(windows)]
                 {
@@ -822,6 +823,7 @@
                 );
                 wipe_incognito(&data_dir, &state);
                 clear_media_controls(&mut media_controls);
+                finish_cloud_sync(&rt, sync_upload.take());
                 exit_now();
             }
 
@@ -1011,16 +1013,7 @@
             Event::UserEvent(AppEvent::SyncPush { id }) => {
                 if sync_id == id {
                     sync_id = 0;
-                    let (db, dh, ds) = sync_dirty;
-                    sync_dirty = (false, false, false);
-                    if let Some(session) = state.auth.clone() {
-                        let bookmarks = db.then(|| cloud_bookmarks_blob(&state));
-                        let history = dh.then(|| cloud_history_blob(&state));
-                        let settings = ds.then(|| {
-                            serde_json::to_string(&state.settings).unwrap_or_default()
-                        });
-                        rt.spawn(cloud::push_blobs(session, bookmarks, history, settings));
-                    }
+                    push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
                 }
             }
 
@@ -4962,6 +4955,7 @@
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
                 }
+                push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
                 save_open_cookies(&content_views, &state, &data_dir);
                 #[cfg(windows)]
                 {
@@ -4984,6 +4978,7 @@
                 );
                 wipe_incognito(&data_dir, &state);
                 clear_media_controls(&mut media_controls);
+                finish_cloud_sync(&rt, sync_upload.take());
                 exit_now();
             }
 

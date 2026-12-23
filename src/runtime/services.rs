@@ -49,16 +49,20 @@ fn cloud_sync_kinds(event: &AppEvent) -> Option<(bool, bool, bool)> {
             ChromeCommand::BookmarkAdd
             | ChromeCommand::BookmarkAddUrl { .. }
             | ChromeCommand::MoveBookmark { .. }
+            | ChromeCommand::MoveBookmarkFolder { .. }
             | ChromeCommand::BookmarkRemove { .. }
             | ChromeCommand::BookmarkRemoveById { .. }
+            | ChromeCommand::BookmarkRename { .. }
+            | ChromeCommand::BookmarkSetIconOnly { .. }
+            | ChromeCommand::BookmarkNewFolder
             | ChromeCommand::BookmarkCreateFolder { .. }
             | ChromeCommand::BookmarkMoveToFolder { .. }
             | ChromeCommand::BookmarkRemoveFromFolder { .. }
             | ChromeCommand::BookmarkFolderRename { .. }
             | ChromeCommand::BookmarkFolderDelete { .. } => Some((true, false, false)),
-            ChromeCommand::HistoryClear | ChromeCommand::DeleteHistoryEntry { .. } => {
-                Some((false, true, false))
-            }
+            ChromeCommand::HistoryClear
+            | ChromeCommand::DeleteHistoryEntry { .. }
+            | ChromeCommand::DeleteHistoryDay { .. } => Some((false, true, false)),
             ChromeCommand::SaveSettings { .. } => Some((false, false, true)),
             _ => None,
         },
@@ -78,6 +82,46 @@ fn queue_cloud_sync(
         tokio::time::sleep(std::time::Duration::from_secs(4)).await;
         let _ = proxy.send_event(AppEvent::SyncPush { id: next });
     });
+}
+
+/// Uploads everything marked dirty (bookmarks, history, settings) and clears the marks. Waits for
+/// the upload before it, so an older copy never lands on top of a newer one.
+fn push_cloud_sync(
+    rt: &tokio::runtime::Runtime,
+    state: &AppState,
+    dirty: &mut (bool, bool, bool),
+    upload: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    let (db, dh, ds) = std::mem::take(dirty);
+    if !(db || dh || ds) {
+        return;
+    }
+    let Some(session) = state.auth.clone() else {
+        return;
+    };
+    let bookmarks = db.then(|| cloud_bookmarks_blob(state));
+    let history = dh.then(|| cloud_history_blob(state));
+    let settings = ds.then(|| serde_json::to_string(&state.settings).unwrap_or_default());
+    let previous = upload.take();
+    *upload = Some(rt.spawn(async move {
+        if let Some(previous) = previous {
+            let _ = tokio::time::timeout(Duration::from_secs(30), previous).await;
+        }
+        cloud::push_blobs(session, bookmarks, history, settings).await;
+    }));
+}
+
+/// Lets the upload started on close finish, or the next launch would pull back what the user
+/// just deleted. Capped: Ventus can't be opened again until this process is gone.
+fn finish_cloud_sync(rt: &tokio::runtime::Runtime, push: Option<tokio::task::JoinHandle<()>>) {
+    if let Some(push) = push {
+        let done = rt.block_on(async {
+            tokio::time::timeout(CLOSE_SYNC_TIMEOUT, push).await.is_ok()
+        });
+        if !done {
+            tracing::warn!(target: "ventus::sync", "closed before the last sync finished");
+        }
+    }
 }
 
 fn cloud_bookmarks_blob(state: &AppState) -> String {
@@ -432,6 +476,67 @@ fn save_window_size(window: &tao::window::Window, state: &mut AppState, maxed: b
     state.settings.window_width = (size.width as f64 / scale).round() as u32;
     state.settings.window_height = (size.height as f64 / scale).round() as u32;
     state.save_settings();
+}
+
+#[cfg(test)]
+mod cloud_sync_tests {
+    use super::*;
+
+    fn kinds(cmd: serde_json::Value) -> Option<(bool, bool, bool)> {
+        cloud_sync_kinds(&AppEvent::Chrome(serde_json::from_value(cmd).unwrap()))
+    }
+
+    #[test]
+    fn every_bookmark_and_history_edit_is_synced() {
+        for cmd in [
+            serde_json::json!({"cmd": "bookmark_add"}),
+            serde_json::json!({"cmd": "bookmark_add_url", "url": "https://a.test"}),
+            serde_json::json!({"cmd": "move_bookmark", "id": "a"}),
+            serde_json::json!({"cmd": "move_bookmark_folder", "id": "a"}),
+            serde_json::json!({"cmd": "bookmark_remove", "url": "https://a.test"}),
+            serde_json::json!({"cmd": "bookmark_remove_by_id", "id": "a"}),
+            serde_json::json!({"cmd": "bookmark_rename", "id": "a", "title": "A"}),
+            serde_json::json!({"cmd": "bookmark_set_icon_only", "id": "a", "icon_only": true}),
+            serde_json::json!({"cmd": "bookmark_create_folder", "bookmark_id_a": "a", "bookmark_id_b": "b"}),
+            serde_json::json!({"cmd": "bookmark_move_to_folder", "bookmark_id": "a", "folder_id": "f"}),
+            serde_json::json!({"cmd": "bookmark_remove_from_folder", "bookmark_id": "a"}),
+            serde_json::json!({"cmd": "bookmark_folder_rename", "folder_id": "f", "name": "F"}),
+            serde_json::json!({"cmd": "bookmark_folder_delete", "folder_id": "f"}),
+            serde_json::json!({"cmd": "bookmark_new_folder"}),
+        ] {
+            assert_eq!(kinds(cmd.clone()), Some((true, false, false)), "{cmd}");
+        }
+        for cmd in [
+            serde_json::json!({"cmd": "history_clear"}),
+            serde_json::json!({"cmd": "delete_history_entry", "id": 1}),
+            serde_json::json!({"cmd": "delete_history_day", "start": 0, "end": 1}),
+        ] {
+            assert_eq!(kinds(cmd.clone()), Some((false, true, false)), "{cmd}");
+        }
+        assert_eq!(kinds(serde_json::json!({"cmd": "reload"})), None);
+    }
+
+    #[test]
+    fn closing_waits_for_the_upload_but_not_forever() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // The event loop thread runs inside this same guard.
+        let _guard = rt.enter();
+        let sent = Arc::new(AtomicBool::new(false));
+        let done = sent.clone();
+        finish_cloud_sync(
+            &rt,
+            Some(rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                done.store(true, Ordering::SeqCst);
+            })),
+        );
+        assert!(sent.load(Ordering::SeqCst));
+
+        let start = Instant::now();
+        finish_cloud_sync(&rt, Some(rt.spawn(std::future::pending())));
+        assert!(start.elapsed() < CLOSE_SYNC_TIMEOUT * 2);
+        finish_cloud_sync(&rt, None);
+    }
 }
 
 #[cfg(test)]

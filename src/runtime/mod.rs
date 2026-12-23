@@ -89,6 +89,7 @@ const MAX_DOWNLOAD_RESUMES: u32 = 8;
 const ABORT_RETRY_DELAY: Duration = Duration::from_millis(app::ABORT_RETRY_DELAY_MS);
 const DOWNLOAD_RESUME_DELAY: Duration = Duration::from_secs(2);
 const SESSION_SAVE_DELAY: Duration = Duration::from_secs(3);
+const CLOSE_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 const WEBVIEW_PROFILE_RELEASE_TIMEOUT: Duration = Duration::from_secs(12);
 const WEBVIEW_PROFILE_RELEASE_POLL: u64 = 50;
 const CONTENT_BG: (u8, u8, u8, u8) = (255, 255, 255, 255);
@@ -974,6 +975,7 @@ pub fn run() {
     let mut save_session_after_batch = false;
     let mut sync_id = 0u64;
     let mut sync_dirty = (false, false, false);
+    let mut sync_upload = None;
     let mut normal_ubol = UbolGate::default();
     if new_window {
         // The main window already loaded uBOL into the shared browser process. Re-adding it here
