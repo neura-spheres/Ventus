@@ -66,6 +66,10 @@
                     pending=state.ai_pending_tools.lock().unwrap().len(),"generation retired");
             }
             state.ai_pending_tools.lock().unwrap().clear();
+            if std::mem::take(&mut outside_shown) {
+                outside_stopped |= matches!(&event, Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiStop)));
+                let _ = chrome.evaluate_script("window.__neura.outsideAgentEnded()");
+            }
         }
 
         let event = match event {
@@ -86,13 +90,57 @@
                     }
                 }
             }
-            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiDecision { id, allow })) => {
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiDecision { id, allow, all })) => {
                 if agent_approval.as_ref() == Some(&id) && (!allow || !agent_paused) {
                     agent_approval = None;
-                    agent_reply(&state.ai_pending_tools, &id, agent_json!(allow));
+                    outside_stopped &= !(allow && outside_shown);
+                    // Only an outside app can be given a whole session.
+                    let step = state.settings.ai.outside.ask == crate::config::OutsideAsk::Step;
+                    let answer = if allow && all && outside_shown && !step { agent_json!("all") } else { agent_json!(allow) };
+                    agent_reply(&state.ai_pending_tools, &id, answer);
                 } else {
                     tracing::debug!(target:"ventus::ai::agent",run=agent_log::id(ai_generation.load(Ordering::SeqCst)),
                         agent_paused,allow,"stale or paused decision ignored");
+                }
+            }
+            Event::UserEvent(AppEvent::OutsideAgentEnded { generation, last }) => {
+                // A newer run already cleaned up and may be showing its own prompt.
+                if generation == ai_generation.load(Ordering::SeqCst) && !agent_log::busy(generation) {
+                    agent_paused &= !last;
+                    held_agent_request = None;
+                    if let Some(id) = agent_approval.take() {
+                        state.ai_pending_tools.lock().unwrap().remove(&id);
+                    }
+                    if outside_shown {
+                        outside_shown = !last;
+                        let _ = chrome.evaluate_script(&format!("window.__neura.outsideAgentEnded({last})"));
+                    }
+                }
+            }
+            #[cfg(windows)]
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::OutsideControl { action, app })) => {
+                let show = |message: String| {
+                    let _ = chrome.evaluate_script(&format!("window.__neura&&window.__neura.{message}"));
+                };
+                if action.starts_with("copy_") {
+                    show(match outside.copy_text(&action) {
+                        Ok(text) if write_clipboard_text(&text, clipboard_owner).is_ok() => "showSuccess('Copied')".into(),
+                        Ok(_) => "showError('Could not copy to the clipboard')".into(),
+                        Err(error) => format!("showError({})", agent_json!(error.to_string())),
+                    });
+                    return;
+                }
+                match outside.change(&action, &app) {
+                    Ok(message) if message.is_empty() => {}
+                    Ok(message) => show(format!("showSuccess({})", agent_json!(message))),
+                    Err(error) => show(format!("showError({})", agent_json!(error.to_string()))),
+                }
+                match control::apps() {
+                    Ok(apps) => show(format!("setAiApps({apps})")),
+                    Err(error) => {
+                        tracing::warn!(target: "ventus::control", %error, "could not list AI apps");
+                        show(format!("showError({})", agent_json!(error.to_string())));
+                    }
                 }
             }
             Event::UserEvent(AppEvent::ChromeLoadStarted) => {
@@ -108,6 +156,9 @@
                 let js = state.chrome_state_json();
                 let _ = chrome
                     .evaluate_script(&format!("window.__neura&&window.__neura.setState({})", js));
+                if new_window {
+                    let _ = chrome.evaluate_script("document.documentElement.classList.add('extra-window')");
+                }
                 sync_window_maximized(&chrome, custom_maximized || window.is_maximized());
                 apply_layout(&chrome, chrome_hwnd, &content_views, &state, &layout_config, &window);
                 state.push_newtab_wallpaper_to_chrome(&chrome);
@@ -1155,6 +1206,7 @@
                 if !new_window {
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
+                    push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
                     close_secondary_windows(&data_dir);
                     let marker = data_dir.join("browser_crash_relaunch.txt");
                     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1180,6 +1232,7 @@
                     &mut incognito_web_context,
                 );
                 wipe_incognito(&data_dir, &state);
+                finish_cloud_sync(&rt, sync_upload.take());
                 if !new_window {
                     if should_relaunch {
                         relaunch_self(true);
@@ -1873,6 +1926,7 @@
             Event::UserEvent(app_event) => {
                 let mut agent_navigation = None;
                 let mut agent_activation = None;
+                let mut agent_command = None;
                 let mut app_event = if let AppEvent::AgentRequest(request) = app_event {
                     let pending = state.ai_pending_tools.clone();
                     let run = agent_log::id(request.generation);
@@ -1884,12 +1938,23 @@
                     if !pending.lock().unwrap().contains_key(&request.id) {
                         return;
                     }
-                    if agent_paused {
+                    // Before the pause check, so it cannot push out a request the assistant has on hold.
+                    if request.outside.is_some() && agent_log::busy(request.generation) {
+                        agent_reply(&pending, &request.id,
+                            agent_json!({"agent_error":"The assistant in Ventus is working. Try again when it is done."}));
+                        return;
+                    }
+                    // The question whether a message box is open goes on next to a paused step.
+                    if agent_paused && !matches!(request.operation, AgentOperation::Dialog(None)) {
                         tracing::debug!(target:"ventus::ai::agent",run,"request paused");
                         held_agent_request = Some(request);
                         return;
                     }
-                    let AgentRequest { id, tab, operation, .. } = request;
+                    let AgentRequest { id, tab, operation, outside: outside_app, .. } = request;
+                    // An outside app starts on whatever tab the user has open.
+                    let tab = if tab.is_empty() {
+                        state.tab_manager.active_tab_id.clone().unwrap_or_default()
+                    } else { tab };
                     let reply = |value| agent_reply(&pending, &id, value);
                     // Only static reasons from this dispatch table, never page or provider strings.
                     let fail = |message: &'static str| {
@@ -1915,6 +1980,29 @@
                         fail("Sign-in pages are unavailable to the browser agent.");
                         return;
                     }
+                    // Every way an outside app reaches a page or the user's data comes through here.
+                    let rules = &state.settings.ai.outside;
+                    let blocked = outside_app.is_some()
+                        && (rules.blocks(&document_url) || rules.blocks(&target.url));
+                    if outside_app.is_some() {
+                        let front = state.tab_manager.active_tab_id.as_ref() == Some(&tab);
+                        let refused = match &operation {
+                            AgentOperation::Protocol("DOM.setFileInputFiles", _) if !rules.files => Some(TURNED_OFF),
+                            AgentOperation::Snapshot(true) | AgentOperation::List("bookmarks" | "downloads")
+                                if !rules.personal => Some(TURNED_OFF),
+                            AgentOperation::Navigate { url, new_tab, .. }
+                                if rules.blocks(url) || (blocked && !new_tab) => Some(BLOCKED),
+                            // Opening a new tab goes through `Activate` for the tab that is already open.
+                            AgentOperation::Activate(_) if blocked && !front => Some(BLOCKED),
+                            AgentOperation::Protocol(..) | AgentOperation::Console | AgentOperation::Dialog(_)
+                                | AgentOperation::History { .. } if blocked => Some(BLOCKED),
+                            _ => None,
+                        };
+                        if let Some(reason) = refused {
+                            fail(reason);
+                            return;
+                        }
+                    }
                     let active = state.tab_manager.active_tab_id.as_ref() == Some(&tab);
                     if !active && matches!(&operation, AgentOperation::Protocol(..) | AgentOperation::History { .. } | AgentOperation::Navigate { .. }) {
                         fail("The active tab changed. Return to the task tab to continue.");
@@ -1922,7 +2010,8 @@
                     }
                     match operation {
                         AgentOperation::Activate(expected) => {
-                            if document_url != expected && utils::url::clean_tracking_url(&document_url) != expected {
+                            // An app does not know the full address of a blocked page.
+                            if !blocked && document_url != expected && utils::url::clean_tracking_url(&document_url) != expected {
                                 fail("Page changed during approval.");
                                 return;
                             }
@@ -1936,17 +2025,84 @@
                         AgentOperation::Snapshot(history) => {
                             let mut snapshot = build_agent_snapshot(&state, Some(&tab), history);
                             snapshot.page_url = document_url;
+                            if outside_app.is_some() {
+                                snapshot.hide(rules);
+                            }
                             reply(agent_json!(snapshot));
+                            return;
+                        }
+                        // The user chose never to be asked, except for what only they can do and
+                        // for coming back after a Stop.
+                        AgentOperation::Review(_, prompt) if outside_app.is_some()
+                            && rules.ask == crate::config::OutsideAsk::Never
+                            && !(outside_stopped && prompt["kind"] == "outside")
+                            && !matches!(prompt["kind"].as_str(), Some("login" | "verify" | "ask_user")) => {
+                            if prompt["kind"] == "outside" {
+                                outside_shown = true;
+                                let name = agent_json!(outside_app);
+                                let _ = chrome.evaluate_script(&format!("window.__neura.outsideAgentStarted({name})"));
+                            }
+                            reply(agent_json!("all"));
+                            return;
+                        }
+                        AgentOperation::Review(..) if outside_app.is_some() && state.content_fullscreen => {
+                            fail("Ventus is in full screen, so it cannot ask the user. Ask them to leave full screen first.");
                             return;
                         }
                         AgentOperation::Review(details, prompt) => {
                             agent_approval = Some(id.clone());
-                            let data = agent_json!({"id":id, "details":details, "prompt":prompt});
+                            if outside_app.is_some() {
+                                outside_shown = true;
+                                if !state.ai_sidebar_open {
+                                    let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::ToggleAiSidebar));
+                                }
+                                taskbar_attention.request(&window, false);
+                            }
+                            let data = agent_json!({"id":id, "details":details, "prompt":prompt, "outside":outside_app});
                             if chrome.evaluate_script(&format!("window.__neura.reviewAgentAction({data})")).is_err() {
                                 agent_approval = None;
                                 fail("Could not show the approval request.");
                             }
                             return;
+                        }
+                        AgentOperation::List(what) => {
+                            reply(match what {
+                                "bookmarks" => state.cached_bookmarks.iter().filter(|b| outside_app.is_none() || !rules.blocks(&b.url))
+                                    .map(|b| agent_json!({"title":b.title,"url":b.url})).collect(),
+                                "downloads" => state.downloads.downloads.iter().rev()
+                                    .filter(|d| !d.incognito && (outside_app.is_none() || !rules.blocks(&d.url)))
+                                    .map(|d| agent_json!({"file":d.filename,"status":d.status,"path":d.local_path,
+                                        "received_bytes":d.received_bytes,"total_bytes":d.total_bytes})).collect(),
+                                _ => state.tab_manager.workspaces.iter().filter(|w| !w.is_incognito)
+                                    .map(|w| agent_json!({"workspace_id":w.id,"name":w.name,
+                                        "active":w.id == state.tab_manager.active_workspace_id})).collect(),
+                            });
+                            return;
+                        }
+                        AgentOperation::Dialog(answer) => {
+                            #[cfg(windows)]
+                            reply(agent_dialog(&tab, answer, &chrome));
+                            #[cfg(not(windows))]
+                            drop((answer, reply(AgentValue::Null)));
+                            return;
+                        }
+                        AgentOperation::Console => {
+                            // Both would use the same connection to the page, and one would switch the other off.
+                            if state.devtools_tabs.contains(&tab) {
+                                fail("The developer tools are open in this tab. Ask the user to close them first.");
+                                return;
+                            }
+                            #[cfg(windows)]
+                            if content_views.get(&tab).is_some_and(|view| active
+                                && outside_tools::console(view, pending.clone(), id.clone()).is_ok()) {
+                                return;
+                            }
+                            fail("Open a loaded web page in the target tab to continue.");
+                            return;
+                        }
+                        AgentOperation::Command(command) => {
+                            agent_command = Some(id);
+                            AppEvent::Chrome(command)
                         }
                         AgentOperation::Resolve(input) => {
                             let https_only = state.settings.privacy.https_only;
@@ -1984,7 +2140,7 @@
                                 fail("Legacy Mode requires manual navigation.");
                                 return;
                             }
-                            if document_url != from {
+                            if !blocked && document_url != from {
                                 fail("Page changed during approval.");
                                 return;
                             }
@@ -2351,6 +2507,9 @@
                         agent_json!({"agent_error":"Could not show the requested tab."})
                     };
                     agent_reply(&state.ai_pending_tools,&id,result);
+                }
+                if let Some(id) = agent_command {
+                    agent_reply(&state.ai_pending_tools,&id,agent_json!({"tab_id":state.tab_manager.active_tab_id}));
                 }
                 if let Some(id) = agent_navigation {
                     let result = match &action_opt {
@@ -3767,9 +3926,12 @@
                             } else {
                                 save_window_size(&window, &mut state, custom_maximized);
                                 save_session(&state);
+                                push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
                                 save_open_cookies(&content_views, &state, &data_dir);
                                 popups.clear();
                                 close_secondary_windows(&data_dir);
+                                // First, because the new process only waits a few seconds for this one.
+                                finish_cloud_sync(&rt, sync_upload.take());
                                 relaunch_self(true);
                                 // Close chrome's controller so the shared msedgewebview2.exe can
                                 // flush its cookie DB and exit, releasing the profile lock before
@@ -3855,6 +4017,7 @@
                                 save_window_size(&window, &mut state, custom_maximized);
                                 save_session(&state);
                             }
+                            push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
                             save_open_cookies(&content_views, &state, &data_dir);
                             #[cfg(windows)]
                             {
@@ -3877,6 +4040,7 @@
                             );
                             wipe_incognito(&data_dir, &state);
                             clear_media_controls(&mut media_controls);
+                            finish_cloud_sync(&rt, sync_upload.take());
                             exit_now();
                         }
                         TabAction::MediaButtonHover { tab_id, token, active } => {
@@ -4346,6 +4510,9 @@
             }
 
             Event::MainEventsCleared => {
+                #[cfg(windows)]
+                // Extra windows are separate processes, so only the main one serves the pipe.
+                outside.sync(!new_window && state.settings.ai.allow_outside_control, &state.settings.ai.outside);
                 #[cfg(windows)]
                 legacy::sync(&mut legacy_hosts, &state, &window, &layout_config, &proxy_main);
                 // Persist navigation and explicit tab/workspace changes once per event batch.

@@ -32,7 +32,11 @@ use ui::chrome::chrome_html;
 use ui::events::{AppEvent, ChromeCommand, MediaAction};
 
 #[cfg(windows)]
+mod control;
+#[cfg(windows)]
 mod legacy;
+#[cfg(windows)]
+mod outside_tools;
 
 const MOD_CTRL: usize = 1;
 const MOD_SHIFT: usize = 2;
@@ -1092,6 +1096,16 @@ pub fn run() {
     let mut agent_paused = false;
     let mut held_agent_request: Option<AgentRequest> = None;
     let mut agent_approval: Option<String> = None;
+    // The approval area currently belongs to an outside app.
+    let mut outside_shown = false;
+    // The user pressed Stop, so the next app has to ask even when the setting says never.
+    let mut outside_stopped = false;
+    #[cfg(windows)]
+    let mut outside = control::Outside::new(
+        proxy.clone(),
+        state.ai_pending_tools.clone(),
+        Arc::clone(&ai_generation),
+    );
     let mut incognito_open = state.tab_manager.has_incognito();
     let mut chrome_shown = true;
     let mut chrome_ready_done = false;

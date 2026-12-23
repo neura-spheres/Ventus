@@ -9,6 +9,7 @@ repository = "https://github.com/neura-spheres/Ventus"
 homepage = "https://github.com/neura-spheres/Ventus"
 keywords = ["browser", "desktop", "webview", "ai", "rust"]
 categories = ["gui"]
+default-run = "ventus"
 
 [[bin]]
 name = "ventus"
@@ -55,6 +56,7 @@ windows = { version = "0.57", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",

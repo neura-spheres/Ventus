@@ -184,6 +184,9 @@ def run(server, playwright, directory):
             ("direct", "Explain a for loop without browsing.", []),
         ]:
             exercise_other(server,page,prompt,approvals)
+        # One Allow, and the same five steps run without another prompt.
+        server.mode = "form"
+        exercise_other(server,page,"Preview the evening visit for Ada in Spanish.",[BASE+FORM],once=True)
         server.mode = "provider_error"
         page.locator("#ai-input").fill("private-prompt-fixture-1234")
         page.locator("#ai-input").press("Enter")
@@ -214,7 +217,7 @@ def verify_diagnostics(path):
         match = re.search(r"\brun=(\d+)",line)
         assert match, line
         runs.setdefault(match[1], []).append(line)
-    assert len(runs) == 7, list(runs)
+    assert len(runs) == 8, list(runs)
     for events in runs.values():
         assert sum("run started" in line for line in events) == 1
         assert sum("run finished" in line for line in events) == 1
@@ -227,7 +230,7 @@ def verify_diagnostics(path):
     print("Agent logs passed correlation, fallback, provider error and privacy checks")
 
 
-def exercise_other(server, page, prompt, approvals):
+def exercise_other(server, page, prompt, approvals, once=False):
     page.locator("#ai-input").fill(prompt)
     page.locator("#ai-input").press("Enter")
     for _ in range(200):
@@ -237,7 +240,7 @@ def exercise_other(server, page, prompt, approvals):
             details = page.locator("#agent-details").text_content()
             expected = approvals.pop(0)
             assert expected in details and BASE in details, details
-            page.locator("#agent-allow").click(timeout=2000)
+            page.locator("#agent-always" if approvals or not once else "#agent-allow").click(timeout=2000)
         if not page.evaluate("aiStreaming"):
             transcript = page.locator("#ai-messages").inner_text()
             assert "Completed "+server.mode in transcript and not approvals, transcript
@@ -260,7 +263,7 @@ def exercise_task(server, page, expected):
             target = details.split("To ")[-1]
             assert target in [BASE + path for path in PAGES], details
             allowed.append(target)
-            page.locator("#agent-allow").click(timeout=2000)
+            page.locator("#agent-always").click(timeout=2000)
         transcript = page.locator("#ai-messages").inner_text()
         if not page.evaluate("aiStreaming") and transcript.count("Fixture complete") != expected:
             raise AssertionError(transcript)

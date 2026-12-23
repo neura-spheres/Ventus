@@ -43,7 +43,7 @@ MinVersion=10.0.17763
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
 CloseApplications=yes
-CloseApplicationsFilter=*{#MyAppExeName}*
+CloseApplicationsFilter=*{#MyAppExeName}*,ventus-cli.exe
 RestartApplications=no
 ChangesAssociations=yes
 
@@ -61,6 +61,8 @@ Source: "{#VentusBinary}"; DestDir: "{app}"; Flags: ignoreversion
 ; Legacy Mode helper, staged by build.rs. Installed so endpoint security sees it
 ; as part of the app instead of an .exe extracted to AppData at runtime.
 Source: "{#ExtractFilePath(VentusBinary)}VentusLegacy.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Terminal commands and the MCP bridge for AI apps.
+Source: "{#ExtractFilePath(VentusBinary)}ventus-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Explicit allowlist. A missing staged executable must fail the build.
 Source: "..\target\media-tools\yt-dlp.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion
 Source: "..\target\media-tools\ffmpeg.exe"; DestDir: "{app}\media-tools"; Flags: ignoreversion

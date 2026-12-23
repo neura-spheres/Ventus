@@ -231,9 +231,19 @@ pub enum ChromeCommand {
     AiPause {
         paused: bool,
     },
+    /// The AI Apps settings page: list, connect or disconnect apps, copy a text, make a new key.
+    OutsideControl {
+        action: String,
+        /// Id from `utils::ai_apps`, or empty for every app found on this PC.
+        #[serde(default)]
+        app: String,
+    },
     AiDecision {
         id: String,
         allow: bool,
+        /// "Allow everything" for an outside app: later actions of this session do not ask.
+        #[serde(default)]
+        all: bool,
     },
     AiClearChat,
     GetAiSessions,
@@ -715,6 +725,7 @@ impl ChromeCommand {
             ChromeCommand::AiModelChange { .. } => Some("ai_model_change"),
             ChromeCommand::AiQuickAction { .. } => Some("ai_quick_action"),
             ChromeCommand::AiPause { .. } => Some("ai_pause"),
+            ChromeCommand::OutsideControl { .. } => Some("outside_control"),
             ChromeCommand::AiDecision { .. } => Some("ai_decision"),
             ChromeCommand::AiStop => Some("ai_stop"),
             ChromeCommand::AiClearChat => Some("ai_clear_chat"),
@@ -1276,6 +1287,12 @@ pub enum AppEvent {
         from_subframe: bool,
     },
     AgentRequest(crate::runtime::AgentRequest),
+    /// An outside app's session is over. Carries the AI run it belonged to.
+    OutsideAgentEnded {
+        generation: usize,
+        /// No other app has permission.
+        last: bool,
+    },
     /// Agent loop → chrome UI: display a tool call in the AI sidebar
     AiToolCallDisplay {
         label: String,
@@ -1531,6 +1548,7 @@ impl AppEvent {
             AppEvent::ContentAudioPlaying { .. } => "content_audio_playing",
             AppEvent::ContentContextMenu { .. } => "content_context_menu",
             AppEvent::AgentRequest(_) => "agent_request",
+            AppEvent::OutsideAgentEnded { .. } => "outside_agent_ended",
             AppEvent::AiToolCallDisplay { .. } => "ai_tool_call_display",
             AppEvent::AiSaveMessages { .. } => "ai_save_messages",
             AppEvent::SpotlightAiChunk { .. } => "spotlight_ai_chunk",

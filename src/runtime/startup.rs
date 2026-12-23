@@ -139,7 +139,9 @@ fn claim_instance(
     data_dir: &std::path::Path,
 ) -> windows::Win32::Foundation::HANDLE {
     use windows::Win32::Foundation::HANDLE;
-    if new_window {
+    // A throwaway test profile is not the profile this lock protects.
+    let throwaway = cfg!(debug_assertions) && std::env::var_os("VENTUS_DATA_DIR").is_some();
+    if new_window || throwaway {
         return HANDLE(0);
     }
     use windows::core::w;

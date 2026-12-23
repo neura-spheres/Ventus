@@ -17,6 +17,28 @@ struct AgentSnapshot {
     history_items: Vec<serde_json::Value>,
 }
 
+impl AgentSnapshot {
+    /// Of a site the user blocked, an outside app only learns that a tab is on it.
+    fn hide(&mut self, rules: &crate::config::OutsideRules) {
+        let home = |url: &str| {
+            url::Url::parse(url).map_or(String::new(), |url| url.origin().ascii_serialization())
+        };
+        for tab in &mut self.tabs {
+            let url = tab["url"].as_str().unwrap_or_default().to_owned();
+            if rules.blocks(&url) {
+                tab["url"] = home(&url).into();
+                tab["title"] = "Blocked by the user".into();
+            }
+        }
+        if rules.blocks(&self.page_url) {
+            self.page_url = home(&self.page_url);
+            self.page_title = "Blocked by the user".into();
+        }
+        self.history_items
+            .retain(|item| !item["url"].as_str().is_some_and(|url| rules.blocks(url)));
+    }
+}
+
 /// Describe `tab_id`, or the active tab when it is `None`.
 fn build_agent_snapshot(state: &AppState, tab_id: Option<&str>, include_history: bool) -> AgentSnapshot {
     let tab_id = tab_id
@@ -156,7 +178,9 @@ fn handle_ai_quick_action(
         "ai request started"
     );
 
+    let busy = agent_log::Busy::new(request_generation);
     rt.spawn(async move {
+        let _busy = busy;
         let started = Instant::now();
         let mut agent = BrowserAgent::new(tab_id, request_generation, pending, proxy_task.proxy.clone());
         let page_text_raw = agent.read_text().await.unwrap_or_default();
@@ -858,13 +882,13 @@ fn handle_ai_message(
         let mut agent = BrowserAgent::new(target_tab, request_generation, pending, proxy_agent.proxy.clone());
         let mut progress = ai::agent_task::TaskProgress::default();
         let mut text_mode = false;
-        // Extend long tasks only with an explicit decision every twelve rounds.
+        // Extend long tasks only with an explicit decision every forty rounds.
         for step in 0usize.. {
             if ai_generation_guard.load(Ordering::SeqCst) != request_generation {
                 return;
             }
             run.rounds = step + 1;
-            if step > 0 && step % 12 == 0 {
+            if step > 0 && step % 40 == 0 {
                 if let Err(error) = agent.review(format!("Completed {step} rounds of browser tools. Continuing may use more of your plan."), agent_json!({"kind":"continue"})).await {
                     if ai_generation_guard.load(Ordering::SeqCst) == request_generation {
                         run.set_outcome("continuation_stopped");

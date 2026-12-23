@@ -651,6 +651,59 @@ pub struct AiSettings {
     pub warn_before_sending_page: bool,
     pub allow_browser_actions: bool,
     pub require_action_confirmation: bool,
+    /// Lets AI apps and `ventus-cli` on this PC use the browser. Never synced.
+    pub allow_outside_control: bool,
+    pub outside: OutsideRules,
+}
+
+/// When Ventus asks before an AI app may act.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideAsk {
+    #[default]
+    Once,
+    Step,
+    Never,
+}
+
+/// What AI apps on this PC may do in the browser. Never synced.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutsideRules {
+    pub ask: OutsideAsk,
+    pub quiet_minutes: u16,
+    /// Show where the app points on the page.
+    pub pointer: bool,
+    /// History, bookmarks and downloads.
+    pub personal: bool,
+    /// Uploading files from this PC.
+    pub files: bool,
+    pub blocked_sites: Vec<String>,
+}
+
+impl Default for OutsideRules {
+    fn default() -> Self {
+        Self {
+            ask: OutsideAsk::Once,
+            quiet_minutes: 10,
+            pointer: true,
+            personal: true,
+            files: true,
+            blocked_sites: Vec::new(),
+        }
+    }
+}
+
+impl OutsideRules {
+    pub fn cleaned(mut self) -> Self {
+        self.quiet_minutes = self.quiet_minutes.clamp(1, 1440);
+        self.blocked_sites = clean_sites(self.blocked_sites.iter().map(String::as_str));
+        self
+    }
+
+    pub fn blocks(&self, url: &str) -> bool {
+        host_matches_keep_active(url, &self.blocked_sites)
+    }
 }
 
 impl Default for AiSettings {
@@ -675,6 +728,8 @@ impl Default for AiSettings {
             warn_before_sending_page: true,
             allow_browser_actions: false,
             require_action_confirmation: true,
+            allow_outside_control: false,
+            outside: OutsideRules::default(),
         }
     }
 }
@@ -760,6 +815,16 @@ pub fn normalize_keep_active_site(raw: &str) -> Option<String> {
     }
     let host = u.host_str()?.trim_end_matches('.').to_ascii_lowercase();
     (!host.is_empty() && !host.contains('*')).then_some(host)
+}
+
+/// Normalized, without repeats, 200 at most.
+pub fn clean_sites<'a>(sites: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    sites
+        .filter_map(normalize_keep_active_site)
+        .filter(|host| seen.insert(host.clone()))
+        .take(200)
+        .collect()
 }
 
 /// Return true if `url`'s host matches any normalized site (exact host or subdomain) in `sites`.
@@ -927,7 +992,21 @@ impl Default for AppSettings {
 
 #[cfg(test)]
 mod tests {
-    use super::AppSettings;
+    use super::{AppSettings, OutsideAsk, OutsideRules};
+
+    #[test]
+    fn outside_rules_are_cleaned_and_cover_subdomains() {
+        let rules: OutsideRules = serde_json::from_str(
+            r#"{"quiet_minutes":0,"blocked_sites":["https://Bank.test/login","bank.test","  "]}"#,
+        )
+        .unwrap();
+        let rules = rules.cleaned();
+        assert_eq!(rules.quiet_minutes, 1);
+        assert_eq!(rules.ask, OutsideAsk::Once);
+        assert_eq!(rules.blocked_sites, ["bank.test"]);
+        assert!(rules.blocks("http://my.bank.test:8080/x"));
+        assert!(!rules.blocks("https://notbank.test/?u=bank.test"));
+    }
 
     #[test]
     fn for_chrome_matches_app_settings_without_wallpaper_data() {

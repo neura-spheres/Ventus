@@ -5,6 +5,8 @@ pub(crate) struct AgentRequest {
     id: String,
     generation: usize,
     tab: String,
+    /// Name of the outside app that asks, or `None` for the assistant in the sidebar.
+    outside: Option<String>,
     operation: AgentOperation,
 }
 
@@ -23,7 +25,31 @@ enum AgentOperation {
         back: bool,
         from: String,
     },
+    List(&'static str),
+    Command(ChromeCommand),
+    /// The message box the page has open. With an answer: accept or not, and the text for a prompt.
+    Dialog(Option<(bool, String)>),
+    Console,
     Protocol(&'static str, AgentValue),
+}
+
+const DECLINED: &str = "Action declined. Browser task stopped.";
+const EXPIRED: &str = "Browser task expired.";
+const BLOCKED: &str =
+    "The user blocked this site for AI apps. Leave it alone and tell them if the task needs it.";
+const TURNED_OFF: &str =
+    "The user turned this off for AI apps in Ventus. Do not look for another way. Tell them instead.";
+const DIALOG: &str = "The page is waiting for an answer to its message box.";
+
+/// Forgets a request when its caller stops waiting, so a queued action cannot run afterwards.
+struct Waiting<'a>(&'a PendingAiTools, &'a str);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(self.1);
+        }
+    }
 }
 
 fn agent_reply(pending: &PendingAiTools, id: &str, reply: AgentValue) {
@@ -62,6 +88,7 @@ fn agent_protocol(
 struct BrowserAgent {
     tab: String,
     generation: usize,
+    outside: Option<String>,
     pending: PendingAiTools,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     // A context is scoped to the main frame of one document and carries the last scan.
@@ -69,6 +96,13 @@ struct BrowserAgent {
     // References survive navigation so comparison tasks can open multiple results.
     links: Vec<String>,
     uncertain_clicks: Vec<(String, String)>,
+    /// The user chose "Allow everything" for this outside app.
+    free: bool,
+    pointer: bool,
+    /// Width of the last screenshot, and of the page in CSS pixels when it was taken.
+    shot: Option<(f64, f64)>,
+    /// Address and text of the page an outside app was last shown, to report only what changed.
+    seen: Option<(String, String)>,
 }
 
 impl BrowserAgent {
@@ -81,15 +115,25 @@ impl BrowserAgent {
         Self {
             tab,
             generation,
+            outside: None,
             pending,
             proxy,
             context: None,
             links: Vec::new(),
             uncertain_clicks: Vec::new(),
+            free: false,
+            pointer: true,
+            shot: None,
+            seen: None,
         }
     }
 
     async fn request(&self, operation: AgentOperation) -> anyhow::Result<AgentValue> {
+        self.request_on(&self.tab, operation).await
+    }
+
+    /// An empty `tab` is the one the user has open.
+    async fn request_on(&self, tab: &str, operation: AgentOperation) -> anyhow::Result<AgentValue> {
         let id = uuid_v4_simple();
         let started = Instant::now();
         let run = agent_log::id(self.generation);
@@ -102,31 +146,35 @@ impl BrowserAgent {
             AgentOperation::Navigate {new_tab:true,..} => "new_tab",
             AgentOperation::Navigate {..} => "navigate",
             AgentOperation::History {..} => "history",
+            AgentOperation::List(what) => *what,
+            AgentOperation::Command(_) => "command",
+            AgentOperation::Dialog(_) => "dialog",
+            AgentOperation::Console => "console",
             AgentOperation::Protocol(method,_) => *method,
         };
         let timeout = match &operation {
-            AgentOperation::Protocol(..) => 10,
+            AgentOperation::Protocol(..) | AgentOperation::Console => 10,
             _ => 600,
         };
         let request = AgentRequest {
             id: id.clone(),
-            tab: self.tab.clone(),
+            tab: tab.to_owned(),
             generation: self.generation,
+            outside: self.outside.clone(),
             operation,
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.pending.lock().unwrap().insert(id.clone(), tx);
+        let _waiting = Waiting(&self.pending, &id);
         if self
             .proxy
             .send_event(AppEvent::AgentRequest(request))
             .is_err()
         {
-            self.pending.lock().unwrap().remove(&id);
             tracing::info!(target:"ventus::ai::agent",run,op,"browser closed");
             anyhow::bail!("Browser closed.");
         }
         let reply = tokio::time::timeout(Duration::from_secs(timeout), rx).await;
-        self.pending.lock().unwrap().remove(&id);
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let text = match reply {
             Ok(Ok(text)) => text,
@@ -136,7 +184,8 @@ impl BrowserAgent {
             }
             Err(_) => {
                 tracing::warn!(target:"ventus::ai::agent",run,op,elapsed_ms,"operation timeout");
-                anyhow::bail!("Browser task expired.");
+                anyhow::ensure!(timeout > 10, "The page did not answer in time. Check its state before retrying.");
+                anyhow::bail!(EXPIRED);
             }
         };
         let value: AgentValue = serde_json::from_str(&text)?;
@@ -175,9 +224,22 @@ impl BrowserAgent {
         method: &'static str,
         params: AgentValue,
     ) -> anyhow::Result<AgentValue> {
-        let result = self
-            .request(AgentOperation::Protocol(method, params))
-            .await?;
+        let call = self.request(AgentOperation::Protocol(method, params));
+        let result = if self.outside.is_some() {
+            // An alert or confirm box freezes the page until somebody answers it.
+            tokio::pin!(call);
+            loop {
+                tokio::select! {
+                    done = &mut call => break done?,
+                    _ = tokio::time::sleep(Duration::from_millis(400)) => {
+                        let open = self.request(AgentOperation::Dialog(None)).await?;
+                        anyhow::ensure!(open.is_null(), "{DIALOG} Use handle_dialog. {open}");
+                    }
+                }
+            }
+        } else {
+            call.await?
+        };
         anyhow::ensure!(
             !result.is_null(),
             "The target page changed or became unavailable. Check the result before retrying."
@@ -212,6 +274,9 @@ impl BrowserAgent {
         }
         let scan = if commit {
             "commit".into()
+        } else if self.outside.is_some() {
+            // Part of every element id, so a short one saves the app a lot of reading.
+            uuid_v4_simple()[..5].to_owned()
         } else {
             uuid_v4_simple()
         };
@@ -290,12 +355,14 @@ impl BrowserAgent {
                     continue;
                 }
                 Ok(value) if action == "inspect_page" && attempts < 2
+                    && self.seen.as_ref().is_none_or(|(known, _)| *known != url)
                     && value["text"].as_str().is_some_and(|s| s.len() < 120)
                     && value["links"].as_array().is_none_or(Vec::is_empty) => {
                     tokio::time::sleep(Duration::from_millis(500 << attempts)).await;
                     attempts += 1;
                 }
                 Ok(value) if value["loading"] != true && value["stale"] != true => return Ok(value),
+                Err(error) if error.to_string().starts_with(DIALOG) || error.to_string() == BLOCKED => return Err(error),
                 Err(_) if attempts >= 3 => return Ok(agent_json!({"error":"Could not inspect this document. Choose another public result. Do not retry any uncertain write."})),
                 _ if attempts >= 3 => return Ok(agent_json!({"error":"Page still empty or changing. Check the current URL and try another relevant result. Do not repeat a submission."})),
                 _ => {
@@ -309,6 +376,8 @@ impl BrowserAgent {
 
     async fn inspect(&mut self, detailed: bool, args: &AgentValue) -> anyhow::Result<AgentValue> {
         let action = if detailed { "read_page" } else { "inspect_page" };
+        let full = agent_json!({"full":true});
+        let args = if self.outside.is_some() && !detailed { &full } else { args };
         let mut page = self.observe(action, args).await?;
         if let Some(links) = page["links"].as_array_mut() {
             for link in links.iter_mut() {
@@ -328,6 +397,17 @@ impl BrowserAgent {
         Ok(page)
     }
 
+    /// Moves the outside app's own pointer to where it acts next, so the user can follow along.
+    async fn point(&mut self, url: &str, mut target: AgentValue) {
+        let Some(name) = self.outside.as_ref().filter(|_| self.pointer) else {
+            return;
+        };
+        target["name"] = agent_json!(name);
+        if self.page(url, "cursor", &target, false).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(260)).await;
+        }
+    }
+
     async fn recover_control(&mut self, mut result: AgentValue) -> anyhow::Result<AgentValue> {
         if result["stale"] == true || result["handoff"].is_string() {
             result["controls"] = self.observe("get_page_interactive_elements",&AgentValue::Null).await?;
@@ -344,18 +424,25 @@ impl BrowserAgent {
             .to_string())
     }
 
-    async fn review(&self, details: String, prompt: AgentValue) -> anyhow::Result<()> {
+    async fn review(&mut self, details: String, prompt: AgentValue) -> anyhow::Result<()> {
         let run = agent_log::id(self.generation);
         let kind = match prompt["kind"].as_str().unwrap_or_default() {
             known @ ("login" | "verify" | "continue") => known,
             other => agent_log::tool(other),
         }.to_owned();
+        // Signing in and human checks are for the user, never for an app.
+        if self.free && !matches!(kind.as_str(), "login" | "verify" | "ask_user") {
+            tracing::info!(target:"ventus::ai::agent",run,kind,"allowed for this session");
+            return Ok(());
+        }
         let started=Instant::now();
         tracing::info!(target:"ventus::ai::agent",run,kind,"approval requested");
         let allowed = self.request(AgentOperation::Review(details, prompt)).await?;
-        tracing::info!(target:"ventus::ai::agent",run,kind,allowed=allowed==true,
+        self.free |= allowed == "all";
+        let allowed = allowed == true || allowed == "all";
+        tracing::info!(target:"ventus::ai::agent",run,kind,allowed,free=self.free,
             elapsed_ms=started.elapsed().as_millis() as u64,"approval resolved");
-        anyhow::ensure!(allowed == true, "Action declined. Browser task stopped.");
+        anyhow::ensure!(allowed, DECLINED);
         Ok(())
     }
 
@@ -388,9 +475,9 @@ impl BrowserAgent {
                     target["title"], target["url"]
                 ), agent_json!({"kind":name,"url":target["url"]}))
                 .await?;
+                self.request_on(id, AgentOperation::Activate(target["url"].as_str().unwrap_or_default().to_owned())).await?;
                 self.tab = id.to_string();
                 self.context = None;
-                self.request(AgentOperation::Activate(target["url"].as_str().unwrap_or_default().to_owned())).await?;
                 let next = self.ready().await?;
                 anyhow::ensure!(
                     target["url"] == next.page_url
@@ -501,11 +588,12 @@ impl BrowserAgent {
                     return self.recover_control(preview).await;
                 };
                 let identity = (url.clone(),review.to_owned());
-                if name=="click_element" && self.uncertain_clicks.contains(&identity) {
+                if name=="click_element" && self.outside.is_none() && self.uncertain_clicks.contains(&identity) {
                     return Ok(agent_json!({"error":"A previous click has an uncertain outcome. Inspect the page or ask the user. Do not repeat it.","uncertain":true}));
                 }
                 self.review(format!("{url}\n{review}"), agent_json!({"kind":name,"url":url,"label":preview["label"],"destination":preview["destination"],"text":if name=="select_option" {&args["label"]} else {&args["text"]},"submit":preview["submit"]})).await?;
                 self.request(AgentOperation::Activate(url.clone())).await?;
+                self.point(&url, agent_json!({"element_id":args["element_id"],"press":true})).await;
                 let result = self.page(&url, name, &args, true).await?;
                 if name == "click_element" && result["dispatched"] == true {
                     // Only repeat observations. Never dispatch a click while waiting for its effect.
@@ -544,6 +632,10 @@ impl BrowserAgent {
             "get_page_interactive_elements" => self.observe(name,&args).await,
             "scroll_page" => {
                 self.page(&url, name, &args, false).await
+            }
+            #[cfg(windows)]
+            "find_elements" | "fill_form" | "press_key" | "wait_for" => {
+                outside_tools::run(self, name, &args).await
             }
             _ => Ok(agent_json!({"error":"Unknown browser tool."})),
         }

@@ -1907,6 +1907,9 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 #ai-sidebar.ai-chatting .ai-hero{display:none}
 #ai-sidebar.ai-chatting #ai-quick-actions{display:none}
 #ai-sidebar:not(.ai-chatting) #ai-messages{display:none}
+/* A question from an AI app needs the room, or its buttons end up below the edge. */
+#ai-sidebar:has(#agent-review:not([hidden])) #ai-quick-actions{display:none}
+#ai-sidebar:not(.ai-chatting) #agent-controls{margin-top:auto}
 #ai-key-status{
   display:inline-flex;align-items:center;gap:7px;max-width:100%;
   margin-top:12px;padding:5px 10px;border-radius:999px;
@@ -2132,10 +2135,9 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 #ai-browse{cursor:pointer;border:1px solid var(--border);border-radius:20px;background:transparent;color:var(--text-muted);font:inherit;font-size:12px;padding:5px 10px}
 #ai-browse:hover{background:var(--bg-hover)}
 #ai-browse[aria-pressed=true]{background:var(--primary-btn-bg);color:var(--primary-btn-text)}
-#agent-controls{margin-bottom:8px;font-size:12px;color:var(--text)}
+#agent-controls{position:relative;z-index:9;padding:10px 12px;flex-shrink:0;max-height:48vh;overflow:auto;font-size:12px;color:var(--text);border-top:1px solid var(--chrome-border);background:var(--chrome-bg)}
 #agent-controls .agent-bar{display:flex;align-items:center;gap:8px}
 #agent-task{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#agent-controls{max-height:48vh;overflow:auto}
 #agent-review{background:var(--bg-card);padding:14px;border:1px solid var(--border-subtle);border-radius:16px;margin-top:8px;overflow-wrap:anywhere}
 #agent-question{font-size:15px;font-weight:650;line-height:1.35;letter-spacing:-.02em}
 #agent-context:not(:empty){margin-top:5px;color:var(--text-muted);line-height:1.5}
@@ -2145,6 +2147,79 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 .agent-buttons{display:flex;gap:8px}
 .agent-buttons button{flex:1;background:var(--bg-hover);color:var(--text);font:inherit;font-weight:600;border:0;border-radius:10px;padding:10px 4px;cursor:pointer}
 #agent-allow{background:var(--primary-btn-bg);color:var(--primary-btn-text)}
+html.extra-window .outside-main,html:not(.extra-window) .outside-extra{display:none}
+.aia{max-width:760px;display:flex;flex-direction:column;gap:26px;padding-top:6px}
+#outside-setup{display:flex;flex-direction:column;gap:26px}
+#outside-setup[hidden]{display:none}
+.aia button.toggle-switch{border:0;padding:0}
+.aia :is(button,input,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.aia-card{background:var(--modal-bg-2);border-radius:18px;overflow:hidden}
+.aia-hero{padding:30px 24px 22px;text-align:center}
+.aia-cluster{display:flex;align-items:center;justify-content:center;gap:10px;margin-bottom:20px}
+.aia-logo{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;flex-shrink:0;color:var(--text);background:var(--modal-bg);box-shadow:0 0 0 1px var(--modal-border),0 1px 3px rgba(0,0,0,.08)}
+.aia-logo svg{width:21px;height:21px}
+.aia-cluster .aia-logo{width:46px;height:46px;border-radius:13px}
+.aia-cluster .aia-logo svg{width:25px;height:25px}
+.aia-cluster .aia-logo.me{width:60px;height:60px;border-radius:17px;margin:0 6px}
+.aia-cluster .aia-logo.me svg{width:36px;height:36px}
+.aia-hero h3{font-size:19px;font-weight:650;letter-spacing:-.4px;color:var(--text);margin:0 0 6px}
+.aia-hero p{font-size:12.5px;line-height:1.5;color:var(--text-muted);margin:0 auto;max-width:430px}
+.aia-power{display:flex;align-items:center;gap:12px;margin-top:22px;padding:13px 16px;border-radius:14px;background:var(--modal-bg);box-shadow:0 0 0 1px var(--modal-border);text-align:left}
+.aia-power>div{flex:1;min-width:0}
+.aia-label{font-size:13px;font-weight:550;color:var(--text)}
+.aia-note{font-size:11.5px;line-height:1.45;color:var(--text-muted);margin-top:2px}
+.aia-status{display:flex;align-items:center;gap:6px}
+.aia-status::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--text-dim);flex-shrink:0}
+.aia-status.on::before{background:var(--success)}
+.aia-status.busy::before{background:var(--accent);animation:aia-pulse 1.4s ease-in-out infinite}
+@keyframes aia-pulse{50%{opacity:.3}}
+.aia-head{display:flex;align-items:flex-end;gap:12px;margin:0 4px 10px;min-height:27px}
+.aia-head h3{flex:1;font-size:14px;font-weight:650;letter-spacing:-.15px;color:var(--text);margin:0}
+.aia-foot{font-size:11.5px;line-height:1.5;color:var(--text-muted);margin:9px 4px 0}
+.aia-foot:empty{display:none}
+.aiapps-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+.aiapps-row{display:flex;align-items:center;gap:12px;padding:12px 13px;border-radius:15px;background:var(--modal-bg-2);transition:background .15s ease}
+.aiapps-row>div{flex:1;min-width:0;font-size:13px;font-weight:550;color:var(--text);line-height:1.25}
+.aiapps-row>div span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aiapps-row small{display:block;margin-top:3px;font-size:11px;font-weight:400;color:var(--text-muted)}
+.aiapps-row.connected small{color:var(--success)}
+.aiapps-row.outdated small{color:var(--warning)}
+.aia-pill{border:0;border-radius:99px;padding:6px 13px;font:600 11.5px var(--font);cursor:pointer;white-space:nowrap;color:var(--primary-btn-text);background:var(--primary-btn-bg);transition:opacity .15s ease,background .15s ease}
+.aia-pill:hover{opacity:.85}
+.aia-pill.quiet{color:var(--text);background:var(--bg-hover)}
+.aiapps-row.connected .aia-pill.quiet{color:var(--text-muted);background:none;padding-inline:6px}
+.aiapps-row.connected .aia-pill.quiet:hover{color:var(--danger,#ef4444)}
+.aia-item{display:flex;align-items:center;gap:16px;padding:13px 16px;min-height:58px}
+.aia-item+.aia-item{border-top:1px solid var(--modal-border)}
+.aia-item>div:first-child{flex:1;min-width:0}
+.aia-item .settings-select{width:auto;min-width:122px;background-color:var(--modal-bg)}
+.aia-item.stack{display:block}
+.aia-segments{display:flex;gap:3px;margin-top:12px;padding:3px;border-radius:11px;background:rgba(128,128,128,.13)}
+.aia-segments label{position:relative;flex:1;padding:7px 6px;border-radius:9px;text-align:center;font-size:12px;font-weight:550;color:var(--text-muted);cursor:pointer;transition:background .15s ease,color .15s ease}
+.aia-segments input{position:absolute;inset:0;opacity:0;margin:0;cursor:pointer}
+.aia-segments label:has(:checked){color:var(--text);background:var(--modal-bg);box-shadow:0 1px 3px rgba(0,0,0,.16)}
+html:not([data-theme="light"]) .aia-segments label:has(:checked){background:#454547}
+.aia-segments label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
+#aia-ask-note{margin-top:10px}
+#aia-ask-note.warn{color:var(--warning)}
+.aia-add{display:flex;gap:8px;margin-top:11px}
+.aia-add .settings-input{flex:1;min-width:0;background:var(--modal-bg)}
+.aia-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.aia-chips:empty{display:none}
+.aia-chips button{display:flex;align-items:center;gap:7px;max-width:100%;border:0;border-radius:99px;padding:5px 11px;font:500 11.5px var(--font);color:var(--text);background:var(--bg-hover);cursor:pointer;overflow-wrap:anywhere}
+.aia-chips button::after{content:'\2715';font-size:9px;color:var(--text-muted)}
+.aia-chips button:hover::after{color:var(--danger,#ef4444)}
+.aia-help details+details{border-top:1px solid var(--modal-border)}
+.aia-help summary{display:flex;align-items:center;gap:12px;padding:14px 16px;font-size:13px;font-weight:500;color:var(--text);cursor:pointer;list-style:none}
+.aia-help summary::after{content:'';margin-left:auto;width:6px;height:6px;border:solid var(--text-dim);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg);transition:transform .18s ease}
+.aia-help details[open]>summary::after{transform:rotate(45deg)}
+.aia-help details>div{padding:0 16px 16px;font-size:12px;line-height:1.55;color:var(--text-muted)}
+.aia-help p{margin:0 0 9px}
+.aia-help ol{margin:0 0 9px;padding-left:18px}
+.aia-help b{font-weight:600;color:var(--text)}
+.aia-help .trust-row{margin:0 0 10px}
+@media (prefers-reduced-motion:reduce){.aia-status.busy::before{animation:none}}
+#agent-scope{margin:0 0 11px}
 #agent-always{width:100%;font-size:11.5px;margin-top:9px}
 #agent-review button:disabled{opacity:.45}
 #agent-review button:hover{filter:brightness(.9)}
@@ -5059,6 +5134,7 @@ html.transparent-glass #app-sidebar{
 }
 html.transparent-glass #ai-header,
 html.transparent-glass #ai-input-area,
+html.transparent-glass #agent-controls,
 html.transparent-glass .mm-custom,
 html.transparent-glass #app-rail,
 html.transparent-glass #app-panel-body{
@@ -5992,23 +6068,26 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
       <svg class="ai-qa-arrow" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
     </button>
   </div>
-  <div id="ai-input-area">
-    <div id="agent-controls" hidden>
-      <div class="agent-bar">
-        <span id="agent-task" role="status">Browser actions enabled</span>
-        <button id="agent-pause" class="settings-btn-sm" onclick="pauseAgent()">Pause</button>
-      </div>
-      <div id="agent-review" hidden>
-        <h4 id="agent-question" aria-live="polite"></h4>
-        <div id="agent-context"></div>
-        <details id="agent-more"><summary>Details</summary><pre id="agent-details" tabindex="0"></pre></details>
-        <div class="agent-buttons">
-          <button id="agent-deny" onclick="decideAgent(false)">Decline</button>
-          <button id="agent-allow" onclick="decideAgent(true)">Allow once</button>
-        </div>
-        <button id="agent-always" class="plan-link" onclick="decideAgent(true,true)" hidden>Always allow visits to this site for this task</button>
-      </div>
+  <!-- Outside #ai-input-area, which is hidden until Ventus has its own AI set up. -->
+  <div id="agent-controls" hidden>
+    <div class="agent-bar">
+      <span id="agent-task" role="status">Browser actions enabled</span>
+      <button id="agent-pause" class="settings-btn-sm" onclick="pauseAgent()">Pause</button>
+      <button id="agent-stop" class="settings-btn-sm" onclick="send('AiStop')" hidden>Stop</button>
     </div>
+    <div id="agent-review" hidden>
+      <h4 id="agent-question" aria-live="polite"></h4>
+      <div id="agent-context"></div>
+      <details id="agent-more"><summary>Details</summary><pre id="agent-details" tabindex="0"></pre></details>
+      <p id="agent-scope" class="hint">Allow covers every step in this chat, including forms, messages and orders. Signing in stays yours.</p>
+      <div class="agent-buttons">
+        <button id="agent-deny" onclick="decideAgent(false)">Decline</button>
+        <button id="agent-allow" onclick="decideAgent(true)">Allow</button>
+      </div>
+      <button id="agent-always" class="plan-link" onclick="decideAgent(true,true)" hidden>Allow, but ask me each time</button>
+    </div>
+  </div>
+  <div id="ai-input-area">
     <div class="ai-composer">
       <div id="ai-attachments"></div>
       <textarea id="ai-input" placeholder="Ask about this page…" rows="1" oninput="autoGrowAiInput()" onkeydown="handleAiKey(event)"></textarea>
@@ -6088,6 +6167,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
       <div class="settings-nav-item" data-section="downloads" onclick="switchSettings('downloads')">Downloads</div>
       <div class="settings-nav-group">AI</div>
       <div class="settings-nav-item" data-section="ai" onclick="switchSettings('ai')">AI Providers</div>
+      <div class="settings-nav-item" data-section="aiapps" onclick="switchSettings('aiapps')">AI Apps</div>
       <div class="settings-nav-group">System</div>
       <div class="settings-nav-item" data-section="performance" onclick="switchSettings('performance')">Performance</div>
       <div class="settings-nav-item" data-section="privacy" onclick="switchSettings('privacy')">Privacy</div>
@@ -6594,6 +6674,151 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <button class="ob-btn-primary" onclick="saveAiSettings()">Save AI Settings</button>
       </div>
 
+      <div class="settings-section" id="section-aiapps">
+        <div class="settings-section-head">
+          <h2>AI Apps</h2>
+          <p class="subtitle">Bring the AI you already use into your browser</p>
+        </div>
+        <p class="outside-extra subtitle">Open these settings in your first Ventus window to change them.</p>
+        <div class="outside-main aia">
+          <div class="aia-card aia-hero">
+            <div class="aia-cluster" aria-hidden="true">
+              <span class="aia-logo" data-ai-logo="claude-desktop"></span>
+              <span class="aia-logo" data-ai-logo="codex"></span>
+              <span class="aia-logo me"><svg class="va-icon" viewBox="0 0 100 100" fill="none"><use class="va-fold" href="#va-fold"/><use class="va-star" href="#va-star"/></svg></span>
+              <span class="aia-logo" data-ai-logo="cursor"></span>
+              <span class="aia-logo" data-ai-logo="vscode"></span>
+            </div>
+            <h3>Your AI, in your browser</h3>
+            <p>Claude, Codex, Cursor and others can open sites, read pages, click and type for you, right here in Ventus.</p>
+            <div class="aia-power">
+              <div>
+                <div class="aia-label" id="aiapps-title">Let AI apps use Ventus</div>
+                <div class="aia-note aia-status" id="aiapps-status" aria-live="polite"></div>
+              </div>
+              <button type="button" class="aia-pill quiet" id="aiapps-stop" onclick="send('AiStop')" hidden>Stop</button>
+              <button type="button" class="toggle-switch" id="toggle-allow-outside-control" role="switch" aria-labelledby="aiapps-title" aria-describedby="aiapps-status" onclick="toggleOutsideControl()"></button>
+            </div>
+          </div>
+          <div id="outside-setup" hidden>
+            <section>
+              <div class="aia-head">
+                <h3>Your apps</h3>
+                <button type="button" class="aia-pill quiet" id="aiapps-all" onclick="outsideControl('connect')">Connect all</button>
+              </div>
+              <div id="aiapps-list" class="aiapps-grid" aria-live="polite"></div>
+              <p class="aia-foot" id="aiapps-missing"></p>
+            </section>
+            <section>
+              <div class="aia-head"><h3>Permission</h3></div>
+              <div class="aia-card">
+                <div class="aia-item stack">
+                  <div class="aia-label" id="aia-ask">When should Ventus ask you?</div>
+                  <div class="aia-segments" role="radiogroup" aria-labelledby="aia-ask" aria-describedby="aia-ask-note">
+                    <label><input type="radio" name="aia-ask" value="never" onchange="setOutsideRule('ask',this.value)">Never</label>
+                    <label><input type="radio" name="aia-ask" value="once" onchange="setOutsideRule('ask',this.value)">Once per app</label>
+                    <label><input type="radio" name="aia-ask" value="step" onchange="setOutsideRule('ask',this.value)">Every step</label>
+                  </div>
+                  <div class="aia-note" id="aia-ask-note" aria-live="polite"></div>
+                </div>
+                <div class="aia-item">
+                  <div>
+                    <div class="aia-label" id="aia-quiet">End access after a break</div>
+                    <div class="aia-note">How long an app can be idle before its turn is over</div>
+                  </div>
+                  <select class="settings-select" id="aia-quiet-minutes" aria-labelledby="aia-quiet" onchange="setOutsideRule('quiet_minutes',Number(this.value))">
+                    <option value="5">5 minutes</option>
+                    <option value="10">10 minutes</option>
+                    <option value="30">30 minutes</option>
+                    <option value="60">1 hour</option>
+                    <option value="480">8 hours</option>
+                  </select>
+                </div>
+                <div class="aia-item">
+                  <div>
+                    <div class="aia-label" id="aia-pointer">Show the AI's pointer</div>
+                    <div class="aia-note">See where it clicks and types, with the app's name next to it</div>
+                  </div>
+                  <button type="button" class="toggle-switch" role="switch" data-outside-rule="pointer" aria-labelledby="aia-pointer" onclick="setOutsideRule('pointer',!this.classList.contains('on'))"></button>
+                </div>
+              </div>
+            </section>
+            <section>
+              <div class="aia-head"><h3>Privacy</h3></div>
+              <div class="aia-card">
+                <div class="aia-item">
+                  <div>
+                    <div class="aia-label" id="aia-personal">History, bookmarks and downloads</div>
+                    <div class="aia-note">Let apps search them when a task needs it</div>
+                  </div>
+                  <button type="button" class="toggle-switch" role="switch" data-outside-rule="personal" aria-labelledby="aia-personal" onclick="setOutsideRule('personal',!this.classList.contains('on'))"></button>
+                </div>
+                <div class="aia-item">
+                  <div>
+                    <div class="aia-label" id="aia-files">Upload files from this PC</div>
+                    <div class="aia-note">Let apps attach your files to websites</div>
+                  </div>
+                  <button type="button" class="toggle-switch" role="switch" data-outside-rule="files" aria-labelledby="aia-files" onclick="setOutsideRule('files',!this.classList.contains('on'))"></button>
+                </div>
+                <div class="aia-item stack">
+                  <div class="aia-label" id="aia-blocked">Sites AI apps can't use</div>
+                  <div class="aia-note">Your bank or email, for example. Includes everything under that address.</div>
+                  <div class="aia-add">
+                    <input class="settings-input" id="aia-blocked-input" type="text" placeholder="example.com" aria-labelledby="aia-blocked" onkeydown="if(event.key==='Enter'){event.preventDefault();addBlockedAiSite();}">
+                    <button type="button" class="aia-pill quiet" onclick="addBlockedAiSite()">Add</button>
+                  </div>
+                  <div class="aia-chips" id="aia-blocked-list"></div>
+                </div>
+              </div>
+              <p class="aia-foot">AI apps can never use Incognito, see your saved passwords or cookies, fill in password or card fields, or sign in for you.</p>
+            </section>
+            <section>
+              <div class="aia-head"><h3>More</h3></div>
+              <div class="aia-card aia-help">
+                <details>
+                  <summary>How to start</summary>
+                  <div>
+                    <ol>
+                      <li>Connect your app above, then quit it and open it again.</li>
+                      <li>Keep Ventus open and ask for something, like <b>"Use Ventus to compare prices for a USB microphone"</b>.</li>
+                      <li>Choose <b>Allow</b> when Ventus asks. After that it works on its own until you press <b>Stop</b>.</li>
+                    </ol>
+                    <p>If the AI app has its own questions, choose its "always allow" option. In Claude Code, you can add <b>mcp__ventus</b> under <b>/permissions</b>.</p>
+                  </div>
+                </details>
+                <details>
+                  <summary>Something isn't working</summary>
+                  <div>
+                    <p><b>The app doesn't know Ventus.</b> Quit it completely and open it again. Most apps only load tools when they start.</p>
+                    <p><b>It can't reach Ventus.</b> Ventus has to be open with the switch on. After restarting Ventus, reconnect in the app or restart it too.</p>
+                    <p><b>It has to wait.</b> Ventus can't ask you in full screen. Leave full screen first.</p>
+                    <p><b>It needs an update.</b> The key changed or Ventus moved. Choose Update next to the app.</p>
+                  </div>
+                </details>
+                <details>
+                  <summary>Use another app or a terminal</summary>
+                  <div>
+                    <p>Any app that supports MCP over stdio works. The skill teaches it to use Ventus well. In PowerShell, run the copied line, then <b>ventus-cli help</b>.</p>
+                    <div class="trust-row">
+                      <button type="button" class="settings-btn-sm" onclick="outsideControl('copy_json')">Copy MCP settings</button>
+                      <button type="button" class="settings-btn-sm" onclick="outsideControl('copy_skill')">Copy the skill</button>
+                      <button type="button" class="settings-btn-sm" onclick="outsideControl('copy_terminal')">Copy for PowerShell</button>
+                    </div>
+                    <p>The MCP settings and the PowerShell line contain your private key, so don't share them.</p>
+                  </div>
+                </details>
+                <details>
+                  <summary>Reset the private key</summary>
+                  <div>
+                    <p>Apps prove who they are with a key that stays on this PC. A new key locks every app out until you connect it again.</p>
+                    <button type="button" class="settings-btn-sm" onclick="outsideControl('new_key')">Make a new key</button>
+                  </div>
+                </details>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
       <div class="settings-section" id="section-performance">
         <div class="settings-section-head">
           <h2>Performance</h2>
@@ -8492,20 +8717,43 @@ window.__neura = {
       renderModalModels('ollama');
     }
   },
-  reviewAgentAction({id, details, prompt}) {
-    if (!aiStreaming || aiStreamStopped) {
+  setAiApps(apps) {
+    aiApps = apps;
+    renderAiApps();
+  },
+  outsideAgentStarted(name) {
+    if (outsideAgent !== name) toast(name + ' is using Ventus');
+    outsideAgent = name;
+    outsideFree = true;
+    renderAgentControls();
+  },
+  outsideAgentEnded(last=true) {
+    if (!outsideAgent) return;
+    // Which app is next is not known yet, and a pause is for all of them.
+    outsideAgent = last ? null : 'An AI app';
+    if (last) agentPaused = false;
+    agentReviewId = null;
+    renderAgentControls();
+  },
+  reviewAgentAction({id, details, prompt, outside}) {
+    if (!outside && (!aiStreaming || aiStreamStopped)) {
       send('AiDecision', {id, allow:false});
       return;
     }
+    if ((outside || null) !== outsideAgent) outsideFree = false;
+    outsideAgent = outside || null;
     agentReviewId = id;
     showAgentPrompt(prompt);
-    if (agentOrigin && allowedVisits.has(agentOrigin) && !agentPaused) {
+    if (!outside && assistantFree && !agentPaused && !agentNeedsPerson(agentPromptKind)) {
       decideAgent(true);
       return;
     }
     document.getElementById('agent-details').textContent = details;
     document.getElementById('agent-details').scrollTop = 0;
     renderAgentControls();
+    if (outside && document.getElementById('settings-overlay').classList.contains('open')) {
+      toast(outside + ' is waiting for your OK. Close settings to answer.');
+    }
   },
   setChatGptAccount(account) {
     chatgptAccount = account;
@@ -12028,6 +12276,8 @@ function populateSettingsPanel() {
   setInputValue('set-gemini-base-url', ai.gemini_base_url || 'https://generativelanguage.googleapis.com/v1beta');
   setSelectValue('set-reasoning-effort', ai.reasoning_effort || 'default');
   setToggleEl('toggle-openai-use-responses-api', !!ai.openai_use_responses_api);
+  syncOutsideControl(!!ai.allow_outside_control);
+  syncOutsideRules();
   syncAiKeyPlaceholders();
   const zoomPct = Math.round((app.zoom_level || 1.0) * 100);
   setInputValue('global-zoom-slider', zoomPct);
@@ -15687,9 +15937,13 @@ function handleAiPrimaryButton() {
 function handleAiKey(e) {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendAiMessage(); }
 }
-const allowedVisits = new Set();
-let agentOrigin = null;
-function showAgentPrompt({kind, url, query, label, text, destination, submit} = {}) {
+// One Allow covers the assistant until its chat is cleared, stopped or a step is declined.
+let assistantFree = false;
+let agentPromptKind = '';
+// These wait for the person, whatever was allowed before.
+const agentNeedsPerson = kind => ['login','verify','continue','ask_user'].includes(kind);
+function showAgentPrompt({kind, url, query, label, text, destination, submit, frame} = {}) {
+  agentPromptKind = kind;
   const parse = value => { try { return new URL(value); } catch { return null; } };
   const site = parse(url);
   const host = site?.host || 'this page';
@@ -15702,6 +15956,11 @@ function showAgentPrompt({kind, url, query, label, text, destination, submit} = 
   const control = short(label) || 'this control';
   switch (kind) {
     case 'navigate': question = query ? 'Search on ' + host + '?' : 'Open ' + host + '?'; context = query ? short(query) : ''; break;
+    case 'outside':
+      question = 'Let ' + control + ' use Ventus?';
+      context = 'It can read this page' + (/^https?:$/.test(site?.protocol) ? ' (' + host + ')' : '') + ' and your open tabs, then click, type and send with your accounts' +
+        (outsideRules().ask === 'step' ? '. It asks before each step.' : ' without asking again.');
+      break;
     case 'new_tab': question = site?.host ? 'Open ' + host + ' in a new tab?' : 'Open a new tab?'; context = ''; break;
     case 'switch_tab': question = 'Work in the ' + host + ' tab?'; context = ''; break;
     case 'search_history': question = 'Share matching history with AI?'; context = 'Search for “' + short(query) + '”'; break;
@@ -15714,41 +15973,68 @@ function showAgentPrompt({kind, url, query, label, text, destination, submit} = 
       break;
     case 'select_option': question = 'Choose “' + short(text) + '”?'; context = host + ' · ' + control; break;
     case 'type_text': question = 'Fill in “' + control + '”?'; context = host + ' · “' + short(text) + '”'; break;
+    case 'fill_form': question = 'Fill in ' + control + (label === 1 ? ' field?' : ' fields?'); context = host + ' · ' + short(text); break;
+    case 'press_key': question = 'Press ' + short(text) + '?'; context = host + (label ? ' · ' + control : ''); break;
+    case 'mouse': {
+      const verb = {click:'Click', double_click:'Double-click', hover:'Point at', drag:'Drag from'}[text] || 'Click';
+      question = verb + ' ' + (frame ? 'inside ' + short(frame) : label ? '“' + control + '”' : 'this spot') + '?';
+      if (target && target.origin !== site?.origin) context += ' → ' + target.origin;
+      break;
+    }
+    case 'type_keys': question = 'Type “' + short(text) + '”?'; context = host + (label ? ' · ' + control : ''); break;
+    case 'upload_file': question = 'Upload “' + short(text) + '”?'; context = host + (label ? ' · ' + control : ''); break;
+    case 'ask_user': question = control + ' needs your help'; context = text; break;
+    case 'handle_dialog': question = 'Answer “' + text + '” to this message?'; context = control; break;
+    case 'reload_page': question = 'Reload this page?'; break;
+    case 'add_bookmark': question = 'Bookmark this page?'; break;
+    case 'close_tab': question = 'Close “' + control + '”?'; break;
+    case 'switch_workspace': question = 'Open the “' + control + '” workspace?'; context = ''; break;
+    case 'search_bookmarks': question = 'Share your bookmarks with AI?'; context = query ? 'Search for “' + short(query) + '”' : ''; break;
+    case 'list_downloads': question = 'Share your downloads list with AI?'; context = ''; break;
     case 'login': question = 'Sign in on ' + host; context = 'Sign in yourself, then choose Continue.'; break;
     case 'verify': question = 'Complete the check on ' + host; context = 'Choose Continue when the page is ready.'; break;
-    case 'continue': question = 'Keep working?'; context = 'Allow up to 12 more steps on this task.'; break;
+    case 'continue': question = 'Keep working?'; context = 'Allow up to 40 more steps on this task.'; break;
   }
-  const resume = ['login','verify','continue'].includes(kind);
+  const resume = agentNeedsPerson(kind);
   document.getElementById('agent-question').textContent = question;
   document.getElementById('agent-context').textContent = context;
   document.getElementById('agent-more').open = false;
-  document.getElementById('agent-allow').textContent = resume ? 'Continue' : 'Allow once';
+  document.getElementById('agent-allow').textContent = resume ? 'Continue' : 'Allow';
   document.getElementById('agent-deny').textContent = resume ? 'Stop' : 'Decline';
-  agentOrigin = kind === 'navigate' && site?.protocol === 'https:' ? site.origin : null;
-  document.getElementById('agent-always').hidden = !agentOrigin;
+  // An AI app outside Ventus has its own setting for this, under Settings, AI Apps.
+  document.getElementById('agent-always').hidden = resume || !!outsideAgent;
+  document.getElementById('agent-scope').hidden = resume || !!outsideAgent;
 }
 let agentPaused = false;
 let agentReviewId = null;
+// Name of the AI app outside Ventus that may use the browser right now.
+let outsideAgent = null;
+// The user let it act without asking.
+let outsideFree = false;
 function renderAgentControls() {
-  document.getElementById('agent-controls').hidden = !aiStreaming;
+  document.getElementById('agent-controls').hidden = !aiStreaming && !outsideAgent;
+  document.getElementById('agent-stop').hidden = !outsideAgent;
   document.getElementById('agent-review').hidden = !agentReviewId;
   document.getElementById('agent-task').textContent = agentPaused ? 'Browser actions paused' :
-    agentReviewId ? 'Waiting for approval' : 'Browser actions enabled';
+    agentReviewId ? 'Waiting for approval' :
+    outsideAgent ? outsideAgent + (outsideFree ? ' controls Ventus' : ' can use Ventus') : 'Browser actions enabled';
   document.getElementById('agent-pause').textContent = agentPaused ? 'Resume' : 'Pause';
   document.getElementById('agent-allow').disabled = agentPaused;
   document.getElementById('agent-always').disabled = agentPaused;
   if (!agentReviewId) document.getElementById('agent-details').textContent = '';
+  syncOutsideStatus();
 }
 function pauseAgent() {
   agentPaused = !agentPaused;
   send('AiPause', {paused:agentPaused});
   renderAgentControls();
 }
-function decideAgent(allow, remember=false) {
+function decideAgent(allow, askAgain=false) {
   if (!agentReviewId || (allow && agentPaused)) return;
-  if (remember && allow && agentOrigin) allowedVisits.add(agentOrigin);
-  agentOrigin = null;
-  send('AiDecision', {id:agentReviewId, allow});
+  const all = allow && !askAgain && !agentNeedsPerson(agentPromptKind) && !(outsideAgent && outsideRules().ask === 'step');
+  if (outsideAgent) outsideFree ||= all;
+  else assistantFree = allow && (assistantFree || all);
+  send('AiDecision', {id:agentReviewId, allow, all});
   agentReviewId = null;
   renderAgentControls();
 }
@@ -15756,6 +16042,8 @@ function sendAiMessage() {
   const input = document.getElementById('ai-input');
   const text = input.value.trim();
   if ((!text && !aiAttachments.length) || aiStreaming || !canUseSelectedAi()) return;
+  // This ends an outside app's turn. Doing it now keeps Rust's later notice from undoing a pause.
+  window.__neura.outsideAgentEnded();
   startAiChat();
   resetAiStreamState();
   addAiMessage('user', text || 'Analyze the attached files', aiAttachments);
@@ -15820,6 +16108,7 @@ function renderAiAttachments() {
 function stopAiStream() {
   if (!aiStreaming) return;
   aiStreamStopped = true;
+  assistantFree = false;
   removeAiThinkingDots();
   removeAiToolStatuses();
   flushThinkingRender();
@@ -16469,10 +16758,9 @@ function finishAiBusy() {
   aiStreaming = false;
   aiStreamStopped = false;
   setAiPrimaryButtonMode(false);
+  if (agentPaused) send('AiPause', {paused:false});
   agentPaused = false;
   agentReviewId = null;
-  allowedVisits.clear();
-  agentOrigin = null;
   renderAgentControls();
   renderAiSidebar();
 }
@@ -16481,6 +16769,7 @@ function scrollAiToBottom() {
   msgs.scrollTop = msgs.scrollHeight;
 }
 function emptyAiChat() {
+  assistantFree = false;
   document.getElementById('ai-messages').innerHTML = '<div class="ai-empty"></div>';
   const sidebar = document.getElementById('ai-sidebar');
   if (sidebar) sidebar.classList.remove('ai-chatting');
@@ -16812,6 +17101,7 @@ function switchSettings(sec) {
   if (sec === 'performance') syncPerformanceSettingsUI();
   if (sec === 'account') { renderAccountPanel(); send('GetAccountState'); }
   if (sec === 'ai') requestChatGptAccount();
+  if (sec === 'aiapps') outsideControl('list');
 }
 
 let accountMode = 'signin';
@@ -17016,6 +17306,93 @@ function accountPhotoChange(input) {
   reader.onload = () => { accountPending = true; renderAccountPanel(); send('AccountSetPhoto', { data_uri: reader.result }); };
   reader.onerror = () => toast('Could not read that image', 'error');
   reader.readAsDataURL(file);
+}
+// Logos of the supported AI apps, used only to name them. Sources: assets/licenses/ai-app-logos.txt.
+const AI_APP_LOGOS = {
+  'claude-code': `<svg viewBox="0 0 24 24" aria-hidden="true"><path clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" fill="#D97757" fill-rule="evenodd"></path></svg>`,
+  'claude-desktop': `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"></path></svg>`,
+  'codex': `<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></svg>`,
+  'cursor': `<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M22.106 5.68L12.5.135a.998.998 0 00-.998 0L1.893 5.68a.84.84 0 00-.419.726v11.186c0 .3.16.577.42.727l9.607 5.547a.999.999 0 00.998 0l9.608-5.547a.84.84 0 00.42-.727V6.407a.84.84 0 00-.42-.726zm-.603 1.176L12.228 22.92c-.063.108-.228.064-.228-.061V12.34a.59.59 0 00-.295-.51l-9.11-5.26c-.107-.062-.063-.228.062-.228h18.55c.264 0 .428.286.296.514z"></path></svg>`,
+  'vscode': `<svg viewBox="0 0 128 128" aria-hidden="true"><mask id="ail-vscode-0" width="128" height="128" x="0" y="0" maskUnits="userSpaceOnUse" style="mask-type:alpha"><path fill="#fff" fill-rule="evenodd" d="M90.767 127.126a7.968 7.968 0 0 0 6.35-.244l26.353-12.681a8 8 0 0 0 4.53-7.209V21.009a8 8 0 0 0-4.53-7.21L97.117 1.12a7.97 7.97 0 0 0-9.093 1.548l-50.45 46.026L15.6 32.013a5.328 5.328 0 0 0-6.807.302l-7.048 6.411a5.335 5.335 0 0 0-.006 7.888L20.796 64 1.74 81.387a5.336 5.336 0 0 0 .006 7.887l7.048 6.411a5.327 5.327 0 0 0 6.807.303l21.974-16.68 50.45 46.025a7.96 7.96 0 0 0 2.743 1.793Zm5.252-92.183L57.74 64l38.28 29.058V34.943Z" clip-rule="evenodd"/></mask><g mask="url(#ail-vscode-0)"><path fill="#0065A9" d="M123.471 13.82 97.097 1.12A7.973 7.973 0 0 0 88 2.668L1.662 81.387a5.333 5.333 0 0 0 .006 7.887l7.052 6.411a5.333 5.333 0 0 0 6.811.303l103.971-78.875c3.488-2.646 8.498-.158 8.498 4.22v-.306a8.001 8.001 0 0 0-4.529-7.208Z"/><g filter="url(#ail-vscode-1)"><path fill="#007ACC" d="m123.471 114.181-26.374 12.698A7.973 7.973 0 0 1 88 125.333L1.662 46.613a5.333 5.333 0 0 1 .006-7.887l7.052-6.411a5.333 5.333 0 0 1 6.811-.303l103.971 78.874c3.488 2.647 8.498.159 8.498-4.219v.306a8.001 8.001 0 0 1-4.529 7.208Z"/></g><g filter="url(#ail-vscode-2)"><path fill="#1F9CF0" d="M97.098 126.882A7.977 7.977 0 0 1 88 125.333c2.952 2.952 8 .861 8-3.314V5.98c0-4.175-5.048-6.266-8-3.313a7.977 7.977 0 0 1 9.098-1.549L123.467 13.8A8 8 0 0 1 128 21.01v85.982a8 8 0 0 1-4.533 7.21l-26.369 12.681Z"/></g><path fill="url(#ail-vscode-3)" fill-rule="evenodd" d="M90.69 127.126a7.968 7.968 0 0 0 6.349-.244l26.353-12.681a8 8 0 0 0 4.53-7.21V21.009a8 8 0 0 0-4.53-7.21L97.039 1.12a7.97 7.97 0 0 0-9.093 1.548l-50.45 46.026-21.974-16.68a5.328 5.328 0 0 0-6.807.302l-7.048 6.411a5.336 5.336 0 0 0-.006 7.888L20.718 64 1.662 81.386a5.335 5.335 0 0 0 .006 7.888l7.048 6.411a5.328 5.328 0 0 0 6.807.303l21.975-16.681 50.45 46.026a7.959 7.959 0 0 0 2.742 1.793Zm5.252-92.184L57.662 64l38.28 29.057V34.943Z" clip-rule="evenodd" opacity="0.25" style="mix-blend-mode:overlay"/></g><defs><filter id="ail-vscode-1" width="144.744" height="113.408" x="-8.41115" y="22.5944" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feColorMatrix in="SourceAlpha" result="hardAlpha" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/><feOffset/><feGaussianBlur stdDeviation="4.16667"/><feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"/><feBlend in2="BackgroundImageFix" mode="overlay" result="effect1_dropShadow_1_36"/><feBlend in="SourceGraphic" in2="effect1_dropShadow_1_36" result="shape"/></filter><filter id="ail-vscode-2" width="56.6667" height="144.007" x="79.6667" y="-8.0035" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feColorMatrix in="SourceAlpha" result="hardAlpha" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0"/><feOffset/><feGaussianBlur stdDeviation="4.16667"/><feColorMatrix values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"/><feBlend in2="BackgroundImageFix" mode="overlay" result="effect1_dropShadow_1_36"/><feBlend in="SourceGraphic" in2="effect1_dropShadow_1_36" result="shape"/></filter><linearGradient id="ail-vscode-3" x1="63.9222" x2="63.9222" y1="0.329902" y2="127.67" gradientUnits="userSpaceOnUse"><stop stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs></svg>`,
+  'antigravity': `<svg viewBox="0 0 24 24" aria-hidden="true"><mask height="23" id="ail-antigravity-0" maskUnits="userSpaceOnUse" width="24" x="0" y="1"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="#fff"></path></mask><g mask="url(#ail-antigravity-0)"><g filter="url(#ail-antigravity-1)"><path d="M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z" fill="#FFE432"></path></g><g filter="url(#ail-antigravity-4)"><path d="M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z" fill="#FC413D"></path></g><g filter="url(#ail-antigravity-5)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"></path></g><g filter="url(#ail-antigravity-6)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"></path></g><g filter="url(#ail-antigravity-7)"><path d="M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z" fill="#00B95C"></path></g><g filter="url(#ail-antigravity-8)"><path d="M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z" fill="#3186FF"></path></g><g filter="url(#ail-antigravity-9)"><path d="M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z" fill="#FBBC04"></path></g><g filter="url(#ail-antigravity-10)"><path d="M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z" fill="#3186FF"></path></g><g filter="url(#ail-antigravity-11)"><path d="M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z" fill="#749BFF"></path></g><g filter="url(#ail-antigravity-2)"><path d="M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z" fill="#FC413D"></path></g><g filter="url(#ail-antigravity-3)"><path d="M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z" fill="#FFEE48"></path></g></g><defs><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="17.587" id="ail-antigravity-1" width="19.838" x="-3.288" y="-11.917"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="1.117"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="38.565" id="ail-antigravity-4" width="38.9" x="4.251" y="-13.493"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="5.4"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.517" id="ail-antigravity-5" width="40.955" x="-21.889" y="-10.592"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.591"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.517" id="ail-antigravity-6" width="40.955" x="-21.889" y="-10.592"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.591"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.595" id="ail-antigravity-7" width="36.632" x="-19.099" y="-10.278"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.591"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="34.087" id="ail-antigravity-8" width="33.533" x=".981" y="8.758"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.363"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="35.276" id="ail-antigravity-9" width="35.978" x="-6.143" y="-21.659"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.954"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="46.523" id="ail-antigravity-10" width="45.114" x="-11.96" y="-.46"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.531"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="24.054" id="ail-antigravity-11" width="25.094" x="10.485" y=".58"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.159"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="30.007" id="ail-antigravity-2" width="33.508" x="5.833" y="-12.467"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="2.669"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="26.151" id="ail-antigravity-3" width="22.194" x="-8.355" y="-8.876"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.303"></feGaussianBlur></filter></defs></svg>`,
+  'windsurf': `<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path clip-rule="evenodd" d="M23.78 5.004h-.228a2.187 2.187 0 00-2.18 2.196v4.912c0 .98-.804 1.775-1.76 1.775a1.818 1.818 0 01-1.472-.773L13.168 5.95a2.197 2.197 0 00-1.81-.95c-1.134 0-2.154.972-2.154 2.173v4.94c0 .98-.797 1.775-1.76 1.775-.57 0-1.136-.289-1.472-.773L.408 5.098C.282 4.918 0 5.007 0 5.228v4.284c0 .216.066.426.188.604l5.475 7.889c.324.466.8.812 1.351.938 1.377.316 2.645-.754 2.645-2.117V11.89c0-.98.787-1.775 1.76-1.775h.002c.586 0 1.135.288 1.472.773l4.972 7.163a2.15 2.15 0 001.81.95c1.158 0 2.151-.973 2.151-2.173v-4.939c0-.98.787-1.775 1.76-1.775h.194c.122 0 .22-.1.22-.222V5.225a.221.221 0 00-.22-.222z"></path></svg>`,
+  'zed': `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M2.25 1.5a.75.75 0 0 0-.75.75v16.5H0V2.25A2.25 2.25 0 0 1 2.25 0h20.095c1.002 0 1.504 1.212.795 1.92L10.764 14.298h3.486V12.75h1.5v1.922a1.125 1.125 0 0 1-1.125 1.125H9.264l-2.578 2.578h11.689V9h1.5v9.375a1.5 1.5 0 0 1-1.5 1.5H5.185L2.562 22.5H21.75a.75.75 0 0 0 .75-.75V5.25H24v16.5A2.25 2.25 0 0 1 21.75 24H1.655C.653 24 .151 22.788.86 22.08L13.19 9.75H9.75v1.5h-1.5V9.375A1.125 1.125 0 0 1 9.375 8.25h5.314l2.625-2.625H5.625V15h-1.5V5.625a1.5 1.5 0 0 1 1.5-1.5h13.19L21.438 1.5z"/></svg>`,
+  'copilot': `<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M19.245 5.364c1.322 1.36 1.877 3.216 2.11 5.817.622 0 1.2.135 1.592.654l.73.964c.21.278.323.61.323.955v2.62c0 .339-.173.669-.453.868C20.239 19.602 16.157 21.5 12 21.5c-4.6 0-9.205-2.583-11.547-4.258-.28-.2-.452-.53-.453-.868v-2.62c0-.345.113-.679.321-.956l.73-.963c.392-.517.974-.654 1.593-.654l.029-.297c.25-2.446.81-4.213 2.082-5.52 2.461-2.54 5.71-2.851 7.146-2.864h.198c1.436.013 4.685.323 7.146 2.864zm-7.244 4.328c-.284 0-.613.016-.962.05-.123.447-.305.85-.57 1.108-1.05 1.023-2.316 1.18-2.994 1.18-.638 0-1.306-.13-1.851-.464-.516.165-1.012.403-1.044.996a65.882 65.882 0 00-.063 2.884l-.002.48c-.002.563-.005 1.126-.013 1.69.002.326.204.63.51.765 2.482 1.102 4.83 1.657 6.99 1.657 2.156 0 4.504-.555 6.985-1.657a.854.854 0 00.51-.766c.03-1.682.006-3.372-.076-5.053-.031-.596-.528-.83-1.046-.996-.546.333-1.212.464-1.85.464-.677 0-1.942-.157-2.993-1.18-.266-.258-.447-.661-.57-1.108-.32-.032-.64-.049-.96-.05zm-2.525 4.013c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zm5 0c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zM7.635 5.087c-1.05.102-1.935.438-2.385.906-.975 1.037-.765 3.668-.21 4.224.405.394 1.17.657 1.995.657h.09c.649-.013 1.785-.176 2.73-1.11.435-.41.705-1.433.675-2.47-.03-.834-.27-1.52-.63-1.813-.39-.336-1.275-.482-2.265-.394zm6.465.394c-.36.292-.6.98-.63 1.813-.03 1.037.24 2.06.675 2.47.968.957 2.136 1.104 2.776 1.11h.044c.825 0 1.59-.263 1.995-.657.555-.556.765-3.187-.21-4.224-.45-.468-1.335-.804-2.385-.906-.99-.088-1.875.058-2.265.394zM12 7.615c-.24 0-.525.015-.84.044.03.16.045.336.06.526l-.001.159a2.94 2.94 0 01-.014.25c.225-.022.425-.027.612-.028h.366c.187 0 .387.006.612.028-.015-.146-.015-.277-.015-.409.015-.19.03-.365.06-.526a9.29 9.29 0 00-.84-.044z"></path></svg>`,
+};
+const OUTSIDE_RULES = {ask:'once', quiet_minutes:10, pointer:true, personal:true, files:true, blocked_sites:[]};
+const OUTSIDE_ASK = {
+  once: 'An app asks one time when it starts. After you allow it, it works on its own.',
+  never: 'Connected apps start right away and act with your accounts without asking. Only use this with apps you trust.',
+  step: 'You confirm every click, page and message. Safe, but slow.',
+};
+function outsideRules() { return {...OUTSIDE_RULES, ...state.settings?.ai?.outside}; }
+function setOutsideRule(key, value) {
+  state.settings ||= {};
+  state.settings.ai ||= {};
+  state.settings.ai.outside = {...outsideRules(), [key]: value};
+  send('SaveSettings', {key: 'outside', value: state.settings.ai.outside});
+  syncOutsideRules();
+}
+function syncOutsideRules() {
+  const rules = outsideRules();
+  document.querySelectorAll('[data-outside-rule]').forEach(el => {
+    el.classList.toggle('on', !!rules[el.dataset.outsideRule]);
+    el.setAttribute('aria-checked', String(!!rules[el.dataset.outsideRule]));
+  });
+  document.querySelectorAll('[name="aia-ask"]').forEach(el => { el.checked = el.value === rules.ask; });
+  const note = document.getElementById('aia-ask-note');
+  note.textContent = OUTSIDE_ASK[rules.ask] || '';
+  note.classList.toggle('warn', rules.ask === 'never');
+  document.getElementById('aia-quiet-minutes').value = String(rules.quiet_minutes);
+  document.getElementById('aia-blocked-list').innerHTML = rules.blocked_sites.map(host =>
+    `<button type="button" data-unblock-ai-site="${escAttr(host)}" aria-label="Remove ${escAttr(host)}">${escHtml(host)}</button>`).join('');
+}
+function addBlockedAiSite() {
+  const input = document.getElementById('aia-blocked-input');
+  const host = normalizeKeepSiteInput(input.value);
+  if (!host) { toast('Enter a website, such as example.com', 'error'); return; }
+  input.value = '';
+  const sites = outsideRules().blocked_sites;
+  if (!sites.includes(host)) setOutsideRule('blocked_sites', [...sites, host]);
+}
+function syncOutsideControl(on) {
+  setToggleEl('toggle-allow-outside-control', on);
+  document.getElementById('toggle-allow-outside-control').setAttribute('aria-checked', String(on));
+  document.getElementById('outside-setup').hidden = !on;
+  syncOutsideStatus();
+}
+function syncOutsideStatus() {
+  const on = document.getElementById('toggle-allow-outside-control').classList.contains('on');
+  const connected = aiApps.filter(app => app.state === 'connected').length;
+  const status = document.getElementById('aiapps-status');
+  status.textContent = !on ? 'Off. No app can connect.' :
+    outsideAgent && outsideFree ? outsideAgent + ' is using Ventus' :
+    connected ? `Ready. ${connected} app${connected === 1 ? '' : 's'} connected.` : 'On. Connect an app to start.';
+  status.className = 'aia-note aia-status' + (on ? outsideAgent && outsideFree ? ' busy' : ' on' : '');
+  document.getElementById('aiapps-stop').hidden = !on || !outsideAgent;
+}
+function outsideControl(action, app='') { send('OutsideControl', {action, app}); }
+let aiApps = [];
+function renderAiApps() {
+  const found = aiApps.filter(app => app.state !== 'missing');
+  const missing = aiApps.filter(app => app.state === 'missing').map(app => app.name);
+  const about = {ready:'Not connected', connected:'Connected', outdated:'Needs an update'};
+  const button = (action, app, text, quiet) =>
+    `<button type="button" class="aia-pill${quiet ? ' quiet' : ''}" aria-label="${text} ${escAttr(app.name)}" onclick="outsideControl('${action}',${jsArg(app.id)})">${text}</button>`;
+  document.getElementById('aiapps-list').innerHTML = found.map(app =>
+    `<div class="aiapps-row ${escAttr(app.state)}"><span class="aia-logo">${AI_APP_LOGOS[app.id] || ''}</span>` +
+    `<div><span>${escHtml(app.name)}</span><small>${about[app.state] || ''}</small></div>` +
+    (app.state === 'connected' ? '' : button('connect', app, app.state === 'outdated' ? 'Update' : 'Connect')) +
+    (app.state === 'ready' ? '' : button('disconnect', app, 'Disconnect', true)) + '</div>').join('') ||
+    '<p class="aia-foot">No supported app was found on this PC. You can still use another app or a terminal, see below.</p>';
+  document.getElementById('aiapps-missing').textContent = missing.length ? 'Also works with ' + missing.join(', ') + ' once installed.' : '';
+  document.getElementById('aiapps-all').hidden = found.filter(app => app.state !== 'connected').length < 2;
+  document.querySelectorAll('[data-ai-logo]').forEach(el => { el.innerHTML = AI_APP_LOGOS[el.dataset.aiLogo]; });
+  syncOutsideStatus();
+}
+function toggleOutsideControl() {
+  toggleSetting('allow_outside_control');
+  syncOutsideControl(document.getElementById('toggle-allow-outside-control').classList.contains('on'));
 }
 function toggleSetting(key) {
   if (key === 'show_bookmarks_bar' || key === 'bookmarks_bar_new_tab_only') {
@@ -20647,6 +21024,11 @@ function handleDelegatedListClick(e) {
     e.preventDefault();
     e.stopPropagation();
     deleteHistoryEntry(Number(deleteHistory.dataset.deleteHistoryId));
+    return;
+  }
+  const unblockAiSite = e.target.closest('[data-unblock-ai-site]');
+  if (unblockAiSite) {
+    setOutsideRule('blocked_sites', outsideRules().blocked_sites.filter(host => host !== unblockAiSite.dataset.unblockAiSite));
     return;
   }
   const removeKeepSite = e.target.closest('[data-remove-keep-active-site]');
