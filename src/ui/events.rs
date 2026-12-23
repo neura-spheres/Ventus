@@ -49,6 +49,14 @@ pub enum MediaAction {
     Height(u32),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebShortcutAction {
+    Check,
+    Create,
+    Remove,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -223,9 +231,19 @@ pub enum ChromeCommand {
     AiPause {
         paused: bool,
     },
+    /// The AI Apps settings page: list, connect or disconnect apps, copy a text, make a new key.
+    OutsideControl {
+        action: String,
+        /// Id from `utils::ai_apps`, or empty for every app found on this PC.
+        #[serde(default)]
+        app: String,
+    },
     AiDecision {
         id: String,
         allow: bool,
+        /// "Allow everything" for an outside app: later actions of this session do not ask.
+        #[serde(default)]
+        all: bool,
     },
     AiClearChat,
     GetAiSessions,
@@ -558,6 +576,11 @@ pub enum ChromeCommand {
     MuteTab {
         tab_id: String,
     },
+    /// Look for, create or remove the desktop shortcut to a tab's website.
+    WebShortcut {
+        tab_id: String,
+        action: WebShortcutAction,
+    },
     /// JS resize-handle mousedown → Rust initiates native Win32 resize.
     /// `edge` is one of: left, right, top, bottom, topleft, topright, bottomleft, bottomright.
     BeginResize {
@@ -702,6 +725,7 @@ impl ChromeCommand {
             ChromeCommand::AiModelChange { .. } => Some("ai_model_change"),
             ChromeCommand::AiQuickAction { .. } => Some("ai_quick_action"),
             ChromeCommand::AiPause { .. } => Some("ai_pause"),
+            ChromeCommand::OutsideControl { .. } => Some("outside_control"),
             ChromeCommand::AiDecision { .. } => Some("ai_decision"),
             ChromeCommand::AiStop => Some("ai_stop"),
             ChromeCommand::AiClearChat => Some("ai_clear_chat"),
@@ -807,6 +831,11 @@ impl ChromeCommand {
             ChromeCommand::SpotlightAiQuery { .. } => Some("spotlight_ai_query"),
             ChromeCommand::TabAudioState { .. } => Some("tab_audio_state"),
             ChromeCommand::MuteTab { .. } => Some("mute_tab"),
+            ChromeCommand::WebShortcut { action, .. } => match action {
+                WebShortcutAction::Check => None,
+                WebShortcutAction::Create => Some("create_web_shortcut"),
+                WebShortcutAction::Remove => Some("remove_web_shortcut"),
+            },
             ChromeCommand::BeginResize { .. } => Some("begin_resize"),
             ChromeCommand::AdBlockToggleSite => Some("adblock_toggle_site"),
             ChromeCommand::FetchCurrencyRates => Some("fetch_currency_rates"),
@@ -1216,6 +1245,12 @@ pub enum AppEvent {
     FileIconsLoaded {
         icons: Vec<(String, String)>,
     },
+    /// Whether a page has a desktop shortcut, and what to tell the user (Err for a failure).
+    WebShortcutChecked {
+        url: String,
+        exists: bool,
+        message: Option<Result<String, String>>,
+    },
     UpdateDownloadProgress {
         received: u64,
         total: u64,
@@ -1252,6 +1287,12 @@ pub enum AppEvent {
         from_subframe: bool,
     },
     AgentRequest(crate::runtime::AgentRequest),
+    /// An outside app's session is over. Carries the AI run it belonged to.
+    OutsideAgentEnded {
+        generation: usize,
+        /// No other app has permission.
+        last: bool,
+    },
     /// Agent loop → chrome UI: display a tool call in the AI sidebar
     AiToolCallDisplay {
         label: String,
@@ -1499,6 +1540,7 @@ impl AppEvent {
             AppEvent::TrendsFailed { .. } => "trends_failed",
             AppEvent::SearchSuggestionsLoaded { .. } => "search_suggestions_loaded",
             AppEvent::FileIconsLoaded { .. } => "file_icons_loaded",
+            AppEvent::WebShortcutChecked { .. } => "web_shortcut_checked",
             AppEvent::UpdateDownloadProgress { .. } => "update_download_progress",
             AppEvent::UpdateDownloaded { .. } => "update_downloaded",
             AppEvent::UpdateDownloadFailed { .. } => "update_download_failed",
@@ -1506,6 +1548,7 @@ impl AppEvent {
             AppEvent::ContentAudioPlaying { .. } => "content_audio_playing",
             AppEvent::ContentContextMenu { .. } => "content_context_menu",
             AppEvent::AgentRequest(_) => "agent_request",
+            AppEvent::OutsideAgentEnded { .. } => "outside_agent_ended",
             AppEvent::AiToolCallDisplay { .. } => "ai_tool_call_display",
             AppEvent::AiSaveMessages { .. } => "ai_save_messages",
             AppEvent::SpotlightAiChunk { .. } => "spotlight_ai_chunk",

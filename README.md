@@ -18,6 +18,7 @@ The project is early but usable. The goal is a clean, fast, practical browser th
 - Local settings stored in SQLite
 - API keys stored in the OS keychain
 - Windows app icon and GUI release build
+- Optional [control by other AI apps](docs/AI_APPS.md), such as Claude, Codex, Cursor or Antigravity, over MCP or the `ventus-cli` command. Connect them with one click in **Settings → AI Apps**. Off by default.
 - Optional [Legacy Mode](docs/SECURITY_AND_TRUST.md#legacy-mode-for-ie-only-pages-on-windows) for trusted IE-only pages inside a Windows tab. Enable it in Security & Trust, then choose **More → Reload in Legacy Mode**.
 
 ## Media downloads

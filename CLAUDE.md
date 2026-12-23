@@ -39,6 +39,10 @@ The most critical architectural concept. Two kinds of WebViews co-exist as Win32
 | `src/runtime/native_events.rs` | Navigation, popups/new windows, accelerators |
 | `src/runtime/scripts.rs` | Init scripts injected into content pages |
 | `src/runtime/assistant.rs` | AI agent loop and streaming |
+| `src/runtime/control.rs` | Outside control: MCP server on a private Windows pipe, runs tools through `BrowserAgent` (see `docs/AI_APPS.md`) |
+| `src/runtime/outside_tools.rs` | Tools for outside AI apps: screenshots, mouse, keyboard, page code, console, uploads |
+| `src/utils/ai_apps.rs` | Connects AI apps by editing only the `ventus` entry in their settings, and installs `skills/ventus/SKILL.md` |
+| `src/bin/ventus-cli.rs` | Terminal commands and the stdio MCP bridge to that pipe |
 | `src/app.rs` | `AppState`, `ChromeCommand` handlers (`handle_chrome_command`), `handle_app_event_inner`, `TabAction` |
 | `src/ui/chrome.rs` | Chrome document loader (`chrome_html()`), `ChromeRows`, and Rust tests for chrome.html |
 | `src/ui/chrome.html` | Entire browser UI (HTML/CSS/JS, ~19k lines) compiled into the app |

@@ -37,6 +37,9 @@ The runtime fragments use `include!` from `src/runtime/mod.rs`. This keeps them 
 | `src/runtime/feed.rs` | Trends and feed refresh helpers |
 | `src/runtime/layout.rs` | `AppLayout`, clipping, z-order, content bounds, load watches, cookie snapshots |
 | `src/runtime/services.rs` | Session saves, cloud sync, notification icons, stale-event guards |
+| `src/runtime/control.rs` | MCP server for outside AI apps and `ventus-cli`, on a private Windows pipe (`docs/AI_APPS.md`) |
+| `src/runtime/outside_tools.rs` | Tools for outside AI apps: screenshots, mouse, keyboard, page code, console, uploads |
+| `src/utils/ai_apps.rs` | Connects AI apps by editing only the `ventus` entry in their settings, and installs `skills/ventus/SKILL.md` |
 | `src/runtime/assistant.rs` | AI agent execution, account auth, profile work, AI streaming |
 | `src/runtime/search_answers.rs` | Currency, market, Wikipedia, and instant-answer helpers |
 | `src/runtime/system.rs` | Memory limits, image saving, and clipboard integration |

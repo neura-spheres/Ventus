@@ -32,7 +32,11 @@ use ui::chrome::chrome_html;
 use ui::events::{AppEvent, ChromeCommand, MediaAction};
 
 #[cfg(windows)]
+mod control;
+#[cfg(windows)]
 mod legacy;
+#[cfg(windows)]
+mod outside_tools;
 
 const MOD_CTRL: usize = 1;
 const MOD_SHIFT: usize = 2;
@@ -89,6 +93,7 @@ const MAX_DOWNLOAD_RESUMES: u32 = 8;
 const ABORT_RETRY_DELAY: Duration = Duration::from_millis(app::ABORT_RETRY_DELAY_MS);
 const DOWNLOAD_RESUME_DELAY: Duration = Duration::from_secs(2);
 const SESSION_SAVE_DELAY: Duration = Duration::from_secs(3);
+const CLOSE_SYNC_TIMEOUT: Duration = Duration::from_secs(2);
 const WEBVIEW_PROFILE_RELEASE_TIMEOUT: Duration = Duration::from_secs(12);
 const WEBVIEW_PROFILE_RELEASE_POLL: u64 = 50;
 const CONTENT_BG: (u8, u8, u8, u8) = (255, 255, 255, 255);
@@ -974,6 +979,7 @@ pub fn run() {
     let mut save_session_after_batch = false;
     let mut sync_id = 0u64;
     let mut sync_dirty = (false, false, false);
+    let mut sync_upload = None;
     let mut normal_ubol = UbolGate::default();
     if new_window {
         // The main window already loaded uBOL into the shared browser process. Re-adding it here
@@ -1090,6 +1096,16 @@ pub fn run() {
     let mut agent_paused = false;
     let mut held_agent_request: Option<AgentRequest> = None;
     let mut agent_approval: Option<String> = None;
+    // The approval area currently belongs to an outside app.
+    let mut outside_shown = false;
+    // The user pressed Stop, so the next app has to ask even when the setting says never.
+    let mut outside_stopped = false;
+    #[cfg(windows)]
+    let mut outside = control::Outside::new(
+        proxy.clone(),
+        state.ai_pending_tools.clone(),
+        Arc::clone(&ai_generation),
+    );
     let mut incognito_open = state.tab_manager.has_incognito();
     let mut chrome_shown = true;
     let mut chrome_ready_done = false;

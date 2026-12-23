@@ -1332,6 +1332,13 @@ pub enum TabAction {
     },
     /// Read Windows shell icons off the event loop thread (see `ChromeCommand::GetFileIcons`).
     LoadFileIcons(Vec<String>),
+    WebShortcut {
+        action: crate::ui::events::WebShortcutAction,
+        tab_id: String,
+        url: String,
+        title: String,
+        favicon: Option<String>,
+    },
     CacheFavicon {
         domain: String,
         favicon_url: String,
@@ -1909,6 +1916,7 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::AiStop
         | ChromeCommand::AiPause { .. }
+        | ChromeCommand::OutsideControl { .. }
         | ChromeCommand::AiDecision { .. } => None,
         ChromeCommand::BookmarkAdd => {
             if let Some(tab) = state.tab_manager.active_tab() {
@@ -2266,6 +2274,22 @@ pub fn handle_chrome_command(
         ChromeCommand::MuteTab { tab_id } => {
             let muted = !state.tab_manager.get_tab(&tab_id)?.is_muted;
             Some(TabAction::SetTabMuted { tab_id, muted })
+        }
+        ChromeCommand::WebShortcut { tab_id, action } => {
+            let tab = state.tab_manager.get_tab(&tab_id)?;
+            // A file on the desktop would outlive the Incognito session.
+            if !crate::utils::url::is_valid_url(&tab.url)
+                || state.tab_manager.tab_is_incognito(&tab_id)
+            {
+                return None;
+            }
+            Some(TabAction::WebShortcut {
+                action,
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                favicon: tab.favicon.clone(),
+                tab_id,
+            })
         }
         ChromeCommand::AdBlockToggleSite => {
             let url = state
@@ -6294,7 +6318,7 @@ pub fn handle_app_event_inner(
                 .push(crate::ai::ChatMessage::assistant(assistant_text));
             None
         }
-        AppEvent::AgentRequest(_) => None,
+        AppEvent::AgentRequest(_) | AppEvent::OutsideAgentEnded { .. } => None,
         AppEvent::SpotlightAiChunk { text, done } => {
             let text_js = serde_json::to_string(&text).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
@@ -6632,6 +6656,25 @@ pub fn handle_app_event_inner(
             ));
             None
         }
+        AppEvent::WebShortcutChecked {
+            url,
+            exists,
+            message,
+        } => {
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura?.setWebShortcut({}, {exists})",
+                serde_json::Value::String(url)
+            ));
+            if let Some(message) = message {
+                let kind = if message.is_ok() { "success" } else { "error" };
+                let message = message.unwrap_or_else(|error| error);
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura?.mediaNotice({}, '{kind}')",
+                    serde_json::Value::String(message)
+                ));
+            }
+            None
+        }
         AppEvent::UpdateDownloadProgress { received, total } => {
             if state.update_progress.is_none() {
                 return None;
@@ -6957,6 +7000,8 @@ fn with_local_security_settings(mut remote: AppSettings, local: &AppSettings) ->
     remote.ai.gemini_base_url = local.ai.gemini_base_url.clone();
     remote.ai.allow_browser_actions = local.ai.allow_browser_actions;
     remote.ai.require_action_confirmation = local.ai.require_action_confirmation;
+    remote.ai.allow_outside_control = local.ai.allow_outside_control;
+    remote.ai.outside = local.ai.outside.clone();
     // The agent obeys the system prompt, so another device or account must not write it.
     remote.ai.system_prompt = local.ai.system_prompt.clone();
     remote.dev = local.dev.clone();
@@ -7033,6 +7078,8 @@ mod tests {
         let mut remote = crate::config::AppSettings::default();
         remote.ai.openai_base_url = "https://attacker.example/v1".into();
         remote.ai.require_action_confirmation = !local.ai.require_action_confirmation;
+        remote.ai.allow_outside_control = true;
+        remote.ai.outside.ask = crate::config::OutsideAsk::Never;
         remote.privacy.https_only = !local.privacy.https_only;
         remote.privacy.secure_dns_template = "https://attacker.example/dns".into();
         remote.downloads.default_folder = r"\\attacker\share".into();
@@ -7053,6 +7100,8 @@ mod tests {
             merged.ai.require_action_confirmation,
             local.ai.require_action_confirmation
         );
+        assert!(!merged.ai.allow_outside_control);
+        assert_eq!(merged.ai.outside, local.ai.outside);
         assert_eq!(merged.privacy.https_only, local.privacy.https_only);
         assert_eq!(
             merged.privacy.secure_dns_template,
@@ -7359,6 +7408,17 @@ fn handle_save_settings(
             if let Some(v) = value.as_str() {
                 state.settings.ai.gemini_base_url =
                     clean_ai_base_url(v, "https://generativelanguage.googleapis.com/v1beta");
+            }
+        }
+        "allow_outside_control" => {
+            if let Some(v) = value.as_bool() {
+                state.settings.ai.allow_outside_control = v;
+            }
+        }
+        "outside" => {
+            if let Ok(rules) = serde_json::from_value::<crate::config::OutsideRules>(value.clone())
+            {
+                state.settings.ai.outside = rules.cleaned();
             }
         }
         "openai_use_responses_api" => {
@@ -7742,14 +7802,8 @@ fn handle_save_settings(
         }
         "always_keep_active_sites" => {
             if let Some(arr) = value.as_array() {
-                let mut seen = std::collections::HashSet::new();
-                state.settings.performance.always_keep_active_sites = arr
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .filter_map(crate::config::normalize_keep_active_site)
-                    .filter(|h| seen.insert(h.clone()))
-                    .take(200)
-                    .collect();
+                state.settings.performance.always_keep_active_sites =
+                    crate::config::clean_sites(arr.iter().filter_map(|v| v.as_str()));
             }
         }
         _ => {

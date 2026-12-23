@@ -1,6 +1,30 @@
 //! Metadata only. Never log a request, page, approval payload or provider error verbatim.
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
+
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+
+/// Marks the built-in assistant as working, so outside apps wait until it is done.
+pub(super) struct Busy(usize);
+
+impl Busy {
+    pub fn new(generation: usize) -> Self {
+        BUSY.store(generation, Ordering::SeqCst);
+        Self(generation)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        // A newer run may already have taken over.
+        let _ = BUSY.compare_exchange(self.0, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
+
+pub(super) fn busy(generation: usize) -> bool {
+    generation != 0 && BUSY.load(Ordering::SeqCst) == generation
+}
 
 pub(super) fn id(generation: usize) -> u64 {
     (u64::from(std::process::id()) << 32) | u64::from(generation as u32)
@@ -13,6 +37,7 @@ pub(super) struct Run {
     pub failures: usize,
     pub outcome: &'static str,
     started: Instant,
+    _busy: Busy,
 }
 
 impl Run {
@@ -28,6 +53,7 @@ impl Run {
             failures: 0,
             outcome: "interrupted",
             started: Instant::now(),
+            _busy: Busy::new(generation),
         }
     }
 }
@@ -55,7 +81,15 @@ pub(super) fn tool(name: &str) -> &str {
         | "go_forward"
         | "click_element"
         | "type_text"
-        | "select_option" => name,
+        | "select_option"
+        | "fill_form"
+        | "find_elements"
+        | "press_key"
+        | "wait_for"
+        | "run_steps"
+        | "outside" => name,
+        #[cfg(windows)]
+        _ if super::outside_tools::NAMES.contains(&name) => name,
         _ => "unknown",
     }
 }

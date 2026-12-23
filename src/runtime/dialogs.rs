@@ -782,6 +782,29 @@ fn resolve_script_dialog(id: &str, accept: bool, result_text: &str, suppress: bo
     }
 }
 
+/// The alert, confirm or prompt box a tab has open, for AI apps. Answers it if `answer` is given.
+#[cfg(windows)]
+fn agent_dialog(tab: &str, answer: Option<(bool, String)>, chrome: &WebView) -> AgentValue {
+    let open = PENDING_SCRIPT_DIALOGS.with(|map| {
+        let map = map.borrow();
+        let (id, pending) = map.iter().find(|(_, p)| p.tab_id == tab)?;
+        let message = unsafe { read_pwstr(|text| pending.args.Message(text)) };
+        let message = sanitize_dialog_text(&message, true, MAX_DIALOG_MESSAGE_CHARS);
+        Some((id.clone(), agent_json!({"kind":pending.kind,"message":message})))
+    });
+    let Some((id, info)) = open else {
+        return AgentValue::Null;
+    };
+    if let Some((accept, text)) = answer {
+        resolve_script_dialog(&id, accept, &text, false);
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura?.forgetNativeDialogs({})",
+            serde_json::json!([id])
+        ));
+    }
+    info
+}
+
 #[cfg(windows)]
 fn resolve_basic_auth(
     id: &str,

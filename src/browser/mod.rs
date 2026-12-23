@@ -12,4 +12,5 @@ pub mod tab;
 pub mod tab_manager;
 pub mod trends;
 pub mod trust;
+pub mod web_shortcut;
 pub mod workspace;
