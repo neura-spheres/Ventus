@@ -6,7 +6,7 @@ AI apps on your PC, such as Claude Code or Codex, can use the Ventus window you 
 
 1. Open **Settings → AI Apps** and switch on **Let AI apps use Ventus**.
 2. Click **Connect** next to your app. This adds Ventus to that app's own settings, plus a skill that teaches it to use this browser well. Nothing else in those settings changes, and **Disconnect** takes both out again.
-3. Quit the app completely, open it again, and ask for something: "Use Ventus to compare prices for a USB microphone".
+3. Quit the app completely (closing the window leaves some apps, like Claude, running next to the clock), open it again, and ask for something: "Use Ventus to compare prices for a USB microphone".
 
 The first time an app uses Ventus, the AI sidebar opens and asks you once. After **Allow** it works on its own. **Stop** ends it at any moment, and the next app that wants to continue has to ask, even if you chose **Never** below.
 
