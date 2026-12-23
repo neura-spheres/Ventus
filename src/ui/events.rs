@@ -49,6 +49,14 @@ pub enum MediaAction {
     Height(u32),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebShortcutAction {
+    Check,
+    Create,
+    Remove,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -558,9 +566,10 @@ pub enum ChromeCommand {
     MuteTab {
         tab_id: String,
     },
-    /// Put a shortcut to a tab's website on the desktop.
-    CreateWebShortcut {
+    /// Look for, create or remove the desktop shortcut to a tab's website.
+    WebShortcut {
         tab_id: String,
+        action: WebShortcutAction,
     },
     /// JS resize-handle mousedown → Rust initiates native Win32 resize.
     /// `edge` is one of: left, right, top, bottom, topleft, topright, bottomleft, bottomright.
@@ -811,7 +820,11 @@ impl ChromeCommand {
             ChromeCommand::SpotlightAiQuery { .. } => Some("spotlight_ai_query"),
             ChromeCommand::TabAudioState { .. } => Some("tab_audio_state"),
             ChromeCommand::MuteTab { .. } => Some("mute_tab"),
-            ChromeCommand::CreateWebShortcut { .. } => Some("create_web_shortcut"),
+            ChromeCommand::WebShortcut { action, .. } => match action {
+                WebShortcutAction::Check => None,
+                WebShortcutAction::Create => Some("create_web_shortcut"),
+                WebShortcutAction::Remove => Some("remove_web_shortcut"),
+            },
             ChromeCommand::BeginResize { .. } => Some("begin_resize"),
             ChromeCommand::AdBlockToggleSite => Some("adblock_toggle_site"),
             ChromeCommand::FetchCurrencyRates => Some("fetch_currency_rates"),
@@ -1221,9 +1234,11 @@ pub enum AppEvent {
     FileIconsLoaded {
         icons: Vec<(String, String)>,
     },
-    /// What to tell the user, or None if the desktop shortcut could not be created.
-    WebShortcutCreated {
-        message: Option<String>,
+    /// Whether a page has a desktop shortcut, and what to tell the user (Err for a failure).
+    WebShortcutChecked {
+        url: String,
+        exists: bool,
+        message: Option<Result<String, String>>,
     },
     UpdateDownloadProgress {
         received: u64,
@@ -1508,7 +1523,7 @@ impl AppEvent {
             AppEvent::TrendsFailed { .. } => "trends_failed",
             AppEvent::SearchSuggestionsLoaded { .. } => "search_suggestions_loaded",
             AppEvent::FileIconsLoaded { .. } => "file_icons_loaded",
-            AppEvent::WebShortcutCreated { .. } => "web_shortcut_created",
+            AppEvent::WebShortcutChecked { .. } => "web_shortcut_checked",
             AppEvent::UpdateDownloadProgress { .. } => "update_download_progress",
             AppEvent::UpdateDownloaded { .. } => "update_downloaded",
             AppEvent::UpdateDownloadFailed { .. } => "update_download_failed",

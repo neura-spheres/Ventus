@@ -1332,7 +1332,8 @@ pub enum TabAction {
     },
     /// Read Windows shell icons off the event loop thread (see `ChromeCommand::GetFileIcons`).
     LoadFileIcons(Vec<String>),
-    CreateWebShortcut {
+    WebShortcut {
+        action: crate::ui::events::WebShortcutAction,
         tab_id: String,
         url: String,
         title: String,
@@ -2273,7 +2274,7 @@ pub fn handle_chrome_command(
             let muted = !state.tab_manager.get_tab(&tab_id)?.is_muted;
             Some(TabAction::SetTabMuted { tab_id, muted })
         }
-        ChromeCommand::CreateWebShortcut { tab_id } => {
+        ChromeCommand::WebShortcut { tab_id, action } => {
             let tab = state.tab_manager.get_tab(&tab_id)?;
             // A file on the desktop would outlive the Incognito session.
             if !crate::utils::url::is_valid_url(&tab.url)
@@ -2281,7 +2282,8 @@ pub fn handle_chrome_command(
             {
                 return None;
             }
-            Some(TabAction::CreateWebShortcut {
+            Some(TabAction::WebShortcut {
+                action,
                 url: tab.url.clone(),
                 title: tab.title.clone(),
                 favicon: tab.favicon.clone(),
@@ -6653,18 +6655,23 @@ pub fn handle_app_event_inner(
             ));
             None
         }
-        AppEvent::WebShortcutCreated { message } => {
-            let (message, kind) = match message {
-                Some(message) => (message, "success"),
-                None => (
-                    "Could not create a desktop shortcut for this page".to_string(),
-                    "error",
-                ),
-            };
+        AppEvent::WebShortcutChecked {
+            url,
+            exists,
+            message,
+        } => {
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura?.mediaNotice({}, '{kind}')",
-                serde_json::Value::String(message)
+                "window.__neura?.setWebShortcut({}, {exists})",
+                serde_json::Value::String(url)
             ));
+            if let Some(message) = message {
+                let kind = if message.is_ok() { "success" } else { "error" };
+                let message = message.unwrap_or_else(|error| error);
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura?.mediaNotice({}, '{kind}')",
+                    serde_json::Value::String(message)
+                ));
+            }
             None
         }
         AppEvent::UpdateDownloadProgress { received, total } => {

@@ -1,5 +1,6 @@
 //! Desktop shortcuts that open a website in Ventus: a `.lnk` that runs `ventus.exe --url <page>`.
 
+use crate::ui::events::WebShortcutAction;
 use anyhow::{Context, Result};
 use image::{imageops, DynamicImage, RgbaImage};
 use std::path::{Path, PathBuf};
@@ -169,29 +170,50 @@ fn shortcut_args(url: &Url) -> Option<String> {
     (!expands).then_some(args)
 }
 
-/// Puts the shortcut on the desktop and in the Start menu, where Windows search finds it.
-/// Returns what to tell the user. Blocking: call it off the UI thread.
+/// Creates or removes the page's shortcut and returns what to tell the user, and whether the
+/// page has a shortcut now. Blocking: call it off the UI thread.
 #[cfg(windows)]
-pub fn create(
+pub fn run(
+    action: WebShortcutAction,
     url: &str,
     title: &str,
     icon: Option<&DynamicImage>,
     data_dir: &Path,
-) -> Result<String> {
+) -> (Option<Result<String>>, bool) {
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-    let dirs = directories::UserDirs::new().context("no user folders")?;
-    let desktop = dirs.desktop_dir().context("no desktop folder")?;
+    let dirs = directories::UserDirs::new();
+    let Some(desktop) = dirs.as_ref().and_then(|dirs| dirs.desktop_dir()) else {
+        return (Some(Err(anyhow::anyhow!("no desktop folder"))), false);
+    };
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-    let created = create_in(desktop, start_menu_dir(), url, title, icon, data_dir);
+    let start_menu = start_menu_dir();
+    let places: Vec<PathBuf> = std::iter::once(desktop.to_path_buf())
+        .chain(start_menu.as_ref().ok().cloned())
+        .collect();
+    let done = match action {
+        WebShortcutAction::Check => None,
+        WebShortcutAction::Create => {
+            Some(create_in(desktop, start_menu, url, title, icon, data_dir))
+        }
+        WebShortcutAction::Remove => Some(remove_in(&places, url)),
+    };
+    let exists = !find_all(&places, url).is_empty();
     if com {
         unsafe { CoUninitialize() };
     }
-    created
+    (done, exists)
 }
 
 #[cfg(not(windows))]
-pub fn create(_: &str, _: &str, _: Option<&DynamicImage>, _: &Path) -> Result<String> {
-    anyhow::bail!("desktop shortcuts need Windows")
+pub fn run(
+    _: WebShortcutAction,
+    _: &str,
+    _: &str,
+    _: Option<&DynamicImage>,
+    _: &Path,
+) -> (Option<Result<String>>, bool) {
+    let error = anyhow::anyhow!("desktop shortcuts need Windows");
+    (Some(Err(error)), false)
 }
 
 #[cfg(windows)]
@@ -207,6 +229,7 @@ fn start_menu_dir() -> Result<PathBuf> {
     Ok(Path::new(&programs).join("Ventus Websites"))
 }
 
+/// Puts the shortcut on the desktop and in the Start menu, where Windows search finds it.
 #[cfg(windows)]
 fn create_in(
     desktop: &Path,
@@ -222,7 +245,7 @@ fn create_in(
     // A site without a usable icon gets the Ventus one.
     let icon = icon.and_then(|icon| save_icon(icon, data_dir).ok());
     let put = |dir: &Path, name: &str| -> Result<String> {
-        let path = shortcut_path(dir, name, &exe, &args);
+        let path = shortcut_path(dir, name, &args);
         write_link(&path, &exe, &args, icon.as_deref())?;
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         Ok(name.into_owned())
@@ -243,18 +266,57 @@ fn create_in(
     Ok(format!("Added \u{201c}{name}\u{201d} to {place}"))
 }
 
-/// The shortcut `dir` already has for this page, whatever its name, or else a free name.
-/// Another file is never replaced.
+/// Removes the page's shortcuts. The icon stays: a shortcut pinned to the taskbar may use it.
 #[cfg(windows)]
-fn shortcut_path(dir: &Path, name: &str, exe: &Path, args: &str) -> PathBuf {
-    let existing = std::fs::read_dir(dir)
+fn remove_in(places: &[PathBuf], url: &str) -> Result<String> {
+    let found = find_all(places, url);
+    let first = found.first().context("this page has no shortcut")?;
+    let name = first.file_stem().unwrap_or_default().to_string_lossy();
+    for path in &found {
+        std::fs::remove_file(path)?;
+    }
+    if let Some(start_menu) = places.get(1) {
+        // Fails, as it should, while other websites are still in there.
+        let _ = std::fs::remove_dir(start_menu);
+    }
+    Ok(format!(
+        "Removed \u{201c}{name}\u{201d} from your desktop and Windows search"
+    ))
+}
+
+#[cfg(windows)]
+fn find_all(places: &[PathBuf], url: &str) -> Vec<PathBuf> {
+    let Some(args) = Url::parse(url).ok().and_then(|url| shortcut_args(&url)) else {
+        return Vec::new();
+    };
+    places.iter().flat_map(|dir| find(dir, &args)).collect()
+}
+
+/// The page's shortcuts in `dir`, whatever their name. Any copy of Ventus counts, so one that
+/// opens an old or moved copy is updated or removed too.
+#[cfg(windows)]
+fn find(dir: &Path, args: &str) -> Vec<PathBuf> {
+    let is_ventus = |target: &Path| {
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        name.to_ascii_lowercase().starts_with("ventus")
+    };
+    std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "lnk"))
-        .find(|path| read_link(path).is_ok_and(|(target, saved)| target == exe && saved == args));
-    if let Some(path) = existing {
+        .filter(|path| {
+            read_link(path).is_ok_and(|(target, saved)| saved == args && is_ventus(&target))
+        })
+        .collect()
+}
+
+/// The shortcut `dir` already has for this page, or else a free name. Another file is never
+/// replaced.
+#[cfg(windows)]
+fn shortcut_path(dir: &Path, name: &str, args: &str) -> PathBuf {
+    if let Some(path) = find(dir, args).into_iter().next() {
         return path;
     }
     let mut path = dir.join(format!("{name}.lnk"));
@@ -437,6 +499,37 @@ mod tests {
                 assert_eq!(args, format!("--url \"{url}\""), "{length}");
             }
         }
+
+        // Removing takes the page's own shortcuts, even ones that open another copy of Ventus.
+        let places = [dir.clone(), start.clone()];
+        let old_copy = dir.join("Old.lnk");
+        let args = shortcut_args(&Url::parse("https://a.test/").unwrap()).unwrap();
+        write_link(&old_copy, Path::new(r"C:\gone\Ventus-1.0.exe"), &args, None).unwrap();
+        let other_app = dir.join("Other.lnk");
+        write_link(&other_app, Path::new(r"C:\gone\other.exe"), &args, None).unwrap();
+        assert_eq!(find_all(&places, "https://a.test/").len(), 3);
+        let message = remove_in(&places, "https://a.test/").unwrap();
+        assert!(message.ends_with("from your desktop and Windows search"));
+        assert!(find_all(&places, "https://a.test/").is_empty());
+        assert!(remove_in(&places, "https://a.test/").is_err());
+        assert!(other_app.exists() && dir.join("Chat.lnk").exists());
+        assert_eq!(find_all(&places, "https://b.test/").len(), 2);
+
+        // The Start menu folder goes with its last website.
+        for path in find_all(&places, "https://b.test/") {
+            let (_, args) = read_link(&path).unwrap();
+            assert_eq!(args, "--url \"https://b.test/\"");
+        }
+        for length in [900, 2000, 7000] {
+            remove_in(
+                &places,
+                &format!("https://a.test/?q={}", "a".repeat(length)),
+            )
+            .unwrap();
+        }
+        assert!(start.exists());
+        remove_in(&places, "https://b.test/").unwrap();
+        assert!(!start.exists());
 
         // No Start menu: the desktop still gets its shortcut, and the message says only that.
         let missing = Err(anyhow::anyhow!("no Start menu"));

@@ -8738,6 +8738,7 @@ window.__neura = {
     refreshChatGptAfterPlanError(msg);
   },
   showSuccess(msg) { toast(msg, 'success'); },
+  setWebShortcut(url, exists) { setWebShortcut(url, exists); },
   restartNeeded() { markRestartPending(); },
   showSavePassword(origin, username, isUpdate, tabId) { showSavePasswordBanner(origin, username, isUpdate, tabId); },
   hideSavePassword() { hideSavePasswordBanner(); },
@@ -20995,6 +20996,14 @@ function handleTabSearchKey(e) {
 // CONTEXT MENUS
 // ============================================================
 let _ctxActions = [];
+// Pages with a desktop shortcut, as last seen, and the tab menu to redraw if that was wrong.
+const _webShortcutUrls = new Set();
+let _tabMenu = null;
+function setWebShortcut(url, exists) {
+  if (_webShortcutUrls.has(url) === exists) return;
+  if (exists) _webShortcutUrls.add(url); else _webShortcutUrls.delete(url);
+  if (_tabMenu && _tabMenu.actions === _ctxActions && _tabMenu.url === url) _tabMenu.redraw();
+}
 function tabContextMenu(ev, tabId) {
   ev.preventDefault();
   ev.stopPropagation();
@@ -21045,10 +21054,13 @@ function tabContextMenu(ev, tabId) {
       }
     });
     if (/^https?:/i.test(tab.url) && !isIncognitoWorkspace()) {
+      const action = _webShortcutUrls.has(tab.url) ? 'remove' : 'create';
       items.push({
-        label: 'Create desktop shortcut',
-        action: () => send('CreateWebShortcut', {tab_id: tabId})
+        label: action === 'remove' ? 'Remove desktop shortcut' : 'Create desktop shortcut',
+        action: () => send('WebShortcut', {tab_id: tabId, action})
       });
+      // The user can delete a shortcut by hand, so every menu asks what is there now.
+      send('WebShortcut', {tab_id: tabId, action: 'check'});
     }
   }
 
@@ -21076,6 +21088,7 @@ function tabContextMenu(ev, tabId) {
   items.push({label: 'Close tab', danger: true, action: () => send('CloseTab', {id: tabId})});
 
   showContextMenu(ev.clientX, ev.clientY, items);
+  _tabMenu = {url: tab.url, actions: _ctxActions, redraw: () => tabContextMenu(ev, tabId)};
 }
 function wsContextMenu(ev, wsId) {
   ev.preventDefault();
