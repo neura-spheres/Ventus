@@ -1388,14 +1388,17 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .sb-page{
   height:100%;overflow-y:auto;overflow-x:hidden;
   padding:4px 6px;display:flex;flex-direction:column;gap:1px;
-  scrollbar-width:thin;scrollbar-color:var(--border) transparent;
   will-change:transform,opacity;
 }
-.sb-page::-webkit-scrollbar{width:3px}
-.sb-page::-webkit-scrollbar-track{background:transparent}
-.sb-page::-webkit-scrollbar-thumb{background:var(--border);border-radius:99px}
+/* Mixed from the text color, so it shows wherever the tab titles do: any theme, glass or not.
+   Not scrollbar-color: tabs inherit that, so each hover would restyle all of them. */
+.sb-page::-webkit-scrollbar{width:10px}
+.sb-page::-webkit-scrollbar-thumb{
+  min-height:32px;border:2px solid transparent;border-radius:99px;
+  background:color-mix(in srgb,var(--text) 50%,transparent) padding-box;
+}
+.sb-page::-webkit-scrollbar-thumb:hover{background-color:color-mix(in srgb,var(--text) 80%,transparent)}
 #app.sidebar-collapsed .sb-page{scrollbar-width:none}
-#app.sidebar-collapsed .sb-page::-webkit-scrollbar{width:0;height:0;display:none}
 #app.sidebar-collapsed .sb-viewport::before,
 #app.sidebar-collapsed .sb-viewport::after{
   content:'';position:absolute;left:0;right:0;height:20px;pointer-events:none;z-index:3;
@@ -5029,6 +5032,27 @@ html.transparent-glass #bookmarks-bar{
 html.transparent-glass #sidebar{
   background:var(--glass-sidebar-bg);
 }
+/* Only the sidebar itself moves over a page, so it carries a blurred picture of it (or a plain tint
+   without one). Over a website that fades once the page blurs itself underneath. Pages can be any
+   color, so they are dimmed behind light text and lifted behind dark text: keep these filters in
+   step with sidebar_frost_script. */
+#sidebar-still{display:none}
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still{
+  display:block;position:absolute;inset:0;z-index:0;pointer-events:none;
+  background:rgb(30,32,38) 0 0 no-repeat;opacity:0;transition:opacity .15s ease .06s;
+}
+/* Glass pages leave see-through pictures. The filter below halves this to the plain tint. */
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still.shot{background-color:rgb(60,64,76)}
+html.transparent-glass[data-theme="light"] #app.sidebar-auto-hide #sidebar-still{background-color:rgb(232,233,237)}
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still.on{opacity:1;transition:none}
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still.on.live{opacity:0;transition:opacity .15s ease}
+#sidebar-still:not(.shot){background-image:none!important} /* a picture of another page */
+#sidebar-still.shot div{
+  position:absolute;inset:0;
+  background:var(--glass-sidebar-bg); /* the sidebar's own tint lies under the picture */
+  backdrop-filter:blur(22px) saturate(160%) brightness(.5);
+}
+[data-theme="light"] #sidebar-still.shot div{backdrop-filter:blur(22px) saturate(160%) contrast(.4) brightness(1.6)}
 html.transparent-glass #ai-sidebar,
 html.transparent-glass #app-sidebar{
   background:var(--glass-sidebar-bg);
@@ -5388,6 +5412,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
 
 <!-- SIDEBAR -->
 <div id="sidebar">
+  <div id="sidebar-still" aria-hidden="true"><div></div></div>
 
   <!-- Brand: wordmark (expanded) / icon (collapsed) + new tab -->
   <div class="sidebar-brand">
@@ -6978,7 +7003,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Opaque chrome (GPU test)</div>
-            <div class="toggle-desc">Builds the UI layer opaque instead of transparent. Use to compare GPU usage on video. Soft shadows and corners over the page are lost while on. Needs a restart to take effect.</div>
+            <div class="toggle-desc">Builds the UI layer opaque instead of transparent. Use to compare GPU usage on video. Soft shadows and corners over the page are lost while on. Debug builds only. Needs a restart with Transparent glass off to take effect.</div>
           </div>
           <div class="toggle-switch" id="toggle-dev-opaque-chrome" onclick="toggleSetting('dev_opaque_chrome')"></div>
         </div>
@@ -7533,6 +7558,8 @@ function send(cmd, data={}) {
     sc = cmd.replace(/([A-Z])/g, (m, c, i) => (i > 0 ? '_' : '') + c.toLowerCase());
     _cmdSnakeCache[cmd] = sc;
   }
+  // The next page has no blur of its own yet, so the sidebar covers it first.
+  if (/^(SwitchTab|NewTab|SwitchWorkspace)$/.test(cmd) || (cmd === 'CloseTab' && data.id === state.active_tab_id)) setSidebarLive(false);
   window.ipc.postMessage(JSON.stringify({cmd: sc, ...data}));
 }
 
@@ -7852,6 +7879,128 @@ function syncPopupBlurStage(instant) {
   }
 }
 
+function sendBlurCapture(tabKey) {
+  _popupBlurTabKey = tabKey;
+  _popupBlurInFlight = true;
+  _popupBlurInFlightAt = Date.now();
+  _frostShotUrl = sidebarInPicture() ? null : state.active_url || '';
+  send('CaptureBlurBackdrop');
+}
+
+// ── Floating sidebar frost ──
+// Two WebViews cannot slide in step, so only the sidebar moves. It brings its own blurred picture
+// of the page (#sidebar-still). Once it covers its place, a website blurs itself underneath, live,
+// and the picture fades; before it leaves, the picture is back.
+const SIDEBAR_FROST_PULSE = 500;
+let _frostShotUrl = null; // the page being captured, or null if the picture is no use
+let _frostShot = null;
+let _frostTimer = 0;
+let _frostLive = false; // the website was asked to blur itself
+let _frostTab = ''; // the last tab that was asked, or is having its picture taken first
+let _frostSlideEnd = 0;
+let _sidebarLeaving = false; // waits for the website's blur to go before it slides away
+let _sidebarSolid = false; // pinned, with the page moved out from under it
+
+function sidebarOnScreen() {
+  return document.getElementById('sidebar').getBoundingClientRect().right > 0;
+}
+
+// Chrome pages share a WebView with the sidebar. A website only has the blur it was asked for.
+function sidebarInPicture() {
+  return isChromeRenderedPage() ? sidebarOnScreen() : _frostLive && _frostTab === state.active_tab_id;
+}
+
+function sidebarFrostShotFits() {
+  const shot = _frostShot;
+  return !!shot && shot.url === (state.active_url || '') && shot.w === window.innerWidth && shot.h === window.innerHeight;
+}
+
+function setSidebarLive(on) {
+  document.getElementById('sidebar-still').classList.toggle('live', on);
+}
+
+function paintSidebarStill() {
+  const still = document.getElementById('sidebar-still');
+  still.classList.toggle('on', !_sidebarSolid);
+  still.classList.toggle('shot', sidebarFrostShotFits());
+}
+
+// Repeats while the sidebar floats: a page that navigates loses its strip, a strip that stops
+// hearing from us removes itself, and settings or tab search may only interrupt it.
+function syncSidebarFrost() {
+  const wanted = sidebarPeeking && !sidebarPinned && !_sidebarLeaving && !horizontalTabs();
+  const usable = wanted && shouldUsePopupContentBlur();
+  const website = !isChromeRenderedPage();
+  paintSidebarStill();
+  if (!usable || !website || _frostTab !== state.active_tab_id) setSidebarLive(false);
+  clearTimeout(_frostTimer);
+  const sliding = _frostSlideEnd - performance.now();
+  if (usable && website && sliding > 0) {
+    _frostTimer = setTimeout(syncSidebarFrost, sliding);
+    return;
+  }
+  if (usable && website && _frostTab !== state.active_tab_id && !state.is_loading && !sidebarFrostShotFits()) {
+    // Opened from the sidebar: its picture has to be taken before its blur is in it.
+    _frostTab = state.active_tab_id;
+    _frostLive = false;
+    preCapturePopupBlur(true);
+  } else if (usable && website) {
+    _frostLive = true;
+    _frostTab = state.active_tab_id;
+    send('SidebarFrost', { show: true, light: effectiveTheme() === 'light' });
+  } else {
+    endSidebarFrost();
+  }
+  if (wanted) _frostTimer = setTimeout(syncSidebarFrost, SIDEBAR_FROST_PULSE);
+}
+
+function endSidebarFrost() {
+  clearTimeout(_frostTimer);
+  if (!_frostLive) return;
+  _frostLive = false;
+  send('SidebarFrost', { show: false, light: false });
+}
+
+// Every way of closing the sidebar goes through here, so its blur strip always goes with it.
+function markSidebarClosed() {
+  _sidebarLeaving = _sidebarSolid = false;
+  cancelSidebarHide();
+  clearSidebarClipTimer();
+  clearSidebarPinTimer();
+  sidebarPeeking = false;
+  sidebarPinned = false;
+  paintSidebarStill();
+  setSidebarLive(false);
+  document.getElementById('app').classList.remove('sidebar-floating-open');
+  endSidebarFrost();
+  // Captures taken while the sidebar was open are no use to it, so take one once it is gone.
+  if (!isChromeRenderedPage() || !sidebarFrostShotFits()) scheduleChromeBlurPreWarm(400);
+}
+
+// Normal and Incognito tabs can show the same address, so a picture never leaves its workspace.
+function forgetSidebarFrostShot() {
+  _frostShot = _frostShotUrl = null;
+  document.getElementById('sidebar-still').style.backgroundImage = '';
+}
+
+async function takeSidebarFrostShot(dataUrl, fromChrome) {
+  const url = _frostShotUrl;
+  const current = () => url === (state.active_url || '') && isChromeRenderedPage() === fromChrome;
+  if (!current() || sidebarInPicture()) return;
+  const w = window.innerWidth, h = window.innerHeight, page = getContentViewportRect();
+  const img = new Image();
+  img.src = dataUrl;
+  try { await img.decode(); } catch (_) { return; }
+  if (!current() || sidebarInPicture() || !page) return;
+  const el = document.getElementById('sidebar-still');
+  el.style.backgroundImage = `url("${dataUrl}")`;
+  // A chrome page's picture is of the whole window, a website's only of the page.
+  el.style.backgroundSize = fromChrome ? `${w}px ${h}px` : `${page.width}px ${page.height}px`;
+  el.style.backgroundPosition = fromChrome ? `0 ${-page.top}px` : '0 0';
+  _frostShot = { url, w, h };
+  if (sidebarPeeking) syncSidebarFrost();
+}
+
 function preCapturePopupBlur(urgent) {
   if (!shouldUsePopupContentBlur() || _popupBlurRects.size > 0 || isPopupBlurInFlight()) {
     return;
@@ -7862,10 +8011,7 @@ function preCapturePopupBlur(urgent) {
     if (!urgent && age < 1200) return;
     if (urgent && age < 350) return;
   }
-  _popupBlurTabKey = tabKey;
-  _popupBlurInFlight = true;
-  _popupBlurInFlightAt = Date.now();
-  send('CaptureBlurBackdrop');
+  sendBlurCapture(tabKey);
 }
 
 function scheduleChromeBlurPreWarm(delayMs = 180) {
@@ -7873,7 +8019,10 @@ function scheduleChromeBlurPreWarm(delayMs = 180) {
     clearTimeout(_chromeBlurPreWarmTimer);
     _chromeBlurPreWarmTimer = 0;
   }
-  if (!isChromeRenderedPage() || !shouldUsePopupContentBlur() || _popupBlurRects.size) return;
+  if (!shouldUsePopupContentBlur() || _popupBlurRects.size) return;
+  // A website's picture is only for the auto-hide sidebar, and only good once the page is there.
+  if (!isChromeRenderedPage()
+    && (window._lastNavLoading || !document.getElementById('app').classList.contains('sidebar-auto-hide'))) return;
   _chromeBlurPreWarmTimer = setTimeout(() => {
     _chromeBlurPreWarmTimer = 0;
     preCapturePopupBlur(true);
@@ -7910,10 +8059,7 @@ function requestPopupContentBlur(force) {
     return;
   }
   if (isChromeRenderedPage()) return;
-  _popupBlurTabKey = tabKey;
-  _popupBlurInFlight = true;
-  _popupBlurInFlightAt = Date.now();
-  send('CaptureBlurBackdrop');
+  sendBlurCapture(tabKey);
 }
 
 function clearAllPopupBlur(keepRects) {
@@ -8388,6 +8534,7 @@ window.__neura = {
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
     const wsChanged = state.active_workspace_id !== prevWs || isIncognitoWorkspace() !== prevIncognito;
     if (wsChanged) {
+      forgetSidebarFrostShot();
       cancelSearchSuggestions();
       lastTypedOmnibox = '';
     }
@@ -8409,6 +8556,7 @@ window.__neura = {
       if (_popupBlurRects.size && shouldUsePopupContentBlur()) {
         requestPopupContentBlur(true);
       }
+      syncSidebarFrost();
     }
     if (tabChanged || urlChanged || prevZoom !== activeZoomLevel()) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
     if (urlChanged && pwdSaveTabId && pwdSaveTabId === state.active_tab_id) {
@@ -8476,6 +8624,12 @@ window.__neura = {
   showNativeDialog(dialog) { showNativeDialog(dialog); },
   forgetNativeDialogs(ids) { forgetNativeDialogs(ids); },
   reportSent(ok) { reportSent(!!ok); },
+  // The website finished parsing a new document, which has no strip yet.
+  sidebarFrostLost() { syncSidebarFrost(); },
+  sidebarFrostReady(ready) {
+    setSidebarLive(ready && _frostLive && !_sidebarLeaving && _frostTab === state.active_tab_id);
+  },
+  sidebarFrostGone() { if (_sidebarLeaving) slideSidebarAway(); },
   setContentBlur(dataUrl, fromChrome) {
     const pending = _popupBlurInFlight;
     _popupBlurInFlight = false;
@@ -8490,6 +8644,7 @@ window.__neura = {
       requestAnimationFrame(() => { el.classList.add('show'); });
       return;
     }
+    if (shouldUsePopupContentBlur()) takeSidebarFrostShot(dataUrl, !!fromChrome);
     if (shouldUsePopupContentBlur() && (_popupBlurRects.size || pending)) {
       _popupBlurDataUrl = dataUrl;
       _popupBlurFromChrome = !!fromChrome;
@@ -8638,6 +8793,7 @@ window.__neura = {
     const nextLoading = !!loading;
     if (window._lastNavLoading === nextLoading) return;
     window._lastNavLoading = nextLoading;
+    if (!nextLoading) scheduleChromeBlurPreWarm(500);
     watchBlockedCount();
     const reloadBtn = document.getElementById('btn-reload');
     if (nextLoading) {
@@ -8689,7 +8845,7 @@ window.__neura = {
     checkHttpWarningPlaceholder(url);
     checkErrorPlaceholder(url);
     checkAppsPlaceholder(url);
-    if (urlChanged) scheduleChromeBlurPreWarm();
+    if (urlChanged) { scheduleChromeBlurPreWarm(); syncSidebarFrost(); }
   },
   setFindResult(result) {
     applyFindResult(result || {});
@@ -8770,12 +8926,7 @@ window.__neura = {
       tspExitAiMode();
     }
     if (!sidebarPinned) {
-      cancelSidebarHide();
-      clearSidebarClipTimer();
-      clearSidebarPinTimer();
-      sidebarPeeking = false;
-      const app = document.getElementById('app');
-      if (app) app.classList.remove('sidebar-floating-open');
+      markSidebarClosed();
       _syncSidebarBtnState();
     }
   },
@@ -10875,10 +11026,7 @@ function applySidebarMode() {
   app.classList.toggle('show-bookmarks-bar', bookmarksBarVisible());
   scheduleBalanceToolbarUrl();
   if ((!isAutoHide || horizontal) && sidebarPeeking) {
-    cancelSidebarHide();
-    sidebarPeeking = false;
-    sidebarPinned  = false;
-    app.classList.remove('sidebar-floating-open');
+    markSidebarClosed();
   }
   const sidebarGroup = document.getElementById('sidebar-behavior-settings');
   const sidebarSelect = document.getElementById('set-sidebar-mode');
@@ -11572,10 +11720,13 @@ function cancelSidebarHide() {
     clearTimeout(sidebarHideTimer);
     sidebarHideTimer = null;
   }
+  if (_sidebarLeaving) {
+    _sidebarLeaving = false;
+    syncSidebarFrost();
+  }
 }
 
 function clearSidebarClipTimer() {
-  ++sidebarClipAnimId;
   if (sidebarClipTimer !== null) {
     clearTimeout(sidebarClipTimer);
     sidebarClipTimer = null;
@@ -11634,54 +11785,35 @@ function scheduleSidebarPin() {
   clearSidebarPinTimer();
   sidebarPinTimer = setTimeout(() => {
     sidebarPinTimer = null;
-    if (sidebarPeeking && sidebarPinned) send('SidebarPeek', {visible: true, pinned: true});
+    if (!sidebarPeeking || !sidebarPinned) return;
+    send('SidebarPeek', {visible: true, pinned: true});
+    _sidebarSolid = true;
+    paintSidebarStill();
   }, 200);
 }
 
+// The page's own blur has to go while the sidebar still covers it. A page that is too busy to
+// answer does not hold the sidebar for long.
 function _doHideSidebar() {
-  clearSidebarPinTimer();
+  if (_sidebarLeaving) return;
+  if (!_frostLive) return slideSidebarAway();
+  _sidebarLeaving = true;
+  clearTimeout(_frostTimer);
+  setSidebarLive(false);
+  sidebarHideTimer = setTimeout(slideSidebarAway, 300);
+  // Two frames on, the sidebar's own picture is on screen.
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (_sidebarLeaving) endSidebarFrost(); }));
+}
+
+function slideSidebarAway() {
   const wasPinned = sidebarPinned;
-  sidebarPeeking = false;
-  sidebarPinned  = false;
-  document.getElementById('app').classList.remove('sidebar-floating-open');
+  markSidebarClosed();
   _syncSidebarBtnState();
-  clearSidebarClipTimer();
   if (wasPinned) send('SidebarPeek', {visible: true, pinned: false});
-  // Drive the clip column down in lockstep with the slide-out so no black gap shows.
-  animSidebarClip();
   sidebarClipTimer = setTimeout(() => {
     sidebarClipTimer = null;
     if (!sidebarPeeking) send('SidebarPeek', {visible: false, pinned: false});
   }, 220);
-}
-
-// Stream the auto-hide sidebar's live right-edge to Rust each animation frame so
-// the chrome clip column + content cut track the sliding sidebar exactly. This
-// keeps the area the sidebar vacates filled by content (outside the clip) instead
-// of the transparent chrome showing the dark window background as a black bar.
-// Reads getBoundingClientRect() so it follows the real (eased) CSS transform.
-function animSidebarClip() {
-  const myId = ++sidebarClipAnimId;
-  const el = document.getElementById('sidebar');
-  if (!el) return;
-  const startT = performance.now();
-  const DUR = 260; // > the 0.2s CSS slide and the 220ms SidebarPeek timeout
-  let lastSentRight = -1;
-  function frame(now) {
-    if (myId !== sidebarClipAnimId) return; // superseded by a newer show/hide
-    const right = Math.max(0, el.getBoundingClientRect().right);
-    const rounded = Math.round(right);
-    if (rounded !== lastSentRight) {
-      lastSentRight = rounded;
-      send('SidebarClipWidth', {w: right});
-    }
-    if (now - startT < DUR) {
-      requestAnimationFrame(frame);
-    } else {
-      send('SidebarClipWidth', {w: -1}); // release override → normal clip logic
-    }
-  }
-  requestAnimationFrame(frame);
 }
 
 // pin=true: opened via button click — stays open until explicitly closed
@@ -11693,22 +11825,22 @@ function showFloatingSidebar(pin) {
     clearSidebarClipTimer();
     sidebarPinned = !!pin;
     sidebarPeeking = true;
+    _frostSlideEnd = performance.now() + 220;
     document.getElementById('app').classList.add('sidebar-floating-open');
-    const right = document.getElementById('sidebar').getBoundingClientRect().right;
-    send('SidebarClipWidth', {w: Math.max(0, right)});
     send('SidebarPeek', {visible: true, pinned: false});
     if (pin) scheduleSidebarPin();
-    animSidebarClip();
+    syncSidebarFrost();
   } else if (pin) {
     sidebarPinned = true;
     scheduleSidebarPin();
+    syncSidebarFrost();
   }
   _syncSidebarBtnState();
 }
 
 // Schedule a close with debounce — allows mouse to travel from trigger to sidebar
 function scheduledHide() {
-  if (!sidebarPeeking || sidebarPinned) return;
+  if (!sidebarPeeking || sidebarPinned || _sidebarLeaving) return;
   const pop = document.getElementById('sb-ws-popover');
   if (pop && pop.classList.contains('visible')) return;
   // Keep the auto-hide sidebar open while a context menu spawned from it is showing —
@@ -11728,7 +11860,6 @@ function scheduledHide() {
 function hideFloatingSidebar(force) {
   if (!sidebarPeeking) return;
   if (sidebarPinned && !force) return;
-  cancelSidebarHide();
   _doHideSidebar();
 }
 
@@ -11769,24 +11900,14 @@ function saveSetting(key, value) {
     if (!state.settings.appearance) state.settings.appearance = {};
     state.settings.appearance.sidebar_mode = value;
     state.sidebar_collapsed = value === 'compact';
-    cancelSidebarHide();
-    clearSidebarClipTimer();
-    clearSidebarPinTimer();
-    sidebarPeeking = false;
-    sidebarPinned = false;
-    document.getElementById('app').classList.remove('sidebar-floating-open');
+    markSidebarClosed();
     applySidebarMode();
   }
   if (key === 'tab_layout') {
     if (!state.settings) state.settings = {};
     if (!state.settings.appearance) state.settings.appearance = {};
     state.settings.appearance.tab_layout = tabLayoutKey(value);
-    cancelSidebarHide();
-    clearSidebarClipTimer();
-    clearSidebarPinTimer();
-    sidebarPeeking = false;
-    sidebarPinned = false;
-    document.getElementById('app').classList.remove('sidebar-floating-open');
+    markSidebarClosed();
     applySidebarMode();
     renderTabs();
   }
@@ -20818,7 +20939,6 @@ let sidebarPinned  = false;
 let sidebarHideTimer = null;
 let sidebarClipTimer = null;
 let sidebarPinTimer = null;
-let sidebarClipAnimId = 0;
 let sidebarWidthAnimation = null;
 const sidebarHideDelay = 100;
 let tabSearchIdx = -1;

@@ -898,6 +898,10 @@ pub fn run() {
     attach_process_failed_handler(&chrome, proxy.clone(), "__chrome__".to_string(), false);
     #[cfg(windows)]
     reconcile_profile_site_permissions(&chrome, false);
+    #[cfg(windows)]
+    if state.settings.appearance.transparent_glass {
+        clear_chrome_background(&chrome);
+    }
     #[cfg(not(windows))]
     let chrome_hwnd = None;
 

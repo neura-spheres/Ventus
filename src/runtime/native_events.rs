@@ -136,7 +136,14 @@ fn attach_navigation_handler(
         }
     }
     let navs_loading = Arc::clone(&navs);
+    let proxy_loading = proxy.clone();
+    let tab_loading = tab_id.clone();
     let loading_handler = ContentLoadingEventHandler::create(Box::new(move |_, args| {
+        // A new document has no sidebar strip yet.
+        let _ = proxy_loading.send_event(AppEvent::SidebarFrostReady {
+            tab_id: tab_loading.clone(),
+            ready: false,
+        });
         let Some(args) = args else { return Ok(()) };
         unsafe {
             let mut error_page = BOOL::default();

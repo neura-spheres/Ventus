@@ -139,15 +139,10 @@ impl AppLayout {
         let sidebar_w = logical_to_physical(sidebar_css_w, scale);
 
         let clip_sidebar_w = if is_auto_hide && !state.sidebar_pinned {
-            let exp_w = logical_to_physical(config.sidebar_expanded_w as f64, scale);
-            if let Some(ov) = state.sidebar_clip_w_override {
-                // JS streams the sidebar's live edge during the slide animation so the
-                // chrome clip column (and the content cut derived from it) follow the
-                // sidebar exactly, leaving no transparent gap that would expose the dark
-                // window background as a black bar.
-                logical_to_physical(ov, scale).min(exp_w)
-            } else if state.sidebar_auto_hide_open {
-                exp_w
+            // Full width from the first frame of the slide: the UI is see-through beside the
+            // sidebar and the page lies under it, so nothing has to follow the moving edge.
+            if state.sidebar_auto_hide_open {
+                logical_to_physical(config.sidebar_expanded_w as f64, scale)
             } else {
                 0
             }
@@ -1198,6 +1193,11 @@ fn apply_layout_inner(
         state,
         config,
     );
+    // Cut before the page shows or moves, uncut after: it must never cover the sidebar.
+    #[cfg(windows)]
+    if content_cut_w(state, layout) > 0 {
+        sync_content_clip(content_views, state, layout);
+    }
     sync_content_views(content_views, state, layout, resize_only);
     #[cfg(windows)]
     sync_content_clip(content_views, state, layout);
@@ -2212,6 +2212,27 @@ fn set_window_surface(
     false
 }
 
+/// Makes the chrome see-through for glass. Windows 7 compatibility mode, or "Opaque chrome" in
+/// debug builds, creates it solid, which hides the backdrop behind it.
+#[cfg(windows)]
+fn clear_chrome_background(chrome: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller2, COREWEBVIEW2_COLOR,
+    };
+    use wv2core::Interface;
+
+    let clear = COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 };
+    let result = unsafe {
+        chrome
+            .controller()
+            .cast::<ICoreWebView2Controller2>()
+            .and_then(|controller| controller.SetDefaultBackgroundColor(clear))
+    };
+    if let Err(error) = result {
+        tracing::warn!(target: "ventus::layout", %error, "could not make the chrome transparent for glass");
+    }
+}
+
 /// Whether an Incognito window must stay out of screenshots and recordings.
 #[cfg(windows)]
 fn incognito_capture_blocked(state: &AppState) -> bool {
@@ -2708,7 +2729,11 @@ fn chrome_needs_top(state: &AppState) -> bool {
     let has_overlay = state.suggestion_overlay_rects.keys().any(|owner| {
         !(state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice"))
     });
-    chrome_owns_content(state) || has_overlay || state.ai_sidebar_open || state.app_sidebar_open
+    chrome_owns_content(state)
+        || has_overlay
+        || state.ai_sidebar_open
+        || state.app_sidebar_open
+        || state.sidebar_floats()
 }
 
 #[cfg(windows)]
@@ -2717,17 +2742,20 @@ fn sync_content_clip(
     state: &AppState,
     layout: AppLayout,
 ) {
-    let Some(id) = state.tab_manager.active_tab_id.as_deref() else {
-        return;
-    };
-    let Some(wv) = content_views.get(id) else {
-        return;
-    };
-    let Some(hwnd) = webview_hwnd(wv) else {
-        return;
-    };
-    let cut = content_cut_w(state, layout);
-    set_content_clip_region(hwnd, layout.content.width, layout.content.height, cut);
+    let hwnd_of = |id: &str| content_views.get(id).and_then(webview_hwnd);
+    if let Some(hwnd) = state.tab_manager.active_tab_id.as_deref().and_then(hwnd_of) {
+        let cut = content_cut_w(state, layout);
+        set_content_clip_region(hwnd, layout.content.width, layout.content.height, cut);
+    }
+    // The page still showing under a new tab has lost its strip. It keeps its own bounds: a new
+    // tab can have a bookmarks bar that the page had not.
+    if let Some(hwnd) = state.held_content_id_for_sync().and_then(hwnd_of) {
+        let bounds = LAST_CONTENT_BOUNDS.with(|c| c.borrow().get(&hwnd).copied());
+        if let Some((_, _, width, height)) = bounds {
+            let cut = sidebar_cut_w(state, layout);
+            set_content_clip_region(hwnd, width as u32, height as u32, cut);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -2735,19 +2763,18 @@ fn content_cut_w(state: &AppState, layout: AppLayout) -> u32 {
     if GLASS_ACTIVE.with(|g| g.get()) && state.content_cover_open {
         return layout.content.width.max(1);
     }
-    if state.content_fullscreen || !state.sidebar_auto_hide_open {
-        return 0;
-    }
-    if matches!(
-        state.settings.appearance.tab_layout,
-        crate::config::TabLayout::Horizontal
-    ) {
-        return 0;
-    }
-    if !matches!(
-        state.settings.appearance.sidebar_mode,
-        crate::config::SidebarMode::AutoHide
-    ) {
+    sidebar_cut_w(state, layout)
+}
+
+/// How much of the page the floating sidebar covers and has to be cut away. Only while a website
+/// that should blur itself there does not: until then its text would show through the glass.
+fn sidebar_cut_w(state: &AppState, layout: AppLayout) -> u32 {
+    let blurs = match &state.sidebar_frost {
+        Some((id, ready)) => *ready && state.tab_manager.active_tab_id.as_ref() == Some(id),
+        // Not asked yet: the sidebar still carries its own picture of the page.
+        None => true,
+    };
+    if blurs || !state.sidebar_floats() || !GLASS_ACTIVE.with(|g| g.get()) {
         return 0;
     }
     let left = layout.content.x.max(0) as u32;
@@ -4078,6 +4105,57 @@ mod clip_cache_tests {
         assert_eq!(content_cut_w(&state, layout), 1);
 
         GLASS_ACTIVE.with(|g| g.set(false));
+    }
+
+    #[test]
+    fn floating_sidebar_shows_only_a_page_that_blurs_itself() {
+        let root = std::env::temp_dir().join(format!("ventus-frost-{}", uuid::Uuid::new_v4()));
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        state.settings.appearance.sidebar_mode = config::SidebarMode::AutoHide;
+        let config = LayoutConfig {
+            sidebar_expanded_w: 240,
+            sidebar_collapsed_w: 52,
+            ai_sidebar_w: 340,
+            min_content_w: 320,
+            min_ai_sidebar_w: 280,
+            app_sidebar_w: 380,
+            app_header_h: 46,
+        };
+        let layout_of =
+            |state: &AppState| AppLayout::calculate(PhysicalSize::new(1200, 800), 1.0, state, &config);
+        GLASS_ACTIVE.with(|g| g.set(true));
+        state.tab_manager.active_tab_id = Some("a".into());
+        assert!(!chrome_needs_top(&state));
+        assert_eq!(layout_of(&state).clip_sidebar_w, 0);
+
+        // The slide: the sidebar is on top over its full width at once, and the page stays whole.
+        state.sidebar_auto_hide_open = true;
+        let layout = layout_of(&state);
+        assert!(chrome_needs_top(&state));
+        assert_eq!(layout.clip_sidebar_w, 240);
+        assert_eq!(sidebar_cut_w(&state, layout), 0);
+
+        // Asked to blur itself, the page is cut away until it does.
+        state.sidebar_frost = Some(("a".into(), false));
+        assert_eq!(sidebar_cut_w(&state, layout), 240);
+        state.sidebar_frost = Some(("a".into(), true));
+        assert_eq!(sidebar_cut_w(&state, layout), 0);
+        // Another tab opened from the sidebar has no blur yet.
+        state.tab_manager.active_tab_id = Some("b".into());
+        assert_eq!(sidebar_cut_w(&state, layout), 240);
+        GLASS_ACTIVE.with(|g| g.set(false));
+        assert_eq!(sidebar_cut_w(&state, layout), 0);
+
+        state.sidebar_pinned = true;
+        assert!(!chrome_needs_top(&state));
     }
 }
 

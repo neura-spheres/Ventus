@@ -642,6 +642,7 @@ mod tests {
             "html.transparent-glass #toolbar{",
             "html.transparent-glass #horizontal-tab-list .tab-item.active{--chrome-bg:var(--glass-tab-lift);background:linear-gradient(var(--glass-tab-sheen),var(--glass-tab-lift) 85%)}",
             "html.transparent-glass #sidebar{",
+            "html.transparent-glass #app.sidebar-auto-hide #sidebar-still.on{opacity:1;transition:none}",
             "html.transparent-glass #ai-sidebar,",
             "--ai-text:var(--glass-text);",
             "html.transparent-glass #address-bar:not(:focus-within):not(.suggestions-open){",
