@@ -75,7 +75,6 @@
   --ai-line:var(--chrome-border);
   --ai-soft:var(--soft-btn-bg);
   --ai-ring:rgba(255,255,255,0.14);
-  --ai-ok:var(--success);
   --ai-warn:var(--text-dim);
   --ai-danger:var(--danger);
   --ai-shadow:rgba(0,0,0,0.34);
@@ -213,7 +212,6 @@
   --ai-text:var(--text);
   --ai-muted:var(--text-muted);
   --ai-dim:var(--text-dim);
-  --ai-ok:var(--success);
   --ai-warn:var(--text-dim);
   --ai-line:var(--chrome-border);
   --ai-soft:var(--soft-btn-bg);
@@ -1910,24 +1908,6 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 /* A question from an AI app needs the room, or its buttons end up below the edge. */
 #ai-sidebar:has(#agent-review:not([hidden])) #ai-quick-actions{display:none}
 #ai-sidebar:not(.ai-chatting) #agent-controls{margin-top:auto}
-#ai-key-status{
-  display:inline-flex;align-items:center;gap:7px;max-width:100%;
-  margin-top:12px;padding:5px 10px;border-radius:999px;
-  background:var(--bg-card);border:1px solid var(--border-subtle);
-  color:var(--ai-muted);font-size:11.5px;font-weight:550;font-family:var(--font);
-  cursor:pointer;text-align:left;
-  transition:background var(--transition),border-color var(--transition),color var(--transition);
-}
-#ai-key-status:hover{background:var(--bg-hover);border-color:var(--border);color:var(--text)}
-#ai-key-dot{
-  width:6px;height:6px;border-radius:50%;background:var(--warning);
-  box-shadow:none;flex-shrink:0;
-}
-#ai-key-dot.ok{
-  background:var(--ai-ok);
-  box-shadow:0 0 0 3px color-mix(in srgb,var(--ai-ok) 18%,transparent);
-}
-#ai-key-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ai-messages{
   flex:1;overflow-y:auto;padding:14px 14px 16px;
   display:flex;flex-direction:column;gap:12px;min-height:0;
@@ -1975,6 +1955,18 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
   margin:8px 0 12px;padding:3px 0 3px 11px;border-left:2.5px solid var(--accent);
   color:var(--ai-muted);
 }
+.ai-msg.assistant li>:is(ul,ol){margin:4px 0 4px 16px}
+.ai-task{list-style:none;margin-left:-16px!important}
+:is(.ai-msg.assistant,.tsp-ai-a) a{color:var(--accent);text-decoration:none;cursor:pointer;overflow-wrap:anywhere}
+:is(.ai-msg.assistant,.tsp-ai-a) a:is(:hover,:focus-visible){text-decoration:underline}
+:is(.ai-msg.assistant,.tsp-ai-a) hr{border:0;border-top:1px solid var(--border);margin:14px 0}
+/* Wide tables scroll on their own instead of stretching the sidebar. */
+.ai-table{overflow-x:auto;margin:8px 0 12px;border:1px solid var(--border);border-radius:10px}
+.ai-table table{border-collapse:collapse;width:100%;font-size:12px;line-height:1.45}
+.ai-table :is(th,td){padding:7px 10px;text-align:left;vertical-align:top;min-width:76px}
+.ai-table th{font-weight:650;background:var(--bg-card)}
+.ai-table td{border-top:1px solid var(--border-subtle)}
+.ai-table :is(th,td)+:is(th,td){border-left:1px solid var(--border-subtle)}
 #ai-messages .ai-msg,
 #ai-messages .ai-msg *,
 #ai-messages .ai-thinking-summary,
@@ -4147,7 +4139,11 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   background:var(--bg);border:1px solid var(--border);
   border-radius:4px;padding:1px 5px;
 }
-.tsp-ai-a ul{margin:6px 0 6px 18px;padding:0;}
+.tsp-ai-a :is(ul,ol){margin:6px 0 6px 20px;padding:0;}
+.tsp-ai-a :is(h1,h2,h3,h4){margin:14px 0 6px;font-size:14.5px;font-weight:700;line-height:1.3;}
+.tsp-ai-a pre{margin:8px 0;padding:10px 12px;overflow-x:auto;white-space:pre-wrap;background:var(--bg);border:1px solid var(--border);border-radius:10px;}
+.tsp-ai-a pre code{background:none;border:0;padding:0;}
+.tsp-ai-a blockquote{margin:8px 0;padding:2px 0 2px 11px;border-left:2.5px solid var(--accent);color:var(--text-muted);}
 .tsp-ai-a li{margin:4px 0;}
 .tsp-ai-a p{margin:8px 0;}
 .tsp-ai-a > :first-child{margin-top:0;}
@@ -6014,10 +6010,6 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
     </div>
     <h3>Ventus Assistant</h3>
     <div class="ai-hero-sub">Ask about the page you’re viewing, attach files, or start a general conversation.</div>
-    <button id="ai-key-status" onclick="openSettings('ai')" title="Open AI provider settings">
-      <span id="ai-key-dot"></span>
-      <span id="ai-key-text">Add an API key locally</span>
-    </button>
   </div>
   <div id="ai-messages">
     <div class="ai-empty"></div>
@@ -6779,7 +6771,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
                   <summary>How to start</summary>
                   <div>
                     <ol>
-                      <li>Connect your app above, then quit it and open it again.</li>
+                      <li>Connect your app above, then quit it completely and open it again.</li>
                       <li>Keep Ventus open and ask for something, like <b>"Use Ventus to compare prices for a USB microphone"</b>.</li>
                       <li>Choose <b>Allow</b> when Ventus asks. After that it works on its own until you press <b>Stop</b>.</li>
                     </ol>
@@ -6789,7 +6781,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
                 <details>
                   <summary>Something isn't working</summary>
                   <div>
-                    <p><b>The app doesn't know Ventus.</b> Quit it completely and open it again. Most apps only load tools when they start.</p>
+                    <p><b>The app doesn't know Ventus.</b> Quit it completely and open it again. Most apps only load tools when they start. Claude Desktop keeps running when you close its window, so right-click its icon next to the clock and choose Quit.</p>
                     <p><b>It can't reach Ventus.</b> Ventus has to be open with the switch on. After restarting Ventus, reconnect in the app or restart it too.</p>
                     <p><b>It has to wait.</b> Ventus can't ask you in full screen. Leave full screen first.</p>
                     <p><b>It needs an update.</b> The key changed or Ventus moved. Choose Update next to the app.</p>
@@ -15701,15 +15693,8 @@ function renderAiSidebar() {
   if ((provider === 'chatgpt' || (state.ai_open && !saved)) && !chatgptAccount && !chatgptAccountPending) requestChatGptAccount();
   renderAiGate(saved);
   updateProviderDdUI(provider);
-  const dot = document.getElementById('ai-key-dot');
-  const text = document.getElementById('ai-key-text');
   const pill = document.getElementById('ai-model-pill');
   const page = document.getElementById('ai-page-title');
-  if (dot) dot.classList.toggle('ok', saved);
-  if (text) text.textContent = provider === 'chatgpt'
-    ? (saved ? 'Using your ChatGPT plan' : chatGptPlanStatus())
-    : provider === 'ollama' ? 'Using local Ollama'
-    : (saved ? providerLabel(provider) + ' key saved locally' : 'Add ' + providerLabel(provider) + ' key locally');
   if (pill) {
     const label = modelDisplayName(provider, model);
     pill.textContent = !saved || !model ? 'Choose model' : label.length > 22 ? label.slice(0, 20) + '..' : label;
@@ -16140,158 +16125,164 @@ function appendAiActivity(title, body='') {
   }
   scrollAiToBottom();
 }
-function renderAiMarkdownLegacy(text) {
-  // Escape HTML entities first
-  let s = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-  // Code blocks (```...```)
-  s = s.replace(/```([\s\S]*?)```/g, (_, code) =>
-    '<pre style="background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;overflow-x:auto;white-space:pre-wrap;margin:4px 0"><code>' + code.trim() + '</code></pre>');
-  // Inline code
-  s = s.replace(/`([^`\n]+)`/g, '<code style="background:var(--bg);border:1px solid var(--border);border-radius:4px;padding:1px 5px;font-size:12px">$1</code>');
-  // Bold **text** or __text__
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
-  // Italic *text* or _text_
-  s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-  s = s.replace(/_([^_\n]+)_/g, '<em>$1</em>');
-  // Bullet lists (lines starting with - or *)
-  s = s.replace(/(^|\n)([ \t]*[-*] .+)+/g, (match) => {
-    const items = match.trim().split('\n').filter(Boolean);
-    return '<ul style="margin:4px 0 4px 16px;padding:0">' +
-      items.map(i => '<li>' + i.replace(/^[ \t]*[-*] /, '') + '</li>').join('') +
-      '</ul>';
-  });
-  // Newlines → line breaks (after block elements are handled)
-  s = s.replace(/\n\n/g, '<br><br>').replace(/\n/g, '<br>');
-  return s;
-}
+// The AI's answers can quote any website, so all text is escaped, only web and mail addresses
+// become links, and pictures are links too: loading one would tell its server something.
 function renderAiMarkdown(text) {
-  const source = String(text || '').replace(/\r\n/g, '\n').trim();
-  if (!source) return '';
-
-  const mainText = source
+  const mainText = String(text || '').replace(/\r\n?/g, '\n')
     .replace(/<think(?:ing)?(?:\s[^>]*)?>[\s\S]*?<\/think(?:ing)?>/ig, '')
-    .replace(/<think(?:ing)?(?:\s[^>]*)?>[\s\S]*$/i, '')
-    .trim();
-
-  const lines = mainText.split('\n');
+    .replace(/<think(?:ing)?(?:\s[^>]*)?>[\s\S]*$/i, '');
+  return renderMarkdownBlocks(mainText.split('\n'), 0);
+}
+function markdownCells(line) {
+  return line.trim().replace(/^\|/, '').replace(/(^|[^\\])\|$/, '$1')
+    .split(/(?<!\\)\|/).map(cell => cell.replace(/\\\|/g, '|').trim());
+}
+function renderMarkdownBlocks(lines, depth) {
+  const itemOf = line => line.match(/^(\s*)([-*+\u2022]|\d{1,9}[.)])\s+(\S.*)$/);
+  const isRule = line => /^\s*([-*_])(\s*\1){2,}\s*$/.test(line);
+  const indent = line => line.match(/^\s*/)[0].replace(/\t/g, '    ').length;
+  const isTable = i => {
+    if (!lines[i].includes('|')) return false;
+    const next = lines[i + 1];
+    // A table that is still being written: its first lines would flash as raw text.
+    if (i + 2 >= lines.length && /^\s*\|.*\|\s*$/.test(lines[i]) && /^[\s|:-]*$/.test(next || '')) return true;
+    return !!next && next.includes('|') && markdownCells(next).every(cell => /^:?-+:?$/.test(cell));
+  };
   const html = [];
   let paragraph = [];
-  let listType = null;
-  let inCode = false;
-  let codeLines = [];
-
-  const closeParagraph = () => {
-    if (!paragraph.length) return;
-    html.push('<p>' + paragraph.map(renderInlineMarkdown).join('<br>') + '</p>');
+  const flush = () => {
+    if (paragraph.length) html.push('<p>' + paragraph.map(line => renderInlineMarkdown(line)).join('<br>') + '</p>');
     paragraph = [];
   };
-  const closeList = () => {
-    if (!listType) return;
-    html.push(`</${listType}>`);
-    listType = null;
-  };
-  const openList = (type) => {
-    closeParagraph();
-    if (listType && listType !== type) closeList();
-    if (!listType) {
-      listType = type;
-      html.push(`<${type}>`);
-    }
-  };
-  const closeBlocks = () => {
-    closeParagraph();
-    closeList();
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/\s+$/, '');
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const trimmed = line.trim();
+    if (!trimmed) { flush(); continue; }
 
-    if (trimmed.startsWith('```')) {
-      if (inCode) {
-        html.push('<pre><code>' + escHtml(codeLines.join('\n')) + '</code></pre>');
-        codeLines = [];
-        inCode = false;
-      } else {
-        closeBlocks();
-        inCode = true;
+    const fence = trimmed.match(/^(`{3,}|~{3,})[^`]*$/);
+    if (fence) {
+      flush();
+      const base = indent(line);
+      const code = [];
+      while (++i < lines.length) {
+        const end = lines[i].trim();
+        if (end.length >= fence[1].length && end === fence[1][0].repeat(end.length)) break;
+        code.push(lines[i].slice(Math.min(base, lines[i].search(/\S|$/))));
       }
+      html.push('<pre><code>' + escHtml(code.join('\n')) + '</code></pre>');
       continue;
     }
 
-    if (inCode) {
-      codeLines.push(rawLine);
-      continue;
-    }
-
-    if (!trimmed) {
-      closeBlocks();
-      continue;
-    }
-
-    const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
-      closeBlocks();
-      const level = heading[1].length;
-      html.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      flush();
+      const level = Math.min(heading[1].length, 4);
+      html.push(`<h${level}>${renderInlineMarkdown(heading[2].replace(/\s#+$/, ''))}</h${level}>`);
       continue;
     }
 
-    const quote = trimmed.match(/^>\s?(.+)$/);
-    if (quote) {
-      closeBlocks();
-      html.push('<blockquote>' + renderInlineMarkdown(quote[1]) + '</blockquote>');
+    if (isRule(line)) { flush(); html.push('<hr>'); continue; }
+
+    if (isTable(i)) {
+      flush();
+      const heads = markdownCells(line);
+      const align = markdownCells(lines[i + 1] || '').map(cell =>
+        /^:-+:$/.test(cell) ? 'center' : /^-+:$/.test(cell) ? 'right' : '');
+      const row = (cells, tag) => '<tr>' + heads.map((_, n) =>
+        `<${tag}${align[n] ? ` style="text-align:${align[n]}"` : ''}>${renderInlineMarkdown(cells[n])}</${tag}>`).join('') + '</tr>';
+      const rows = [];
+      for (i++; i + 1 < lines.length && lines[i + 1].includes('|'); i++) rows.push(row(markdownCells(lines[i + 1]), 'td'));
+      html.push(`<div class="ai-table"><table><thead>${row(heads, 'th')}</thead><tbody>${rows.join('')}</tbody></table></div>`);
       continue;
     }
 
-    const bullet = trimmed.match(/^[-*\u2022]\s+(.+)$/);
-    if (bullet) {
-      openList('ul');
-      html.push('<li>' + renderInlineMarkdown(bullet[1]) + '</li>');
+    if (depth < 8 && trimmed[0] === '>') {
+      flush();
+      const quote = [];
+      for (; i < lines.length && lines[i].trim()[0] === '>'; i++) quote.push(lines[i].replace(/^\s*>\s?/, ''));
+      i--;
+      html.push('<blockquote>' + renderMarkdownBlocks(quote, depth + 1) + '</blockquote>');
       continue;
     }
 
-    const ordered = trimmed.match(/^\d+[.)]\s+(.+)$/);
-    if (ordered) {
-      openList('ol');
-      html.push('<li>' + renderInlineMarkdown(ordered[1]) + '</li>');
+    const first = depth < 8 && itemOf(line);
+    if (first) {
+      flush();
+      const base = indent(line);
+      const ordered = /\d/.test(first[2]);
+      const items = [];
+      for (; i < lines.length; i++) {
+        const item = itemOf(lines[i]);
+        if (item && indent(lines[i]) <= base) {
+          if (/\d/.test(item[2]) !== ordered || isRule(lines[i])) break;
+          items.push([item[3]]);
+        } else if (!lines[i].trim() || indent(lines[i]) > base) {
+          items[items.length - 1].push(lines[i]);
+        } else break;
+      }
+      i--;
+      const type = ordered ? 'ol' : 'ul';
+      const start = ordered ? parseInt(first[2], 10) : 1;
+      html.push(`<${type}${start !== 1 ? ` start="${start}"` : ''}>` + items.map(item => {
+        const task = item[0].match(/^\[([ xX])\]\s+/);
+        if (task) item[0] = (task[1] === ' ' ? '\u2610 ' : '\u2611 ') + item[0].slice(task[0].length);
+        const body = renderMarkdownBlocks(item, depth + 1).replace(/^<p>([\s\S]*?)<\/p>/, '$1');
+        return `<li${task ? ' class="ai-task"' : ''}>${body}</li>`;
+      }).join('') + `</${type}>`);
       continue;
     }
 
-    closeList();
     paragraph.push(trimmed);
   }
-
-  if (inCode) {
-    html.push('<pre><code>' + escHtml(codeLines.join('\n')) + '</code></pre>');
-  }
-  closeBlocks();
+  flush();
   return html.join('');
 }
-function renderInlineMarkdown(text) {
-  const codeParts = [];
-  let s = String(text || '').replace(/`([^`\n]+)`/g, (_, code) => {
-    const marker = `@@CODE${codeParts.length}@@`;
-    codeParts.push('<code>' + escHtml(code) + '</code>');
-    return marker;
-  });
-  s = escHtml(s);
-
-  s = s
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
-    .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,!?:;])/g, '$1<em>$2</em>')
-    .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s).,!?:;])/g, '$1<em>$2</em>');
-
-  codeParts.forEach((code, index) => {
-    s = s.replace(`@@CODE${index}@@`, code);
-  });
-  return s;
+// `kept` holds finished HTML while the text around it is formatted. Passed in for a link's own words.
+function renderInlineMarkdown(text, kept) {
+  const inLink = !!kept;
+  let s = String(text || '');
+  if (!inLink) { kept = []; s = s.replace(/[\uE000\uE001]/g, ''); }
+  const keep = (html, raw) => `\uE000${kept.push([html, raw]) - 1}\uE001`;
+  s = s.replace(/``([^\n]+?)``|`([^`\n]+)`/g, (all, a, b) => keep('<code>' + escHtml((a || b).trim()) + '</code>', all))
+    .replace(/\\([\\`*_{}\[\]()#+\-.!|~<>$])/g, (_, c) => keep(escHtml(c), c));
+  if (!inLink) {
+    const link = (url, label) => keep(`<a role="link" tabindex="0" data-ai-url="${escAttr(url)}" title="${escAttr(url)}">${label}</a>`);
+    s = s.replace(/!?\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\(\s*<?((?:https?:\/\/|mailto:)(?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/gi,
+      (_, label, url) => {
+        url = url.replace(/\uE000(\d+)\uE001/g, (_, n) => kept[n][1]);
+        return link(url, label.trim() ? renderInlineMarkdown(label.trim(), kept) : escHtml(url));
+      });
+    // Other addresses, such as javascript: or a page's own short ones, lead nowhere from here.
+    s = s.replace(/!?\[([^\[\]]+)\]\((?:[\/#.?]|[a-z][\w+.-]*:)[^()\s]*\)/gi, '$1');
+    s = s.replace(/<(https?:\/\/[^\s<>\uE000\uE001]+)>|\bhttps?:\/\/[^\s<>\uE000\uE001]+/gi, (all, exact) => {
+      if (exact) return link(exact, escHtml(exact));
+      let url = all;
+      while (/[.,;:!?*_~'"\]|]$/.test(url) || (url.endsWith(')') && url.split(')').length > url.split('(').length)) url = url.slice(0, -1);
+      return link(url, escHtml(url)) + all.slice(url.length);
+    });
+  }
+  s = escHtml(s)
+    .replace(/&amp;(amp|lt|gt|quot|nbsp|mdash|ndash|hellip|#39);/g, '&$1;')
+    .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
+    .replace(/\*\*\*(?=\S)([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>')
+    .replace(/\*\*(?=\S)((?:[^*\n]|\*(?!\*))+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w])__(?=\S)([^_\n]+)__(?!\w)/g, '$1<strong>$2</strong>')
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*[^\s*])\*(?![\w*])/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w])_(?=\S)([^_\n]*[^\s_])_(?!\w)/g, '$1<em>$2</em>')
+    .replace(/~~(?=\S)([^~\n]+)~~/g, '<del>$1</del>');
+  if (inLink) return s;
+  const restore = part => part.replace(/\uE000(\d+)\uE001/g, (_, n) => restore(kept[n][0]));
+  return restore(s);
 }
+function openAiLink(e) {
+  const link = e.target.closest && e.target.closest('a[data-ai-url]');
+  if (!link || (e.type === 'keydown' && e.key !== 'Enter')) return;
+  e.preventDefault();
+  if (spotlightOpen) closeSpotlight();
+  send('OpenInNewTab', {url: link.dataset.aiUrl});
+}
+document.addEventListener('click', openAiLink);
+document.addEventListener('keydown', openAiLink);
 function resetAiStreamState() {
   currentStreamEl = null;
   currentThinkingEl = null;
@@ -17367,7 +17358,7 @@ function syncOutsideStatus() {
   const status = document.getElementById('aiapps-status');
   status.textContent = !on ? 'Off. No app can connect.' :
     outsideAgent && outsideFree ? outsideAgent + ' is using Ventus' :
-    connected ? `Ready. ${connected} app${connected === 1 ? '' : 's'} connected.` : 'On. Connect an app to start.';
+    connected ? `Ready. ${connected} app${connected === 1 ? '' : 's'} connected. Quit and reopen an app after you connect it.` : 'On. Connect an app to start.';
   status.className = 'aia-note aia-status' + (on ? outsideAgent && outsideFree ? ' busy' : ' on' : '');
   document.getElementById('aiapps-stop').hidden = !on || !outsideAgent;
 }
