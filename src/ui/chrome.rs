@@ -544,6 +544,8 @@ mod tests {
             "function omniboxSetPref(url, opts) {\n  if (!url || isIncognitoWorkspace()) return;",
             "function recordSpotlightPick(url) {\n  if (isIncognitoWorkspace()) return;",
             "(!!wsIncog.get(t.workspace_id) === incog)",
+            "function swapAiConversation(messages) {\n  if (tspAiMode) tspExitAiMode();\n  closeAiHistory();\n  emptyAiChat();",
+            "if (tspAiSessionId && !turn.incognito && turn.a && turn.a.trim())",
         ] {
             assert!(
                 html.contains(expected),

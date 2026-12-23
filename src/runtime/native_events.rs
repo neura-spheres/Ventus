@@ -379,7 +379,11 @@ fn attach_csp_translate_check(
                     .ok()
                     .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
                 {
-                    let _ = proxy.send_event(AppEvent::TranslateUnavailable { host, silent: true });
+                    let _ = proxy.send_event(AppEvent::TranslateUnavailable {
+                        host,
+                        silent: true,
+                        incognito: false,
+                    });
                 }
             }
         }
@@ -851,8 +855,19 @@ fn attach_new_window_handler(
             // main loop (which can create windows) builds the wrapper and hands our WebView
             // back via SetNewWindow. If anything fails, the deferral completes without a new
             // window and WebView2 falls back to its own popup — the opener never breaks.
-            if sized.as_bool() || !show_toolbar.as_bool() || is_auth_popup_url(&url) {
+            // Not in Incognito, where that popup would be open to capture and outlive the
+            // session: marking the request handled up front leaves no window instead, and
+            // whatever cannot be a tab (about:blank) is wrapped too.
+            let as_tab = needs_window_handoff(&url)
+                || url.starts_with("http://")
+                || url.starts_with("https://");
+            if sized.as_bool()
+                || !show_toolbar.as_bool()
+                || is_auth_popup_url(&url)
+                || (incognito && !as_tab)
+            {
                 if let Ok(deferral) = args.GetDeferral() {
+                    let _ = args.SetHandled(incognito);
                     PENDING_POPUPS.with(|q| {
                         q.borrow_mut().push(PendingPopup {
                             args: args.clone(),
@@ -867,9 +882,9 @@ fn attach_new_window_handler(
                 return Ok(());
             }
 
-            let real_url = url.starts_with("http://") || url.starts_with("https://");
-            if needs_window_handoff(&url) || real_url {
+            if as_tab {
                 if let Ok(deferral) = args.GetDeferral() {
+                    let _ = args.SetHandled(incognito);
                     PENDING_TAB_HANDOFFS.with(|q| {
                         q.borrow_mut().push(PendingTabHandoff {
                             args: args.clone(),
@@ -922,6 +937,7 @@ struct PopupWindow {
     bar: WebView,
     window: tao::window::Window,
     bar_h: u32,
+    incognito: bool,
 }
 
 #[cfg(windows)]
@@ -1062,12 +1078,16 @@ fn spawn_popup_window(
         return None;
     }
 
+    if pending.incognito {
+        crate::utils::log_buffer::mark_private_tab(&format!("popup:{id}"));
+    }
     attach_popup_content_handlers(&content, id, proxy, pending.incognito, trust);
     Some(PopupWindow {
         content,
         bar,
         window,
         bar_h,
+        incognito: pending.incognito,
     })
 }
 

@@ -857,7 +857,7 @@ fn shutdown_webview2(
     #[cfg(windows)]
     {
         // Parked views and open deferrals hold the profile just like live tabs do.
-        cancel_all_downloads();
+        cancel_downloads(|_| true);
         PARKED_VIEWS.with(|m| m.borrow_mut().clear());
         DOWNLOAD_OPS.with(|m| m.borrow_mut().clear());
     }
@@ -922,38 +922,155 @@ fn exit_now() -> ! {
     std::process::exit(0);
 }
 
-fn trash_incognito_dir(dir: &std::path::Path) {
-    if !dir.exists() {
-        return;
+const INCOGNITO_DIR: &str = "incognito_session";
+
+/// A profile folder for one Incognito session. Each session gets a new one: the browser process of
+/// the last session can outlive its tabs, and must not hand its cookies or cache to the next.
+fn new_incognito_dir(
+    data_dir: &std::path::Path,
+    settings: &config::AppSettings,
+) -> std::path::PathBuf {
+    let dir = data_dir.join(format!(
+        "{INCOGNITO_DIR}_{}_{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_micros()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    encrypt_app_storage(&dir);
+    #[cfg(windows)]
+    sync_webview_secure_dns_prefs(&dir, settings);
+    #[cfg(not(windows))]
+    let _ = settings;
+    dir
+}
+
+/// Incognito folders whose window is gone. Older versions named the main window's folder without a
+/// process id, so only the main window may call that one dead.
+fn dead_incognito_dirs(
+    data_dir: &std::path::Path,
+    main_window: bool,
+    running: impl Fn(u32) -> bool,
+) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(INCOGNITO_DIR)) else {
+                return false;
+            };
+            let pid = rest.strip_prefix('_').and_then(|r| r.split('_').next());
+            match pid.and_then(|pid| pid.parse().ok()) {
+                Some(pid) => !running(pid),
+                None => main_window || rest.contains(".trash"),
+            }
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Deletes an Incognito profile as soon as its browser process lets go of it: until then the rename
+/// fails and nothing is touched. Blocking.
+fn remove_incognito_dir(dir: &std::path::Path, timeout: Duration) {
+    let trash = dir.with_extension("trash");
+    let deadline = Instant::now() + timeout;
+    while std::fs::rename(dir, &trash).is_err() {
+        if !dir.exists() || Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let name = dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("incognito_session");
-    let trash = dir.with_file_name(format!("{name}.trash.{nanos}"));
-    if std::fs::rename(dir, &trash).is_err() {
-        let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(&trash);
+}
+
+/// Moves Incognito to a new empty profile and deletes the old one in the background.
+fn renew_incognito_profile(
+    data_dir: &std::path::Path,
+    settings: &config::AppSettings,
+    dir: &mut std::path::PathBuf,
+    context: &mut Option<wry::WebContext>,
+    ubol: &mut UbolGate,
+) {
+    // A new generation, so late answers to old syncs are ignored.
+    *ubol = UbolGate {
+        generation: ubol.generation.wrapping_add(1),
+        ..UbolGate::default()
+    };
+    drop(context.take());
+    let old = std::mem::replace(dir, new_incognito_dir(data_dir, settings));
+    *context = Some(wry::WebContext::new(Some(dir.clone())));
+    // A download still running keeps the old profile in use. `wipe_incognito` gets that one.
+    std::thread::spawn(move || remove_incognito_dir(&old, Duration::from_secs(30)));
+}
+
+/// Last step of every exit: nothing of this window's Incognito sessions stays on disk.
+fn wipe_incognito(data_dir: &std::path::Path, state: &AppState) {
+    for dl in state.downloads.downloads.iter().filter(|d| d.incognito) {
+        dl.drop_unkept();
+    }
+    let me = std::process::id();
+    for dir in dead_incognito_dirs(data_dir, false, |pid| pid != me) {
+        remove_incognito_dir(&dir, Duration::from_secs(3));
     }
 }
 
-fn sweep_incognito_trash(data_dir: &std::path::Path) {
-    let data_dir = data_dir.to_path_buf();
-    std::thread::spawn(move || {
-        let Ok(entries) = std::fs::read_dir(&data_dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("incognito_session") && name.contains(".trash") {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-    });
+#[cfg(test)]
+#[test]
+fn only_dead_incognito_profiles_are_removed() {
+    let root = std::env::temp_dir().join(format!("ventus-incognito-{}", uuid::Uuid::new_v4()));
+    for name in [
+        "incognito_session",
+        "incognito_session.trash.5",
+        "incognito_session.trash.6",
+        "incognito_session_7",
+        "incognito_session_7_100",
+        "incognito_session_7_200.trash",
+        "incognito_session_8_100",
+        "webview_data",
+    ] {
+        std::fs::create_dir_all(root.join(name).join("EBWebView")).unwrap();
+    }
+    let names = |main_window| {
+        let mut names: Vec<String> = dead_incognito_dirs(&root, main_window, |pid| pid == 8)
+            .iter()
+            .map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let dead = [
+        "incognito_session.trash.5",
+        "incognito_session.trash.6",
+        "incognito_session_7",
+        "incognito_session_7_100",
+        "incognito_session_7_200.trash",
+    ];
+    assert_eq!(names(false), dead);
+    assert_eq!(names(true)[0], "incognito_session");
+    assert_eq!(names(true)[1..], dead);
+
+    for dir in dead_incognito_dirs(&root, true, |pid| pid == 8) {
+        remove_incognito_dir(&dir, Duration::ZERO);
+    }
+    let mut left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
+    left.sort();
+    assert_eq!(left, ["incognito_session_8_100", "webview_data"]);
+
+    // A profile still in use is left whole, never half deleted.
+    #[cfg(windows)]
+    {
+        let dir = root.join("incognito_session_8_100");
+        let file = std::fs::File::create(dir.join("EBWebView").join("lock")).unwrap();
+        std::fs::write(dir.join("Cookies"), "x").unwrap();
+        remove_incognito_dir(&dir, Duration::ZERO);
+        assert!(dir.join("Cookies").exists());
+        drop(file);
+        remove_incognito_dir(&dir, Duration::ZERO);
+        assert!(!dir.exists());
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(windows)]

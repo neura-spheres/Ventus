@@ -3868,12 +3868,7 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   display:flex;align-items:center;gap:9px;
   padding:7px 8px 8px;
 }
-.abm-header-icon{
-  width:28px;height:28px;border-radius:8px;flex-shrink:0;
-  background:var(--bg-hover);
-  display:flex;align-items:center;justify-content:center;
-}
-.abm-header-icon svg{color:var(--text)}
+#abm-icon{flex-shrink:0;margin-right:-3px} /* the path ends 3px in; lines it up with the separator */
 .abm-head-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
 .abm-title{font-size:13px;font-weight:600;color:var(--text);letter-spacing:-0.2px;line-height:1.15}
 .abm-status-row{
@@ -5777,9 +5772,6 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
 <div id="adblock-backdrop" onclick="closeAdBlockModal()"></div>
 <div id="adblock-modal">
   <div class="abm-header">
-    <div class="abm-header-icon">
-      <svg id="abm-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-    </div>
     <div class="abm-head-text">
       <span class="abm-title">Ad Blocker</span>
       <span id="abm-status" class="abm-status-row">
@@ -5787,6 +5779,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <span id="abm-status-text" class="abm-status-label">Active on this page</span>
       </span>
     </div>
+    <svg id="abm-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
   </div>
   <div class="abm-sep"></div>
   <div class="abm-body">
@@ -9082,6 +9075,7 @@ window.__neura = {
   applyClipboardPaste(text) { applyClipboardPaste(text); },
   setAiSessions(list) { setAiSessions(list); },
   showAiConversation(messages) { showAiConversation(messages); },
+  swapAiConversation(messages) { swapAiConversation(messages); },
   setAiAttachments(items) { setAiAttachments(items); },
   attachmentsSent() { setAiAttachments([]); },
   spotlightAiChunk(text, done) {
@@ -9095,7 +9089,8 @@ window.__neura = {
       tspAiHistory.push({role: 'user', content: turn.q});
       tspAiHistory.push({role: 'assistant', content: turn.a});
       renderTspAiThread();
-      if (tspAiSessionId && turn.a && turn.a.trim()) {
+      // Where it was asked: the workspace may already be changing when the answer ends.
+      if (tspAiSessionId && !turn.incognito && turn.a && turn.a.trim()) {
         send('SaveSpotlightChat', {session_id: tspAiSessionId, title: tspAiTitle || turn.q, query: turn.q, answer: turn.a});
       }
       const fu = document.getElementById('tsp-ai-followup');
@@ -9368,6 +9363,10 @@ function _syncAdBlockModal() {
   const active = !!state.ad_blocker_active;
   const excepted = !!state.ad_blocker_site_excepted;
   const builtIn = !!state.ad_blocker_builtin_excepted;
+  // Same color and slash as the toolbar shield.
+  const icon = document.getElementById('abm-icon');
+  icon.style.color = document.getElementById('btn-adblock').style.color;
+  icon.lastElementChild.style.display = active ? 'none' : '';
   const dot = document.getElementById('abm-dot');
   const statusText = document.getElementById('abm-status-text');
   const statusRow = document.getElementById('abm-status');
@@ -16473,13 +16472,16 @@ function scrollAiToBottom() {
   const msgs = document.getElementById('ai-messages');
   msgs.scrollTop = msgs.scrollHeight;
 }
-function aiClear() {
+function emptyAiChat() {
   document.getElementById('ai-messages').innerHTML = '<div class="ai-empty"></div>';
   const sidebar = document.getElementById('ai-sidebar');
   if (sidebar) sidebar.classList.remove('ai-chatting');
   resetAiStreamState();
   finishAiBusy();
   setAiAttachments([]);
+}
+function aiClear() {
+  emptyAiChat();
   send('AiClearChat');
 }
 
@@ -16571,10 +16573,23 @@ function showAiConversation(messages) {
   resetAiStreamState();
   finishAiBusy();
   startAiChat();
+  addAiMessages(messages);
+}
+function addAiMessages(messages) {
   (Array.isArray(messages) ? messages : []).forEach(m => {
     addAiMessage(m.role === 'assistant' ? 'assistant' : 'user', m.content || '', m.attachments || []);
   });
   scrollAiToBottom();
+}
+// Incognito has its own chat. Moving in or out of it shows the other one without opening the sidebar.
+function swapAiConversation(messages) {
+  if (tspAiMode) tspExitAiMode();
+  closeAiHistory();
+  emptyAiChat();
+  document.getElementById('ai-input').value = '';
+  if (!messages.length) return;
+  startAiChat();
+  addAiMessages(messages);
 }
 
 // ============================================================
@@ -17176,7 +17191,7 @@ function tspAiAsk(query) {
   const q = (query || '').trim();
   if (!q) return;
   const history = tspAiHistory.slice();   // prior turns become the model's context
-  tspAiTurns.push({q, a: '', done: false, model: spotlightAiModelLabel(), time: formatNowTime()});
+  tspAiTurns.push({q, a: '', done: false, incognito: isIncognitoWorkspace(), model: spotlightAiModelLabel(), time: formatNowTime()});
   tspAiStreaming = true;
   renderTspAiThread();
   send('SpotlightAiQuery', {text: q, history});

@@ -1,5 +1,34 @@
 {
         *control_flow = ControlFlow::Wait;
+        // Checked before every event, so no path that changes the workspace can skip it and a new
+        // Incognito workspace never starts on the last one's profile.
+        #[cfg(windows)]
+        {
+            let hide = incognito_capture_blocked(&state);
+            set_screenshot_protection(window.hwnd() as isize, hide && state.active_is_incognito());
+            for popup in popups.values().filter(|p| p.incognito) {
+                set_screenshot_protection(popup.window.hwnd() as isize, hide);
+            }
+        }
+        let ai_chat_swapped = state.sync_ai_chat();
+        if ai_chat_swapped {
+            spotlight_generation.fetch_add(1, Ordering::SeqCst);
+            state.push_ai_chat_to_chrome(&chrome);
+        }
+        let had_incognito = std::mem::replace(&mut incognito_open, state.tab_manager.has_incognito());
+        if had_incognito && !incognito_open {
+            let ids: Vec<u64> = popups.iter().filter(|(_, p)| p.incognito).map(|(id, _)| *id).collect();
+            for id in ids {
+                close_popup(&mut popups, id);
+            }
+            renew_incognito_profile(
+                &data_dir,
+                &state.settings,
+                &mut incognito_data_dir,
+                &mut incognito_web_context,
+                &mut incognito_ubol,
+            );
+        }
         #[cfg(windows)]
         if let Event::UserEvent(e) = &event {
             if legacy::stale(e, &state) {
@@ -17,7 +46,7 @@
             label: event_label(&event),
         };
 
-        if matches!(&event, Event::UserEvent(AppEvent::Chrome(
+        if ai_chat_swapped || matches!(&event, Event::UserEvent(AppEvent::Chrome(
             ChromeCommand::AiStop | ChromeCommand::AiMessage { .. } |
             ChromeCommand::AiQuickAction { .. } | ChromeCommand::AiClearChat | ChromeCommand::LoadAiSession { .. }
         ))) {
@@ -26,6 +55,7 @@
             agent_approval = None;
             let previous=ai_generation.fetch_add(1, Ordering::SeqCst);
             let reason = match &event {
+                _ if ai_chat_swapped => "incognito_switch",
                 Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiStop)) => "stop",
                 Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiClearChat)) => "clear",
                 Event::UserEvent(AppEvent::Chrome(ChromeCommand::LoadAiSession{..})) => "change_session",
@@ -38,6 +68,13 @@
             state.ai_pending_tools.lock().unwrap().clear();
         }
 
+        let event = match event {
+            Event::UserEvent(event) => match event.from_current_run() {
+                Some(event) => Event::UserEvent(event),
+                None => return,
+            },
+            event => event,
+        };
         match event {
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiPause { paused })) => {
                 tracing::info!(target:"ventus::ai::agent",run=agent_log::id(ai_generation.load(Ordering::SeqCst)),
@@ -92,7 +129,7 @@
                 }
                 if state.settings.privacy.ad_blocker_enabled && normal_ubol.generation == 0 {
                     if let Some(dir) = ubol_dir.as_deref() {
-                        start_ubol_sync(&mut normal_ubol, false, ubol_sites(&state), &chrome, None, dir, &proxy_main, &rt);
+                        start_ubol_sync(&mut normal_ubol, false, ubol_sites(&state, false), &chrome, None, dir, &proxy_main, &rt);
                     }
                 }
                 // The startup update check may have finished before the UI existed (its
@@ -282,7 +319,7 @@
             }
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::SpotlightAiQuery { text, history })) => {
-                handle_spotlight_ai_query(text, history, &state, &proxy_main, &rt);
+                handle_spotlight_ai_query(text, history, &state, &proxy_main, &rt, &spotlight_generation);
             }
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::AiQuickAction { action })) => {
@@ -783,7 +820,7 @@
                     &mut content_web_context,
                     &mut incognito_web_context,
                 );
-                trash_incognito_dir(&incognito_data_dir);
+                wipe_incognito(&data_dir, &state);
                 clear_media_controls(&mut media_controls);
                 exit_now();
             }
@@ -794,6 +831,10 @@
                     let pendings: Vec<PendingPopup> =
                         PENDING_POPUPS.with(|q| q.borrow_mut().drain(..).collect());
                     for pending in pendings {
+                        if pending.incognito && !state.tab_manager.has_incognito() {
+                            let _ = unsafe { pending.deferral.Complete() };
+                            continue;
+                        }
                         let id = next_popup_id;
                         next_popup_id = next_popup_id.wrapping_add(1).max(1);
                         let web_ctx = if pending.incognito {
@@ -813,6 +854,12 @@
                             state.trust.clone(),
                         );
                         if let Some(p) = popup {
+                            if p.incognito {
+                                set_screenshot_protection(
+                                    p.window.hwnd() as isize,
+                                    incognito_capture_blocked(&state),
+                                );
+                            }
                             p.window.set_visible(true);
                             popups.insert(id, p);
                         }
@@ -826,9 +873,13 @@
                     let pendings: Vec<PendingTabHandoff> =
                         PENDING_TAB_HANDOFFS.with(|q| q.borrow_mut().drain(..).collect());
                     for pending in pendings {
-                        let tab_id = {
-                            let tab = state.tab_manager.new_tab(Some(&pending.url));
-                            tab.id.clone()
+                        let Some(tab_id) = state
+                            .tab_manager
+                            .new_tab_in_profile(&pending.url, pending.incognito)
+                            .map(|tab| tab.id.clone())
+                        else {
+                            let _ = unsafe { pending.deferral.Complete() };
+                            continue;
                         };
                         let is_incog = pending.incognito;
                         let ctx = if is_incog {
@@ -874,7 +925,9 @@
                         let hwnd = webview_hwnd(&wv);
                         content_views.insert(tab_id.clone(), wv);
                         track_content_hwnd(hwnd, &tab_id, &mut content_hwnds);
-                        state.clear_held_content();
+                        if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                            state.clear_held_content();
+                        }
                         state.push_state_to_chrome(&chrome);
                         apply_layout(
                             &chrome,
@@ -888,15 +941,7 @@
                 }
             }
 
-            Event::UserEvent(AppEvent::PopupClose { id }) => {
-                if let Some(popup) = popups.remove(&id) {
-                    let owner = format!("popup:{id}");
-                    if view_has_download(&owner) {
-                        popup.window.set_visible(false);
-                        PARKED_VIEWS.with(|m| m.borrow_mut().push((owner, Box::new(popup))));
-                    }
-                }
-            }
+            Event::UserEvent(AppEvent::PopupClose { id }) => close_popup(&mut popups, id),
 
             Event::UserEvent(AppEvent::PopupDrag { id }) => {
                 if let Some(p) = popups.get(&id) {
@@ -1017,15 +1062,13 @@
                         &proxy_main,
                         state.settings.privacy.https_only,
                     );
-                    incognito_ubol = UbolGate::default();
-                    drop(incognito_web_context.take());
-                    trash_incognito_dir(&incognito_data_dir);
-                    let _ = std::fs::create_dir_all(&incognito_data_dir);
-                    encrypt_app_storage(&incognito_data_dir);
-                    #[cfg(windows)]
-                    sync_webview_secure_dns_prefs(&incognito_data_dir, &state.settings);
-                    incognito_web_context =
-                        Some(wry::WebContext::new(Some(incognito_data_dir.clone())));
+                    renew_incognito_profile(
+                        &data_dir,
+                        &state.settings,
+                        &mut incognito_data_dir,
+                        &mut incognito_web_context,
+                        &mut incognito_ubol,
+                    );
                     if let Some(active_id) = state.tab_manager.active_tab_id.clone() {
                         if state.tab_manager.tab_is_incognito(&active_id) {
                             let active_url = state
@@ -1143,7 +1186,7 @@
                     &mut content_web_context,
                     &mut incognito_web_context,
                 );
-                trash_incognito_dir(&incognito_data_dir);
+                wipe_incognito(&data_dir, &state);
                 if !new_window {
                     if should_relaunch {
                         relaunch_self(true);
@@ -1509,6 +1552,7 @@
                             state.settings.privacy.https_only && source.scheme() == "https";
                         start_media_download(
                             &state,
+                            incognito,
                             source,
                             action,
                             stream,
@@ -2004,7 +2048,7 @@
                         // The exception list changed while this sync ran (e.g. Pause, then
                         // Resume right away). Sync the new list before loading the held pages,
                         // or they load with the old one and the change looks ignored.
-                        let wanted = ubol_sites(&state);
+                        let wanted = ubol_sites(&state, incognito);
                         if ubol_needs_resync(gate, &wanted, state.settings.privacy.ad_blocker_enabled) {
                             let owner = gate.owner.iter().cloned()
                                 .chain(gate.reloads.keys().cloned())
@@ -2991,22 +3035,6 @@
                                     }
                                 }
                             }
-                            // Sync screenshot protection whenever layout is re-evaluated,
-                            // which covers all workspace switches, tab creates, and mode changes.
-                            #[cfg(windows)]
-                            {
-                                let is_incog = state
-                                    .tab_manager
-                                    .active_workspace()
-                                    .map(|w| w.is_incognito)
-                                    .unwrap_or(false);
-                                let allow_ss = state.settings.dev.enabled
-                                    && state.settings.dev.allow_incognito_screenshot;
-                                set_screenshot_protection(
-                                    window.hwnd() as isize,
-                                    is_incog && !allow_ss,
-                                );
-                            }
                             if focus_spotlight {
                                 let _ = chrome.focus();
                                 let _ = chrome.evaluate_script(
@@ -3391,14 +3419,11 @@
                                 } else {
                                     resume_content_webview(wv);
                                 }
-                                let gate = if state.tab_manager.tab_is_incognito(&tab_id) {
-                                    &incognito_ubol
-                                } else {
-                                    &normal_ubol
-                                };
+                                let incognito = state.tab_manager.tab_is_incognito(&tab_id);
+                                let gate = if incognito { &incognito_ubol } else { &normal_ubol };
                                 // Never skip the ad blocker's startup hold for a reload.
                                 let blocker_ready = !state.settings.privacy.ad_blocker_enabled
-                                    || ubol_ready(gate, &ubol_sites(&state));
+                                    || ubol_ready(gate, &ubol_sites(&state, incognito));
                                 let reloaded = blocker_ready
                                     && user_reload.is_some_and(|bypass_cache| {
                                         reload_webview(wv, &url, bypass_cache)
@@ -3706,7 +3731,7 @@
                                     &mut content_web_context,
                                     &mut incognito_web_context,
                                 );
-                                trash_incognito_dir(&incognito_data_dir);
+                                wipe_incognito(&data_dir, &state);
                                 clear_media_controls(&mut media_controls);
                                 exit_now();
                             }
@@ -3728,7 +3753,7 @@
                         }
                         TabAction::DownloadCancelAll => {
                             #[cfg(windows)]
-                            cancel_all_downloads();
+                            cancel_downloads(|incognito| state.lists_downloads(incognito));
                         }
                         TabAction::DownloadUpdate(download_url) => {
                             let proxy_dl = proxy_main.clone();
@@ -3793,7 +3818,7 @@
                                 &mut content_web_context,
                                 &mut incognito_web_context,
                             );
-                            trash_incognito_dir(&incognito_data_dir);
+                            wipe_incognito(&data_dir, &state);
                             clear_media_controls(&mut media_controls);
                             exit_now();
                         }
@@ -3902,6 +3927,7 @@
                                         filename: fname,
                                         path: dest_str.clone(),
                                         total: None,
+                                        incognito: state.active_is_incognito(),
                                     });
                                     if url.starts_with("data:") {
                                         // Self-contained — decode and write without involving the page.
@@ -4092,7 +4118,7 @@
                                 let panel_id = app_panel_id(&url);
                                 let rect = layout.app_panel_body.unwrap_or(layout.content);
                                 // Same rule as tabs: nothing reaches the network before uBOL is ready.
-                                let sites = ubol_sites(&state);
+                                let sites = ubol_sites(&state, false);
                                 let hold = state.settings.privacy.ad_blocker_enabled
                                     && is_web_url(&url)
                                     && !normal_ubol.failed
@@ -4892,7 +4918,7 @@
                     &mut content_web_context,
                     &mut incognito_web_context,
                 );
-                trash_incognito_dir(&incognito_data_dir);
+                wipe_incognito(&data_dir, &state);
                 clear_media_controls(&mut media_controls);
                 exit_now();
             }
