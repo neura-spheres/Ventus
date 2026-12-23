@@ -2209,6 +2209,27 @@ fn set_window_surface(
     false
 }
 
+/// Makes the chrome see-through for glass. Windows 7 compatibility mode, or "Opaque chrome" in
+/// debug builds, creates it solid, which hides the backdrop behind it.
+#[cfg(windows)]
+fn clear_chrome_background(chrome: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller2, COREWEBVIEW2_COLOR,
+    };
+    use wv2core::Interface;
+
+    let clear = COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 };
+    let result = unsafe {
+        chrome
+            .controller()
+            .cast::<ICoreWebView2Controller2>()
+            .and_then(|controller| controller.SetDefaultBackgroundColor(clear))
+    };
+    if let Err(error) = result {
+        tracing::warn!(target: "ventus::layout", %error, "could not make the chrome transparent for glass");
+    }
+}
+
 /// Prevent the window from appearing in screenshots/screen-recordings when in incognito mode.
 /// Uses WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+). Silently no-ops on older builds.
 #[cfg(windows)]

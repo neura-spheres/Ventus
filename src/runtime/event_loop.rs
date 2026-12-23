@@ -2405,6 +2405,9 @@
                             state.settings.appearance.transparent_glass,
                             state.content_fullscreen,
                         );
+                        if state.settings.appearance.transparent_glass {
+                            clear_chrome_background(&chrome);
+                        }
                         if state.glass_active != active {
                             state.glass_active = active;
                             state.push_state_to_chrome(&chrome);
@@ -4694,6 +4697,9 @@
                                 state.settings.appearance.transparent_glass,
                                 state.content_fullscreen,
                             );
+                            if state.settings.appearance.transparent_glass {
+                                clear_chrome_background(&chrome);
+                            }
                         }
                     }
                     #[cfg(not(windows))]
