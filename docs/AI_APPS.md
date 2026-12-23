@@ -10,7 +10,7 @@ AI apps on your PC, such as Claude Code or Codex, can use the Ventus window you 
 
 The first time an app uses Ventus, the AI sidebar opens and asks you once. After **Allow** it works on its own. **Stop** ends it at any moment, and the next app that wants to continue has to ask, even if you chose **Never** below.
 
-**Connect** knows Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity, Windsurf, Zed and GitHub Copilot CLI. For any other app that supports MCP over stdio, copy the settings from **More → Use another app or a terminal** on the same page.
+**Connect** knows Claude Code, Claude Desktop, Codex, Cursor, VS Code, Antigravity, Windsurf (now Devin Desktop), Zed and GitHub Copilot CLI. For any other app that supports MCP over stdio, copy the settings from **More → Use another app or a terminal** on the same page.
 
 If the AI app itself keeps asking, choose its own "always allow" option. In Claude Code you can add `mcp__ventus` under `/permissions`.
 
