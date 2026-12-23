@@ -18,6 +18,9 @@
 AppId={{8B3F2D91-6A4E-4C7B-9E1D-2F5A8C0B4E6D}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
+#define NumericVersion Copy(MyAppVersion, 1, Pos("-", MyAppVersion + "-") - 1)
+VersionInfoVersion={#NumericVersion}
+VersionInfoProductTextVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}

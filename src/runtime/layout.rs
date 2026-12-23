@@ -139,15 +139,10 @@ impl AppLayout {
         let sidebar_w = logical_to_physical(sidebar_css_w, scale);
 
         let clip_sidebar_w = if is_auto_hide && !state.sidebar_pinned {
-            let exp_w = logical_to_physical(config.sidebar_expanded_w as f64, scale);
-            if let Some(ov) = state.sidebar_clip_w_override {
-                // JS streams the sidebar's live edge during the slide animation so the
-                // chrome clip column (and the content cut derived from it) follow the
-                // sidebar exactly, leaving no transparent gap that would expose the dark
-                // window background as a black bar.
-                logical_to_physical(ov, scale).min(exp_w)
-            } else if state.sidebar_auto_hide_open {
-                exp_w
+            // Full width from the first frame of the slide: the UI is see-through beside the
+            // sidebar and the page lies under it, so nothing has to follow the moving edge.
+            if state.sidebar_auto_hide_open {
+                logical_to_physical(config.sidebar_expanded_w as f64, scale)
             } else {
                 0
             }
@@ -391,9 +386,18 @@ struct UbolGate {
     owner: Option<String>,
     reloads: HashMap<String, String>,
     probe: Option<WebView>,
+    // Hidden uBOL page that reads the blocked count, and since when it owes an answer.
+    counter: Option<WebView>,
+    count_asked: Option<Instant>,
 }
 
 impl UbolGate {
+    fn close_pages(&mut self) {
+        self.probe = None;
+        self.counter = None;
+        self.count_asked = None;
+    }
+
     fn holds_navigation(&self, tab_id: &str, url: &str) -> bool {
         self.running && self.reloads.get(tab_id).is_some_and(|held| app::same_nav(held, url))
     }
@@ -526,12 +530,16 @@ mod ubol_update_tests {
     }
 }
 
-fn ubol_sites(state: &AppState) -> Vec<String> {
+fn ubol_sites(state: &AppState, incognito: bool) -> Vec<String> {
     let mut sites: Vec<String> = crate::adblock::BUILTIN_AD_BLOCK_EXCEPTION_HOSTS
         .iter()
         .map(|host| host.to_string())
         .chain(state.ad_block_engine.exceptions().iter().cloned())
-        .chain(state.session_ad_block_exceptions.iter().cloned())
+        .chain(
+            state.session_ad_block_exceptions[usize::from(incognito)]
+                .iter()
+                .cloned(),
+        )
         .filter(|host| !host.is_empty())
         .collect();
     sites.sort();
@@ -587,6 +595,9 @@ fn start_ubol_sync(
 ) {
     // A site change needs no extension reload.
     let refresh = gate.enabled != Some(true);
+    if refresh {
+        gate.counter = None;
+    }
     gate.sites = sites;
     gate.owner = owner.map(str::to_owned);
     gate.generation = gate.generation.wrapping_add(1).max(1);
@@ -630,16 +641,78 @@ fn build_ubol_probe(
     generation: u64,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
 ) -> anyhow::Result<WebView> {
-    anyhow::ensure!(
-        !extension_id.is_empty() && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
-        "invalid extension ID"
-    );
-    let url = format!("chrome-extension://{extension_id}/dashboard.html");
-    let allowed = url.clone();
     let script = include_str!("../ui/ubol-ready.js")
         .replace("__UBOL_SITES__", &serde_json::to_string(sites)?)
         .replace("__ANTI_FRAUD__", include_str!("../ui/antifraud.json"));
     let proxy = proxy.clone();
+    build_ubol_page(window, context, extension_id, "dashboard.html", &script, move |value| {
+        if let Some(ready) = value.get("ready").and_then(|v| v.as_bool()) {
+            tracing::info!(target: "ventus::ubol", incognito, details = %value, "ubol: readiness checked");
+            let _ = proxy.send_event(AppEvent::UbolSyncComplete {
+                generation,
+                incognito,
+                ready,
+            });
+        }
+    })
+}
+
+/// Asks uBOL for its own per-tab count, so nothing runs in the web page and nothing is logged.
+/// The page is kept: building a WebView blocks the UI for about 0.1s, asking it does not.
+#[allow(clippy::too_many_arguments)]
+fn ask_blocked_count(
+    gate: &mut UbolGate,
+    window: &tao::window::Window,
+    context: &mut wry::WebContext,
+    extension_id: &str,
+    tab_id: &str,
+    tab_url: &str,
+    incognito: bool,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) -> anyhow::Result<()> {
+    let ask = format!(
+        "window.countBlocked&&countBlocked({},{})",
+        serde_json::to_string(tab_id)?,
+        serde_json::to_string(tab_url)?
+    );
+    // It answers within milliseconds; silence means uBOL was reloaded under it.
+    if gate.count_asked.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
+        gate.counter = None;
+        gate.count_asked = None;
+    }
+    gate.count_asked.get_or_insert_with(Instant::now);
+    if let Some(counter) = &gate.counter {
+        counter.evaluate_script(&ask)?;
+        return Ok(());
+    }
+    let script = format!("{}\n{ask}", include_str!("../ui/ubol-count.js"));
+    let proxy = proxy.clone();
+    let page = "web_accessible_resources/noop.html";
+    gate.counter = Some(build_ubol_page(window, context, extension_id, page, &script, move |value| {
+        let _ = proxy.send_event(AppEvent::BlockedCount {
+            tab_id: value["tab_id"].as_str().unwrap_or_default().to_owned(),
+            incognito,
+            count: value["count"].as_u64().and_then(|n| n.try_into().ok()),
+        });
+    })?);
+    Ok(())
+}
+
+/// A hidden page of the extension itself, where `script` can call its APIs.
+fn build_ubol_page(
+    window: &tao::window::Window,
+    context: &mut wry::WebContext,
+    extension_id: &str,
+    page: &str,
+    script: &str,
+    on_message: impl Fn(serde_json::Value) + 'static,
+) -> anyhow::Result<WebView> {
+    anyhow::ensure!(
+        !extension_id.is_empty() && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b)),
+        "invalid extension ID"
+    );
+    let url = format!("chrome-extension://{extension_id}/{page}");
+    let allowed = url.clone();
     Ok(WebViewBuilder::new_as_child(window)
         .with_web_context(context)
         .with_bounds(Rect {
@@ -652,19 +725,12 @@ fn build_ubol_probe(
         // A hidden probe never needs focus, and MoveFocus on it can fail with E_INVALIDARG.
         .with_focused(false)
         .with_devtools(cfg!(debug_assertions))
-        .with_initialization_script(&script)
+        .with_initialization_script(script)
         .with_navigation_handler(move |target| target == allowed)
         .with_new_window_req_handler(|_| false)
         .with_ipc_handler(move |request| {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(request.body()) {
-                if let Some(ready) = value.get("ready").and_then(|v| v.as_bool()) {
-                    tracing::info!(target: "ventus::ubol", incognito, details = %value, "ubol: readiness checked");
-                    let _ = proxy.send_event(AppEvent::UbolSyncComplete {
-                        generation,
-                        incognito,
-                        ready,
-                    });
-                }
+            if let Ok(value) = serde_json::from_str(request.body()) {
+                on_message(value);
             }
         })
         .with_url(url)
@@ -906,7 +972,7 @@ fn load_url_or_gate_ubol(
     } else {
         normal_gate
     };
-    let sites = ubol_sites(state);
+    let sites = ubol_sites(state, incognito);
     let wanted = state.settings.privacy.ad_blocker_enabled
         && is_web_url(url)
         && !ubol_ready(gate, &sites);
@@ -989,6 +1055,7 @@ fn sync_active_ubol(
             let generation = gate.generation;
             gate.running = true;
             gate.owner = Some(id.clone());
+            gate.counter = None;
             tracing::info!(target: "ventus::ubol", generation, incognito, "ubol: disabling");
             let proxy_done = proxy.clone();
             browser::extensions::sync_ubol(wv, dir, false, false, move |_| {
@@ -1005,7 +1072,7 @@ fn sync_active_ubol(
     if !is_web_url(&tab.url) {
         return;
     }
-    let sites = ubol_sites(state);
+    let sites = ubol_sites(state, incognito);
     if let Some(hold) = ubol_start_mode(gate, &sites, active_tab_loading(state)) {
         // Covers native links that start before the blocker is ready.
         if hold {
@@ -1126,6 +1193,11 @@ fn apply_layout_inner(
         state,
         config,
     );
+    // Cut before the page shows or moves, uncut after: it must never cover the sidebar.
+    #[cfg(windows)]
+    if content_cut_w(state, layout) > 0 {
+        sync_content_clip(content_views, state, layout);
+    }
     sync_content_views(content_views, state, layout, resize_only);
     #[cfg(windows)]
     sync_content_clip(content_views, state, layout);
@@ -1981,7 +2053,6 @@ thread_local! {
     static LAST_BG_BRUSH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static GLASS_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static MAIN_BG_DARK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static LAST_AFFINITY: std::cell::Cell<Option<(isize, bool)>> = const { std::cell::Cell::new(None) };
     static LAST_CHROME_BOUNDS: std::cell::Cell<Option<(isize, u32, u32)>> = const { std::cell::Cell::new(None) };
     static LAST_CHROME_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
     static LAST_DEVTOOLS_LAYOUT_JS: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -2141,17 +2212,42 @@ fn set_window_surface(
     false
 }
 
+/// Makes the chrome see-through for glass. Windows 7 compatibility mode, or "Opaque chrome" in
+/// debug builds, creates it solid, which hides the backdrop behind it.
+#[cfg(windows)]
+fn clear_chrome_background(chrome: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller2, COREWEBVIEW2_COLOR,
+    };
+    use wv2core::Interface;
+
+    let clear = COREWEBVIEW2_COLOR { A: 0, R: 0, G: 0, B: 0 };
+    let result = unsafe {
+        chrome
+            .controller()
+            .cast::<ICoreWebView2Controller2>()
+            .and_then(|controller| controller.SetDefaultBackgroundColor(clear))
+    };
+    if let Err(error) = result {
+        tracing::warn!(target: "ventus::layout", %error, "could not make the chrome transparent for glass");
+    }
+}
+
+/// Whether an Incognito window must stay out of screenshots and recordings.
+#[cfg(windows)]
+fn incognito_capture_blocked(state: &AppState) -> bool {
+    !(state.settings.dev.enabled && state.settings.dev.allow_incognito_screenshot)
+}
+
 /// Prevent the window from appearing in screenshots/screen-recordings when in incognito mode.
 /// Uses WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+). Silently no-ops on older builds.
 #[cfg(windows)]
 fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
-    let unchanged = LAST_AFFINITY.with(|c| c.get() == Some((hwnd_val, protect)));
-    if unchanged {
-        return;
-    }
     use windows::Win32::{
         Foundation::HWND,
-        UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE},
+        UI::WindowsAndMessaging::{
+            GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+        },
     };
     unsafe {
         let hwnd = HWND(hwnd_val);
@@ -2160,9 +2256,11 @@ fn set_screenshot_protection(hwnd_val: isize, protect: bool) {
         } else {
             WDA_NONE
         };
-        if SetWindowDisplayAffinity(hwnd, affinity).is_ok() {
-            LAST_AFFINITY.with(|c| c.set(Some((hwnd_val, protect))));
+        let mut current = 0;
+        if GetWindowDisplayAffinity(hwnd, &mut current).is_ok() && current == affinity.0 {
+            return;
         }
+        let _ = SetWindowDisplayAffinity(hwnd, affinity);
     }
 }
 
@@ -2504,7 +2602,6 @@ fn sync_chrome_clip(
 ) {
     #[cfg(windows)]
     if let Some(hwnd) = chrome_hwnd {
-        // The media control needs a clickable region but no floating menu shadow.
         let mut floating_rects = Vec::with_capacity(state.suggestion_overlay_rects.len() + 2);
         let mut popup_rects = Vec::new();
         for (owner, rect) in &state.suggestion_overlay_rects {
@@ -2513,11 +2610,11 @@ fn sync_chrome_clip(
             if state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice") {
                 continue;
             }
-            let physical = rect.to_physical(layout.scale_factor);
+            let mut physical = rect.to_physical(layout.scale_factor);
+            // The media control gets the smooth edge but no floating menu shadow.
+            physical.shadow = owner != "media-download";
             floating_rects.push(physical);
-            if owner != "media-download" {
-                popup_rects.push(physical);
-            }
+            popup_rects.push(physical);
         }
         floating_rects.extend(layout.devtools_header.map(|rect| PhysicalClipRect {
             x: rect.x,
@@ -2528,6 +2625,7 @@ fn sync_chrome_clip(
             flat_top: false,
             border_rgb: None,
             corner_alpha: 255,
+            shadow: false,
         }));
         floating_rects.extend(layout.devtools_divider.map(|rect| PhysicalClipRect {
             x: rect.x,
@@ -2538,6 +2636,7 @@ fn sync_chrome_clip(
             flat_top: false,
             border_rgb: None,
             corner_alpha: 255,
+            shadow: false,
         }));
         let overlay_open = chrome_owns_content(state);
         set_chrome_clip_region(
@@ -2630,7 +2729,11 @@ fn chrome_needs_top(state: &AppState) -> bool {
     let has_overlay = state.suggestion_overlay_rects.keys().any(|owner| {
         !(state.content_fullscreen && matches!(owner.as_str(), "media-download" | "media-notice"))
     });
-    chrome_owns_content(state) || has_overlay || state.ai_sidebar_open || state.app_sidebar_open
+    chrome_owns_content(state)
+        || has_overlay
+        || state.ai_sidebar_open
+        || state.app_sidebar_open
+        || state.sidebar_floats()
 }
 
 #[cfg(windows)]
@@ -2639,17 +2742,20 @@ fn sync_content_clip(
     state: &AppState,
     layout: AppLayout,
 ) {
-    let Some(id) = state.tab_manager.active_tab_id.as_deref() else {
-        return;
-    };
-    let Some(wv) = content_views.get(id) else {
-        return;
-    };
-    let Some(hwnd) = webview_hwnd(wv) else {
-        return;
-    };
-    let cut = content_cut_w(state, layout);
-    set_content_clip_region(hwnd, layout.content.width, layout.content.height, cut);
+    let hwnd_of = |id: &str| content_views.get(id).and_then(webview_hwnd);
+    if let Some(hwnd) = state.tab_manager.active_tab_id.as_deref().and_then(hwnd_of) {
+        let cut = content_cut_w(state, layout);
+        set_content_clip_region(hwnd, layout.content.width, layout.content.height, cut);
+    }
+    // The page still showing under a new tab has lost its strip. It keeps its own bounds: a new
+    // tab can have a bookmarks bar that the page had not.
+    if let Some(hwnd) = state.held_content_id_for_sync().and_then(hwnd_of) {
+        let bounds = LAST_CONTENT_BOUNDS.with(|c| c.borrow().get(&hwnd).copied());
+        if let Some((_, _, width, height)) = bounds {
+            let cut = sidebar_cut_w(state, layout);
+            set_content_clip_region(hwnd, width as u32, height as u32, cut);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -2657,19 +2763,18 @@ fn content_cut_w(state: &AppState, layout: AppLayout) -> u32 {
     if GLASS_ACTIVE.with(|g| g.get()) && state.content_cover_open {
         return layout.content.width.max(1);
     }
-    if state.content_fullscreen || !state.sidebar_auto_hide_open {
-        return 0;
-    }
-    if matches!(
-        state.settings.appearance.tab_layout,
-        crate::config::TabLayout::Horizontal
-    ) {
-        return 0;
-    }
-    if !matches!(
-        state.settings.appearance.sidebar_mode,
-        crate::config::SidebarMode::AutoHide
-    ) {
+    sidebar_cut_w(state, layout)
+}
+
+/// How much of the page the floating sidebar covers and has to be cut away. Only while a website
+/// that should blur itself there does not: until then its text would show through the glass.
+fn sidebar_cut_w(state: &AppState, layout: AppLayout) -> u32 {
+    let blurs = match &state.sidebar_frost {
+        Some((id, ready)) => *ready && state.tab_manager.active_tab_id.as_ref() == Some(id),
+        // Not asked yet: the sidebar still carries its own picture of the page.
+        None => true,
+    };
+    if blurs || !state.sidebar_floats() || !GLASS_ACTIVE.with(|g| g.get()) {
         return 0;
     }
     let left = layout.content.x.max(0) as u32;
@@ -2864,18 +2969,21 @@ struct PhysicalClipRect {
     flat_top: bool,
     border_rgb: Option<u32>,
     corner_alpha: u8,
+    shadow: bool,
 }
 
 impl app::ChromeClipRect {
     fn to_physical(self, scale_factor: f64) -> PhysicalClipRect {
         // Snap strictly inward so SetWindowRgn never includes 1px of transparent
         // chrome HWND outside the popup's painted border (which composites as black).
-        let left = (self.x * scale_factor).ceil().max(0.0) as i32;
-        let top = (self.y * scale_factor).ceil().max(0.0) as i32;
-        let right = ((self.x + self.width) * scale_factor)
+        // EPS keeps float error from shaving a pixel off edges already on the grid.
+        const EPS: f64 = 1e-3;
+        let left = (self.x * scale_factor - EPS).ceil().max(0.0) as i32;
+        let top = (self.y * scale_factor - EPS).ceil().max(0.0) as i32;
+        let right = ((self.x + self.width) * scale_factor + EPS)
             .floor()
             .max((left + 1) as f64) as i32;
-        let bottom = ((self.y + self.height) * scale_factor)
+        let bottom = ((self.y + self.height) * scale_factor + EPS)
             .floor()
             .max((top + 1) as f64) as i32;
         PhysicalClipRect {
@@ -2887,6 +2995,7 @@ impl app::ChromeClipRect {
             flat_top: self.flat_top,
             border_rgb: self.border_rgb,
             corner_alpha: self.corner_alpha,
+            shadow: true,
         }
     }
 }
@@ -3029,6 +3138,7 @@ struct ShadowRect {
     flat_top: bool,
     border_rgb: Option<u32>,
     corner_alpha: u8,
+    shadow: bool,
     min_x: f32,
     max_x: f32,
     min_y: f32,
@@ -3102,7 +3212,10 @@ fn composite_popup_overlay_pixel(
         };
 
         // Strictly inside any popup body or non-rounded straight interior: let chrome HWND paint untouched.
-        if d <= style.inner_end || (d <= -0.5 && corner_w <= 0.0) {
+        // A see-through or edge-only rim never overlaps the body either: it would tint it twice.
+        if d <= style.inner_end
+            || (d <= -0.5 && (corner_w <= 0.0 || !r.shadow || r.corner_alpha < 255))
+        {
             return 0;
         }
 
@@ -3128,7 +3241,7 @@ fn composite_popup_overlay_pixel(
 
         // Only add shadow outside the clip seam (`d > -0.5`) when either outside `d > 0`
         // or underneath the semi-transparent outer feather of a smooth corner border.
-        if d > 0.0 || (has_corner_border && d > -0.5) {
+        if r.shadow && (d > 0.0 || (has_corner_border && d > -0.5)) {
             let d_key = sdf(fy - style.dy_key).0.max(0.0);
             let d_amb = sdf(fy - style.dy_amb).0.max(0.0);
 
@@ -3254,6 +3367,7 @@ fn sync_popup_shadow(
             r.flat_top,
             r.border_rgb,
             r.corner_alpha,
+            r.shadow,
         )
     });
 
@@ -3453,6 +3567,7 @@ fn sync_popup_shadow(
                         flat_top: r.flat_top,
                         border_rgb: r.border_rgb,
                         corner_alpha: r.corner_alpha,
+                        shadow: r.shadow,
                         min_x: left - pad_side_f,
                         max_x: right + pad_side_f,
                         min_y: if r.flat_top { top } else { top - pad_top_f },
@@ -3991,6 +4106,57 @@ mod clip_cache_tests {
 
         GLASS_ACTIVE.with(|g| g.set(false));
     }
+
+    #[test]
+    fn floating_sidebar_shows_only_a_page_that_blurs_itself() {
+        let root = std::env::temp_dir().join(format!("ventus-frost-{}", uuid::Uuid::new_v4()));
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        state.settings.appearance.sidebar_mode = config::SidebarMode::AutoHide;
+        let config = LayoutConfig {
+            sidebar_expanded_w: 240,
+            sidebar_collapsed_w: 52,
+            ai_sidebar_w: 340,
+            min_content_w: 320,
+            min_ai_sidebar_w: 280,
+            app_sidebar_w: 380,
+            app_header_h: 46,
+        };
+        let layout_of =
+            |state: &AppState| AppLayout::calculate(PhysicalSize::new(1200, 800), 1.0, state, &config);
+        GLASS_ACTIVE.with(|g| g.set(true));
+        state.tab_manager.active_tab_id = Some("a".into());
+        assert!(!chrome_needs_top(&state));
+        assert_eq!(layout_of(&state).clip_sidebar_w, 0);
+
+        // The slide: the sidebar is on top over its full width at once, and the page stays whole.
+        state.sidebar_auto_hide_open = true;
+        let layout = layout_of(&state);
+        assert!(chrome_needs_top(&state));
+        assert_eq!(layout.clip_sidebar_w, 240);
+        assert_eq!(sidebar_cut_w(&state, layout), 0);
+
+        // Asked to blur itself, the page is cut away until it does.
+        state.sidebar_frost = Some(("a".into(), false));
+        assert_eq!(sidebar_cut_w(&state, layout), 240);
+        state.sidebar_frost = Some(("a".into(), true));
+        assert_eq!(sidebar_cut_w(&state, layout), 0);
+        // Another tab opened from the sidebar has no blur yet.
+        state.tab_manager.active_tab_id = Some("b".into());
+        assert_eq!(sidebar_cut_w(&state, layout), 240);
+        GLASS_ACTIVE.with(|g| g.set(false));
+        assert_eq!(sidebar_cut_w(&state, layout), 0);
+
+        state.sidebar_pinned = true;
+        assert!(!chrome_needs_top(&state));
+    }
 }
 
 #[cfg(windows)]
@@ -4204,6 +4370,27 @@ mod clip_rect_tests {
     }
 
     #[test]
+    fn to_physical_keeps_full_size_for_edges_already_on_the_pixel_grid() {
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            for px in 0..2000 {
+                let rect = ChromeClipRect {
+                    x: f64::from(px) / scale,
+                    y: f64::from(px) / scale,
+                    width: 28.0,
+                    height: 28.0,
+                    radius: 14.0,
+                    flat_top: false,
+                    border_rgb: None,
+                    corner_alpha: 255,
+                };
+                let phys = rect.to_physical(scale);
+                assert_eq!((phys.x, phys.y), (px, px), "scale {scale}");
+                assert_eq!(phys.width, (28.0 * scale + 1e-3).floor() as i32, "scale {scale}");
+            }
+        }
+    }
+
+    #[test]
     fn to_physical_enforces_minimum_one_pixel_extent() {
         let tiny = ChromeClipRect {
             x: 10.6,
@@ -4286,6 +4473,7 @@ mod clip_rect_tests {
             flat_top: false,
             border_rgb: Some(border),
             corner_alpha: 255,
+            shadow: true,
             min_x: 82.0,
             max_x: 318.0,
             min_y: 36.0,
@@ -4343,12 +4531,21 @@ mod clip_rect_tests {
                 assert!((sample(suppressed, 1.0) >> 24) > 0);
             }
 
-            // Mid-fade (corner_alpha == 128) -> smooth partial border coverage on seam.
+            // Edge-only overlay (media button) -> same smooth seam, no shadow around it.
+            let edge_only = super::ShadowRect { shadow: false, ..base_rect };
+            assert_eq!(sample(edge_only, -0.6), 0);
+            assert!((sample(edge_only, -0.49) >> 24) >= 252);
+            let edge_a = sample(edge_only, 0.0) >> 24;
+            assert!((120..=136).contains(&edge_a), "scale={scale} edge_a={edge_a}");
+            assert_eq!(sample(edge_only, 1.0), 0);
+
+            // Mid-fade or glass (corner_alpha == 128) -> partial border coverage outside the seam only.
             let mid_rect = super::ShadowRect {
                 corner_alpha: 128,
                 ..base_rect
             };
-            let mid_a = sample(mid_rect, -0.5) >> 24;
+            assert_eq!(sample(mid_rect, -0.6), 0);
+            let mid_a = sample(mid_rect, -0.49) >> 24;
             assert!(mid_a >= 120 && mid_a <= 136, "scale={scale} mid_a={mid_a}");
         }
 
@@ -4373,6 +4570,7 @@ mod clip_rect_tests {
             flat_top: false,
             border_rgb: Some(0x002E_2E2E),
             corner_alpha: 255,
+            shadow: true,
             min_x: 62.0,
             max_x: 218.0,
             min_y: 186.0,

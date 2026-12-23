@@ -84,11 +84,12 @@ impl MsgVisitor {
         let private = self
             .fields
             .iter()
-            .any(|(name, value)| *name == "tab" && is_private_tab(value));
+            .any(|(name, value)| matches!(*name, "tab" | "owner") && is_private_tab(value));
         let mut message = String::new();
         let mut extra = String::new();
         for (name, value) in self.fields {
-            let hide = private && (matches!(name, "host" | "origin") || value.contains("://"));
+            let hide = private
+                && (matches!(name, "host" | "origin" | "filename") || value.contains("://"));
             let value = if hide {
                 "[incognito]".to_string()
             } else {
@@ -246,6 +247,7 @@ mod private_tab_tests {
             .with(super::BufferLayer);
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!(tab = %"tab-private-1", url = %"https://secret.example/path", host = %"secret.example", "nav private");
+            tracing::info!(owner = %"tab-private-1", filename = %"secret.example.zip", "download");
             tracing::info!(tab = %"tab-normal-1", url = %"https://public.example/path", "nav normal");
         });
         let file = String::from_utf8(out.lock().unwrap().clone()).unwrap();

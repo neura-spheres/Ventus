@@ -137,6 +137,9 @@ pub struct Download {
     pub status: DownloadStatus,
     pub started_at: i64,
     pub completed_at: Option<i64>,
+    /// Never saved, and listed only in Incognito while a session is open.
+    #[serde(skip)]
+    pub incognito: bool,
 }
 
 impl Download {
@@ -152,6 +155,7 @@ impl Download {
             status: DownloadStatus::Pending,
             started_at: chrono::Utc::now().timestamp_millis(),
             completed_at: None,
+            incognito: false,
         }
     }
 

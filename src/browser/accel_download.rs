@@ -26,6 +26,7 @@ const CONTROL_POLL: Duration = Duration::from_millis(100);
 pub struct AccelControl {
     pub cancel: Arc<AtomicBool>,
     pub paused: Arc<AtomicBool>,
+    pub incognito: bool,
 }
 
 impl AccelControl {
@@ -33,6 +34,7 @@ impl AccelControl {
         Self {
             cancel: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
+            incognito: false,
         }
     }
 }
@@ -425,6 +427,7 @@ where
             .into_owned(),
         path: target.to_string_lossy().into_owned(),
         total,
+        incognito: ctl.incognito,
     });
     let transfer = async {
         let mut file = tokio::fs::File::create(part).await?;

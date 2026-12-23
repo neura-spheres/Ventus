@@ -2,11 +2,13 @@
 struct NativeDownload {
     op: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation,
     owner: String,
+    incognito: bool,
 }
 
 /// A download WebView2 has announced but that is still waiting for a save path.
 #[cfg(windows)]
 struct PendingDownload {
+    /// None in Incognito.
     trust: Option<crate::browser::trust::Shared>,
     args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
@@ -116,20 +118,29 @@ fn keep_download(
 }
 
 #[cfg(windows)]
-fn cancel_all_downloads() {
+fn cancel_downloads(included: impl Fn(bool) -> bool) {
     use std::sync::atomic::Ordering;
     ACCEL_DOWNLOADS.with(|m| {
-        for ctl in m.borrow().values() {
+        for ctl in m.borrow().values().filter(|c| included(c.incognito)) {
             ctl.cancel.store(true, Ordering::Relaxed);
         }
     });
-    let pending: Vec<_> =
-        PENDING_DOWNLOADS.with(|m| m.borrow_mut().drain().map(|(_, p)| p).collect());
+    let pending: Vec<_> = PENDING_DOWNLOADS.with(|m| {
+        let mut all = m.borrow_mut();
+        let (cancel, keep): (HashMap<_, _>, HashMap<_, _>) = all
+            .drain()
+            .partition(|(_, p)| included(p.trust.is_none()));
+        *all = keep;
+        cancel.into_values().collect()
+    });
     for item in pending {
         item.cancel();
     }
-    let ops: Vec<_> =
-        DOWNLOAD_OPS.with(|m| m.borrow().values().map(|d| d.op.clone()).collect());
+    let ops: Vec<_> = DOWNLOAD_OPS.with(|m| {
+        let all = m.borrow();
+        let ops = all.values().filter(|d| included(d.incognito));
+        ops.map(|d| d.op.clone()).collect()
+    });
     for op in ops {
         unsafe {
             let _ = op.Cancel();
@@ -146,6 +157,17 @@ fn view_has_download(owner: &str) -> bool {
 #[cfg(not(windows))]
 fn view_has_download(_owner: &str) -> bool {
     false
+}
+
+/// Closes a popup, keeping it hidden until its downloads finish.
+fn close_popup(popups: &mut HashMap<u64, PopupWindow>, id: u64) {
+    if let Some(popup) = popups.remove(&id) {
+        let owner = format!("popup:{id}");
+        if view_has_download(&owner) {
+            popup.window.set_visible(false);
+            PARKED_VIEWS.with(|m| m.borrow_mut().push((owner, Box::new(popup))));
+        }
+    }
 }
 
 /// Removes a tab's WebView, keeping it hidden and silent until its downloads finish.
@@ -233,7 +255,7 @@ fn attach_download_handler(
                 target: "ventus::dl",
                 id = %id,
                 owner = %owner,
-                name = %name,
+                filename = %name,
                 mime = %mime,
                 already_prompted,
                 "download requested"
@@ -357,7 +379,10 @@ fn start_download(
         return;
     };
     pending.cancel();
-    let ctl = browser::accel_download::AccelControl::new();
+    let ctl = browser::accel_download::AccelControl {
+        incognito: pending.trust.is_none(),
+        ..browser::accel_download::AccelControl::new()
+    };
     ACCEL_DOWNLOADS.with(|m| m.borrow_mut().insert(id.clone(), ctl.clone()));
     tracing::info!(target: "ventus::dl", id = %id, total = probe.total, "accelerated download started");
     let _ = proxy.send_event(AppEvent::DownloadStarted {
@@ -369,6 +394,7 @@ fn start_download(
             .unwrap_or_else(|| pending.name.clone()),
         path: target.to_string_lossy().to_string(),
         total: Some(probe.total),
+        incognito: pending.trust.is_none(),
     });
     let request = browser::accel_download::Request {
         url: pending.url.clone(),
@@ -464,6 +490,7 @@ fn idm_path() -> Option<&'static std::path::Path> {
 
 fn start_media_download(
     state: &AppState,
+    incognito: bool,
     source: url::Url,
     action: MediaAction,
     stream: bool,
@@ -512,7 +539,10 @@ fn start_media_download(
         "window.__neura?.mediaTransfer({token}, {})",
         serde_json::json!(id)
     ));
-    let ctl = browser::accel_download::AccelControl::new();
+    let ctl = browser::accel_download::AccelControl {
+        incognito,
+        ..browser::accel_download::AccelControl::new()
+    };
     #[cfg(windows)]
     ACCEL_DOWNLOADS.with(|m| m.borrow_mut().insert(id.clone(), ctl.clone()));
     rt.spawn(async move {
@@ -872,16 +902,18 @@ fn begin_native_download(
                 NativeDownload {
                     op: op.clone(),
                     owner: pending.owner.clone(),
+                    incognito: pending.trust.is_none(),
                 },
             )
         });
-        tracing::info!(target: "ventus::dl", id = %id, filename = %filename, total = total.unwrap_or(0), "download started");
+        tracing::info!(target: "ventus::dl", id = %id, owner = %pending.owner, filename = %filename, total = total.unwrap_or(0), "download started");
         let _ = proxy.send_event(AppEvent::DownloadStarted {
             id: Some(id),
             url: pending.url.clone(),
             filename,
             path: path_str,
             total,
+            incognito: pending.trust.is_none(),
         });
     }
 }

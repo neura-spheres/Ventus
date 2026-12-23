@@ -414,12 +414,12 @@ html:not(.workspace-glow) .horizontal-workspace-btn:is(:hover,.menu-open){backgr
   transition:transform .18s cubic-bezier(.2,.8,.25,1),opacity .14s ease,width .2s cubic-bezier(.2,.75,.25,1),flex-basis .2s cubic-bezier(.2,.75,.25,1),background var(--transition),border-color var(--transition),box-shadow var(--transition);
 }
 #horizontal-tab-list .tab-item:hover{background:var(--soft-btn-bg)}
-#horizontal-tab-list .tab-item:not(.active):has(+ .tab-item:not(.active))::after{
-  content:'';position:absolute;top:8px;right:-2px;width:1px;height:14px;
+#horizontal-tab-list .tab-item:not(.active):has(+ :is(.tab-item:not(.active),.horizontal-new-tab))::after{
+  content:'';position:absolute;top:calc(50% - 7px);right:-2px;width:1px;height:14px;
   border-radius:1px;background:rgba(255,255,255,0.20);pointer-events:none;
   transition:opacity var(--transition);
 }
-[data-theme="light"] #horizontal-tab-list .tab-item:not(.active):has(+ .tab-item:not(.active))::after{
+[data-theme="light"] #horizontal-tab-list .tab-item:not(.active):has(+ :is(.tab-item:not(.active),.horizontal-new-tab))::after{
   background:rgba(0,0,0,0.22);
 }
 #horizontal-tab-list .tab-info{display:flex;align-items:center;min-width:0}
@@ -861,6 +861,15 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 }
 #address-bar .ab-icon-btn:hover{background:var(--bg-hover);color:var(--text)}
 #address-bar .ab-icon-btn:active{background:var(--bg-active)}
+#address-bar #btn-adblock{position:relative}
+#adblock-count{
+  position:absolute;right:0;bottom:0;width:12px;height:12px;
+  border-radius:50%;background:#065f46;color:#d1fae5;
+  font:700 8px/12px var(--font);letter-spacing:-.2px;text-align:center;
+}
+#adblock-count.over{font-size:6px;letter-spacing:-.3px}
+[data-theme="light"] #adblock-count{background:#15803d;color:#fff}
+#adblock-count:empty{display:none}
 #url-input{
   width:100%;height:100%;border:none;background:transparent;color:var(--text);
   font-size:inherit;outline:none;font-family:var(--font);
@@ -1006,9 +1015,9 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .site-pop-icon.secure{color:var(--success)}
 .site-pop-icon.warn{color:var(--warning)}
 .site-pop-icon.info{color:var(--accent)}
-.site-pop-main{display:flex;flex-direction:column;gap:1px;min-width:0}
-.site-pop-label{font-size:12.5px;font-weight:550;letter-spacing:-0.01em;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.site-pop-sub{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-pop-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.site-pop-label{font-size:12.5px;line-height:15px;font-weight:550;letter-spacing:-0.01em;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-pop-sub{font-size:11px;line-height:14px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .site-pop-divider{height:1px;background:var(--border-subtle);margin:2px 0}
 .site-perm-select{min-width:96px}
 .site-pop-action{border:none;background:transparent;color:var(--accent);font-size:12px;font-weight:500;cursor:pointer;padding:5px 8px;border-radius:6px;white-space:nowrap}
@@ -1379,14 +1388,17 @@ body.content-fullscreen #devtools-dock-header,body.content-fullscreen #devtools-
 .sb-page{
   height:100%;overflow-y:auto;overflow-x:hidden;
   padding:4px 6px;display:flex;flex-direction:column;gap:1px;
-  scrollbar-width:thin;scrollbar-color:var(--border) transparent;
   will-change:transform,opacity;
 }
-.sb-page::-webkit-scrollbar{width:3px}
-.sb-page::-webkit-scrollbar-track{background:transparent}
-.sb-page::-webkit-scrollbar-thumb{background:var(--border);border-radius:99px}
+/* Mixed from the text color, so it shows wherever the tab titles do: any theme, glass or not.
+   Not scrollbar-color: tabs inherit that, so each hover would restyle all of them. */
+.sb-page::-webkit-scrollbar{width:10px}
+.sb-page::-webkit-scrollbar-thumb{
+  min-height:32px;border:2px solid transparent;border-radius:99px;
+  background:color-mix(in srgb,var(--text) 50%,transparent) padding-box;
+}
+.sb-page::-webkit-scrollbar-thumb:hover{background-color:color-mix(in srgb,var(--text) 80%,transparent)}
 #app.sidebar-collapsed .sb-page{scrollbar-width:none}
-#app.sidebar-collapsed .sb-page::-webkit-scrollbar{width:0;height:0;display:none}
 #app.sidebar-collapsed .sb-viewport::before,
 #app.sidebar-collapsed .sb-viewport::after{
   content:'';position:absolute;left:0;right:0;height:20px;pointer-events:none;z-index:3;
@@ -2371,7 +2383,7 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 #settings-overlay.open{display:flex}
 #settings-panel{
   background:var(--modal-bg);border:1px solid var(--modal-border);
-  border-radius:20px;width:min(840px,calc(100vw - 32px));max-height:88vh;
+  border-radius:20px;width:min(840px,calc(100vw - 32px));height:min(760px,88vh);
   display:flex;
   box-shadow:var(--modal-shadow);
   overflow:hidden;
@@ -3130,30 +3142,28 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 .newtab-search-wrap{
   width:min(650px,100%);
   position:relative;
-  /* The open state's drop-shadow filter makes this wrap a stacking context, so the
-     suggestion list's own z-index only counts inside it. Lift the whole wrap above the
-     shortcut tiles below it: the Add tile's opacity and a hovered tile's transform give
+  /* The suggestion list's own z-index only counts inside this wrap. Lift the whole wrap
+     above the shortcut tiles below it: the Add tile's opacity and a hovered tile's transform give
      them their own layer, which otherwise paints over the list. */
   z-index:2;
 }
-.newtab-search-wrap.suggestions-open{filter:drop-shadow(0 24px 66px rgba(0,0,0,0.28))}
 #newtab-placeholder .newtab-search{
+  position:relative;z-index:1;
   width:100%;height:52px;display:flex;align-items:center;gap:10px;
   background:var(--nt-search-bg);border:1px solid var(--nt-glass-border);
-  border-radius:999px;padding:0 16px;
+  border-radius:26px;padding:0 16px;
   box-shadow:var(--nt-search-shadow);
-  backdrop-filter:saturate(180%) blur(64px);
-  transition:border-color var(--transition),box-shadow var(--transition),background var(--transition);
+  backdrop-filter:blur(64px) saturate(180%);
+  transition:border-color var(--transition),box-shadow var(--transition),background var(--transition),backdrop-filter var(--transition);
 }
 #newtab-placeholder .newtab-search:focus-within{border-color:var(--nt-focus-ring);background:var(--nt-search-bg-focus);box-shadow:var(--nt-search-focus-shadow)}
-#newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search,
-#newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search:focus-within{
-  border-radius:26px 26px 0 0;
-  border-bottom-color:transparent;
-  box-shadow:none;
-  background:var(--nt-suggestion-surface);
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
+/* While open, the list paints one surface behind both itself and the bar, so no seam can show.
+   !important: the light and minimal looks pin their own bar fill. */
+#newtab-placeholder .newtab-hero .newtab-search-wrap.suggestions-open .newtab-search{
+  background:transparent!important;
+  border-color:transparent!important;
+  box-shadow:none!important;
+  backdrop-filter:none!important;
 }
 #newtab-input{
   flex:1;border:none;background:transparent;color:var(--nt-white);
@@ -3166,18 +3176,32 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
   position:absolute;
   left:0;
   right:0;
-  top:100%;
-  max-height:320px;
+  top:0;
+  z-index:0;
+  max-height:372px;
   overflow-y:auto;
   padding:7px 6px 8px;
   text-align:left;
   background:var(--nt-suggestion-surface);
-  border-top:0;
-  border-radius:0 0 24px 24px;
-  border-color:var(--nt-glass-border);
-  box-shadow:none;
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
+  border-radius:26px;
+  outline:1px solid var(--nt-glass-border);
+  outline-offset:-1px;
+  box-shadow:0 24px 66px rgba(0,0,0,0.28);
+}
+/* The clear top border is the search bar's row: painted by the surface, never scrolled into. */
+#newtab-placeholder #newtab-suggestions{border:0 solid transparent;border-top-width:52px}
+/* The list unrolls out of the search bar and rolls back into it. */
+@media(prefers-reduced-motion:no-preference){
+  #newtab-suggestions{
+    interpolate-size:allow-keywords;
+    height:52px;padding-block:0;opacity:0;overflow-y:hidden;pointer-events:none;
+    transition:height .16s cubic-bezier(.4,0,.6,1),padding .16s cubic-bezier(.4,0,.6,1),opacity .16s ease-in,display .16s allow-discrete;
+  }
+  #newtab-suggestions.open{
+    height:auto;padding-block:7px 8px;opacity:1;overflow-y:auto;pointer-events:auto;
+    transition:height .24s cubic-bezier(.16,1,.3,1),padding .24s cubic-bezier(.16,1,.3,1),opacity .12s ease-out,overflow-y 0s .24s allow-discrete;
+  }
+  @starting-style{#newtab-suggestions.open{height:52px;padding-block:0;opacity:0;overflow-y:hidden}}
 }
 .newtab-greeting{font-size:15px;line-height:1.3;font-weight:500;color:var(--nt-hero-soft);text-align:center;letter-spacing:0;max-width:calc(100% - 48px);text-shadow:none;overflow-wrap:anywhere}
 .newtab-sub{display:none}
@@ -3309,13 +3333,6 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 [data-theme="light"] #newtab-placeholder .newtab-search:focus-within{
   background:#ffffff;
   box-shadow:0 4px 24px rgba(0,0,0,0.12),0 0 0 3px var(--accent-dim),0 0 0 1px var(--accent);
-}
-[data-theme="light"] #newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search,
-[data-theme="light"] #newtab-placeholder .newtab-search-wrap.suggestions-open .newtab-search:focus-within{
-  background:var(--nt-suggestion-surface);
-  border-bottom-color:transparent;
-  border-radius:26px 26px 0 0;
-  box-shadow:none;
 }
 /* ── Newtab theme: INFORMATIVE is the default (no overrides) */
 
@@ -3851,12 +3868,7 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   display:flex;align-items:center;gap:9px;
   padding:7px 8px 8px;
 }
-.abm-header-icon{
-  width:28px;height:28px;border-radius:8px;flex-shrink:0;
-  background:var(--bg-hover);
-  display:flex;align-items:center;justify-content:center;
-}
-.abm-header-icon svg{color:var(--text)}
+#abm-icon{flex-shrink:0;margin-right:-3px} /* the path ends 3px in; lines it up with the separator */
 .abm-head-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
 .abm-title{font-size:13px;font-weight:600;color:var(--text);letter-spacing:-0.2px;line-height:1.15}
 .abm-status-row{
@@ -4900,9 +4912,10 @@ html.transparent-glass{
   --glass-sidebar-bg:rgba(10,12,16,0.22);
   --glass-newtab-bg:rgba(8,10,14,0.14);
   --glass-border:rgba(255,255,255,0.10);
-  --glass-active-tab:rgba(255,255,255,0.13);
-  --glass-active-tab-border:rgba(255,255,255,0.15);
-  --glass-active-tab-shadow:inset 0 1px 0 rgba(255,255,255,0.15),0 1px 3px rgba(0,0,0,0.18);
+  --glass-tab-lift:rgba(255,255,255,0.075);
+  --glass-tab-sheen:rgba(255,255,255,0.17);
+  --glass-tab-edge:rgba(255,255,255,0.22);
+  --glass-tab-idle:rgba(255,255,255,0.62);
   --glass-address-bg:rgba(0,0,0,0.28);
   --glass-address-border:rgba(255,255,255,0.12);
   --glass-popup-bg:rgba(26,26,30,0.74);
@@ -4920,9 +4933,10 @@ html.transparent-glass[data-theme="light"]{
   --glass-sidebar-bg:rgba(255,255,255,0.24);
   --glass-newtab-bg:rgba(255,255,255,0.16);
   --glass-border:rgba(0,0,0,0.09);
-  --glass-active-tab:rgba(255,255,255,0.58);
-  --glass-active-tab-border:rgba(255,255,255,0.70);
-  --glass-active-tab-shadow:0 1px 4px rgba(0,0,0,0.08);
+  --glass-tab-lift:rgba(255,255,255,0.62);
+  --glass-tab-sheen:rgba(255,255,255,0.88);
+  --glass-tab-edge:#ffffff;
+  --glass-tab-idle:rgba(15,15,18,0.62);
   --glass-address-bg:rgba(255,255,255,0.56);
   --glass-address-border:rgba(0,0,0,0.10);
   --glass-popup-bg:rgba(249,249,252,0.80);
@@ -4978,21 +4992,23 @@ html.transparent-glass #horizontal-tabs{
 html.transparent-glass:not(.workspace-glow) #horizontal-tabs{
   background:var(--horizontal-tabs-bg);
 }
-html.transparent-glass #horizontal-tab-list .tab-item.active{
-  height:30px;min-height:30px;margin-bottom:4px;padding-bottom:0;
-  border-radius:8px;background:var(--glass-active-tab);
-  border:1px solid var(--glass-active-tab-border);
-  box-shadow:var(--glass-active-tab-shadow);
-}
-html.transparent-glass #horizontal-tab-list .tab-item.active::before,
-html.transparent-glass #horizontal-tab-list .tab-item.active::after{
-  display:none;
-}
-html.transparent-glass #app.tabs-horizontal.compact-tabs #horizontal-tab-list .tab-item.active{
-  height:24px;min-height:24px;margin-bottom:3px;padding-bottom:0;border-radius:7px;
-}
 html.transparent-glass #toolbar{
   background:var(--glass-toolbar-bg);
+}
+/* The tab strip is see-through too, so the active tab only adds the lift, while the toolbar
+   repeats the strip color under the same lift. Both then match at any glass opacity. */
+html.transparent-glass #app.tabs-horizontal :is(#toolbar,#bookmarks-bar){
+  background:linear-gradient(var(--glass-tab-lift),var(--glass-tab-lift)),color-mix(in srgb,var(--ws-color) 12%,var(--horizontal-tabs-bg));
+}
+html.transparent-glass:not(.workspace-glow) #app.tabs-horizontal :is(#toolbar,#bookmarks-bar){
+  background:linear-gradient(var(--glass-tab-lift),var(--glass-tab-lift)),var(--horizontal-tabs-bg);
+}
+/* Light catches the top of the glass and fades back to the lift before the toolbar seam. */
+html.transparent-glass #horizontal-tab-list .tab-item.active{--chrome-bg:var(--glass-tab-lift);background:linear-gradient(var(--glass-tab-sheen),var(--glass-tab-lift) 85%)}
+html.transparent-glass #horizontal-tab-list .tab-item.active:not(.dz-line):not(.dz-line-end){box-shadow:inset 0 1px 0 var(--glass-tab-edge)}
+html.transparent-glass #horizontal-tab-list .tab-item:not(.active) .tab-title{color:var(--glass-tab-idle)}
+html.transparent-glass:not(.workspace-glow) .horizontal-workspace-btn:not(:hover):not(.menu-open){
+  border-color:transparent;background:transparent;
 }
 html.transparent-glass #address-bar:not(:focus-within):not(.suggestions-open){
   --address-fill:var(--glass-address-bg);
@@ -5016,6 +5032,27 @@ html.transparent-glass #bookmarks-bar{
 html.transparent-glass #sidebar{
   background:var(--glass-sidebar-bg);
 }
+/* Only the sidebar itself moves over a page, so it carries a blurred picture of it (or a plain tint
+   without one). Over a website that fades once the page blurs itself underneath. Pages can be any
+   color, so they are dimmed behind light text and lifted behind dark text: keep these filters in
+   step with sidebar_frost_script. */
+#sidebar-still{display:none}
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still{
+  display:block;position:absolute;inset:0;z-index:0;pointer-events:none;
+  background:rgb(30,32,38) 0 0 no-repeat;opacity:0;transition:opacity .15s ease .06s;
+}
+/* Glass pages leave see-through pictures. The filter below halves this to the plain tint. */
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still.shot{background-color:rgb(60,64,76)}
+html.transparent-glass[data-theme="light"] #app.sidebar-auto-hide #sidebar-still{background-color:rgb(232,233,237)}
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still.on{opacity:1;transition:none}
+html.transparent-glass #app.sidebar-auto-hide #sidebar-still.on.live{opacity:0;transition:opacity .15s ease}
+#sidebar-still:not(.shot){background-image:none!important} /* a picture of another page */
+#sidebar-still.shot div{
+  position:absolute;inset:0;
+  background:var(--glass-sidebar-bg); /* the sidebar's own tint lies under the picture */
+  backdrop-filter:blur(22px) saturate(160%) brightness(.5);
+}
+[data-theme="light"] #sidebar-still.shot div{backdrop-filter:blur(22px) saturate(160%) contrast(.4) brightness(1.6)}
 html.transparent-glass #ai-sidebar,
 html.transparent-glass #app-sidebar{
   background:var(--glass-sidebar-bg);
@@ -5034,7 +5071,7 @@ html.transparent-glass #content-loading{
   left:var(--sidebar-w);
   background:var(--glass-newtab-bg);
 }
-html.transparent-glass :is(#url-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover),
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover),
 html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
   background:var(--glass-popup-bg);
   border-color:var(--glass-popup-border);
@@ -5043,17 +5080,39 @@ html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
   backdrop-filter:blur(28px) saturate(170%);
   --bg-hover:var(--soft-btn-bg-hover);
   --bg-active:var(--soft-btn-bg);
+  /* White pages wash dark glass out to mid grey, so dim the backdrop and lift the secondary text. */
+  html:not([data-theme="light"]) &{
+    backdrop-filter:blur(28px) saturate(170%) brightness(.55);
+    --text:var(--glass-text);
+    --text-muted:rgba(255,255,255,0.70);
+    --text-dim:rgba(255,255,255,0.62);
+    --border:var(--glass-popup-border);
+    --border-subtle:var(--glass-border);
+    --modal-bg-2:var(--soft-btn-bg);
+    --bg-elevated:var(--soft-btn-bg-hover);
+  }
 }
-html.transparent-glass #url-suggestions{
+/* The tile is see-through on glass, so hide the fallback letter once a favicon covers it. */
+html.transparent-glass:not([data-theme="light"]) .hist-panel-fav:has(img){color:transparent}
+html.transparent-glass:not([data-theme="light"]) .hist-panel-fav img{background:none}
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions){
   border-top:0;
   box-shadow:0 16px 36px rgba(0,0,0,0.42);
 }
-html.transparent-glass[data-theme="light"] #url-suggestions{
+html.transparent-glass[data-theme="light"] :is(#url-suggestions,#newtab-suggestions){
   box-shadow:0 14px 30px rgba(0,0,0,0.14);
 }
-html.transparent-glass #url-suggestions .suggestion-item-icon{
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions) .suggestion-item-icon{
   background:var(--soft-btn-bg);
 }
+/* A filter on an ancestor hides the wallpaper from backdrop-filter, so shade the hero's parts instead. */
+html.transparent-glass .newtab-hero{filter:none}
+html.transparent-glass .newtab-hero>:not(.newtab-search-wrap){filter:drop-shadow(var(--nt-hero-shadow))}
+/* Without a wallpaper the page is see-through, and backdrop blur leaves sharp content visible underneath. */
+html.transparent-glass #newtab-placeholder.nt-hide-background .suggestions-open~.newtab-shortcuts{filter:drop-shadow(var(--nt-hero-shadow)) blur(14px)}
+html.transparent-glass #newtab-placeholder.nt-hide-background .newtab-hero:has(.suggestions-open)~.newtab-feed{filter:blur(14px)}
+html.transparent-glass #newtab-placeholder.nt-hide-background :is(.newtab-shortcuts,.newtab-feed){transition:filter .16s ease}
+html.transparent-glass #newtab-suggestions{outline-color:var(--glass-popup-border)}
 #popup-blur-stage{
   position:fixed;
   display:none;
@@ -5248,6 +5307,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
     <button class="ab-icon-btn" id="btn-adblock" onclick="event.stopPropagation();openAdBlockModal()" title="Ad blocker">
       <svg id="adblock-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       <svg id="adblock-icon-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+      <span id="adblock-count" aria-hidden="true"></span>
     </button>
   </div>
   </div>
@@ -5275,7 +5335,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
     </button>
   </div>
   <button class="tb-btn" id="btn-more" onclick="toggleMoreMenu(event)" title="More options" aria-haspopup="true">
-    <span id="more-btn-dots"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.2" fill="currentColor" stroke="none"/></svg></span>
+    <span id="more-btn-dots"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="6" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="18" r="1.5" fill="currentColor" stroke="none"/></svg></span>
     <img id="more-btn-avatar" alt="">
     <span id="more-btn-badge"></span>
   </button>
@@ -5352,6 +5412,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
 
 <!-- SIDEBAR -->
 <div id="sidebar">
+  <div id="sidebar-still" aria-hidden="true"><div></div></div>
 
   <!-- Brand: wordmark (expanded) / icon (collapsed) + new tab -->
   <div class="sidebar-brand">
@@ -5711,9 +5772,6 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
 <div id="adblock-backdrop" onclick="closeAdBlockModal()"></div>
 <div id="adblock-modal">
   <div class="abm-header">
-    <div class="abm-header-icon">
-      <svg id="abm-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-    </div>
     <div class="abm-head-text">
       <span class="abm-title">Ad Blocker</span>
       <span id="abm-status" class="abm-status-row">
@@ -5721,6 +5779,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <span id="abm-status-text" class="abm-status-label">Active on this page</span>
       </span>
     </div>
+    <svg id="abm-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
   </div>
   <div class="abm-sep"></div>
   <div class="abm-body">
@@ -6944,7 +7003,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Opaque chrome (GPU test)</div>
-            <div class="toggle-desc">Builds the UI layer opaque instead of transparent. Use to compare GPU usage on video. Soft shadows and corners over the page are lost while on. Needs a restart to take effect.</div>
+            <div class="toggle-desc">Builds the UI layer opaque instead of transparent. Use to compare GPU usage on video. Soft shadows and corners over the page are lost while on. Debug builds only. Needs a restart with Transparent glass off to take effect.</div>
           </div>
           <div class="toggle-switch" id="toggle-dev-opaque-chrome" onclick="toggleSetting('dev_opaque_chrome')"></div>
         </div>
@@ -7499,6 +7558,8 @@ function send(cmd, data={}) {
     sc = cmd.replace(/([A-Z])/g, (m, c, i) => (i > 0 ? '_' : '') + c.toLowerCase());
     _cmdSnakeCache[cmd] = sc;
   }
+  // The next page has no blur of its own yet, so the sidebar covers it first.
+  if (/^(SwitchTab|NewTab|SwitchWorkspace)$/.test(cmd) || (cmd === 'CloseTab' && data.id === state.active_tab_id)) setSidebarLive(false);
   window.ipc.postMessage(JSON.stringify({cmd: sc, ...data}));
 }
 
@@ -7520,7 +7581,7 @@ function _cancelOverlayAnim(owner) {
   }
 }
 function _overlayStillVisible(owner, el, seq) {
-  if (_chromeOverlaySeq[owner] !== seq || !el || !el.isConnected || el.offsetWidth <= 0) return false;
+  if ((_chromeOverlaySeq[owner] || 0) !== seq || !el || !el.isConnected || el.offsetWidth <= 0) return false;
   if (el.classList && el.classList.contains('hiding')) return false;
   const s = getComputedStyle(el);
   return s.display !== 'none' && s.visibility !== 'hidden';
@@ -7540,29 +7601,20 @@ function parseCssRgba(str) {
   if (s) return [+s[1] * 255, +s[2] * 255, +s[3] * 255, s[4] === undefined ? 1 : +s[4]];
   return null;
 }
-function resolveOverlayBorderRgb(cs) {
+// The popup's edge paint with its own opacity. On glass the native layer blends it over the
+// real page, so guessing what is behind the popup would leave light or dark specks on corners.
+function resolveOverlayEdge(cs) {
   if ((parseFloat(cs.borderBottomWidth) || 0) <= 0) return null;
   const b = parseCssRgba(cs.borderBottomColor);
   if (!b || b[3] <= 0.01) return null;
-  let [r, g, bl, a] = b;
-  if (a < 0.995) {
-    const bg = parseCssRgba(cs.backgroundColor);
-    if (!bg || bg[3] <= 0.01) return null;
-    let [sr, sg, sb, sa] = bg;
-    if (sa < 0.995) {
-      const base = effectiveTheme() === 'light' ? 245 : 20;
-      sr = sr * sa + base * (1 - sa);
-      sg = sg * sa + base * (1 - sa);
-      sb = sb * sa + base * (1 - sa);
-    }
-    r = r * a + sr * (1 - a);
-    g = g * a + sg * (1 - a);
-    bl = bl * a + sb * (1 - a);
-  }
-  const ri = Math.max(0, Math.min(255, Math.round(r)));
-  const gi = Math.max(0, Math.min(255, Math.round(g)));
-  const bi = Math.max(0, Math.min(255, Math.round(bl)));
-  return (ri << 16) | (gi << 8) | bi;
+  const bg = parseCssRgba(cs.backgroundColor) || [0, 0, 0, 0];
+  if (b[3] < 0.995 && bg[3] <= 0.01) return null;
+  const under = (1 - b[3]) * bg[3];
+  // backdrop brightness() dims the page just like that much black over it.
+  const dim = Math.min(1, parseFloat((cs.backdropFilter || '').match(/brightness\(([\d.]+)\)/)?.[1] ?? 1));
+  const alpha = 1 - (1 - b[3]) * (1 - bg[3]) * dim;
+  const [r, g, bl] = [0, 1, 2].map(i => Math.round((b[i] * b[3] + bg[i] * under) / alpha));
+  return { rgb: (r << 16) | (g << 8) | bl, alpha };
 }
 function computeOverlayCornerAlpha(el, cs, runningAnims) {
   if (!runningAnims.length) return 255;
@@ -7678,8 +7730,12 @@ function setChromeOverlayForEl(owner, el, opts = {}) {
   const radius = opts.radius !== undefined
     ? opts.radius
     : (parseFloat(cs.borderBottomLeftRadius) || parseFloat(cs.borderTopLeftRadius) || 0);
-  const border_rgb = resolveOverlayBorderRgb(cs);
-  setChromeOverlay(owner, { x, y, width, height, radius, flat_top: !!opts.flatTop, border_rgb, corner_alpha });
+  const edge = resolveOverlayEdge(cs);
+  setChromeOverlay(owner, {
+    x, y, width, height, radius, flat_top: !!opts.flatTop,
+    border_rgb: edge && edge.rgb,
+    corner_alpha: Math.round(corner_alpha * (edge ? edge.alpha : 1)),
+  });
   if (GLASS_BLUR_OWNERS.has(owner)) {
     const isAnchoredWs = owner !== 'workspace-switcher'
       || !!el.closest('#ws-switcher-modal')?.classList.contains('anchored');
@@ -7823,6 +7879,128 @@ function syncPopupBlurStage(instant) {
   }
 }
 
+function sendBlurCapture(tabKey) {
+  _popupBlurTabKey = tabKey;
+  _popupBlurInFlight = true;
+  _popupBlurInFlightAt = Date.now();
+  _frostShotUrl = sidebarInPicture() ? null : state.active_url || '';
+  send('CaptureBlurBackdrop');
+}
+
+// ── Floating sidebar frost ──
+// Two WebViews cannot slide in step, so only the sidebar moves. It brings its own blurred picture
+// of the page (#sidebar-still). Once it covers its place, a website blurs itself underneath, live,
+// and the picture fades; before it leaves, the picture is back.
+const SIDEBAR_FROST_PULSE = 500;
+let _frostShotUrl = null; // the page being captured, or null if the picture is no use
+let _frostShot = null;
+let _frostTimer = 0;
+let _frostLive = false; // the website was asked to blur itself
+let _frostTab = ''; // the last tab that was asked, or is having its picture taken first
+let _frostSlideEnd = 0;
+let _sidebarLeaving = false; // waits for the website's blur to go before it slides away
+let _sidebarSolid = false; // pinned, with the page moved out from under it
+
+function sidebarOnScreen() {
+  return document.getElementById('sidebar').getBoundingClientRect().right > 0;
+}
+
+// Chrome pages share a WebView with the sidebar. A website only has the blur it was asked for.
+function sidebarInPicture() {
+  return isChromeRenderedPage() ? sidebarOnScreen() : _frostLive && _frostTab === state.active_tab_id;
+}
+
+function sidebarFrostShotFits() {
+  const shot = _frostShot;
+  return !!shot && shot.url === (state.active_url || '') && shot.w === window.innerWidth && shot.h === window.innerHeight;
+}
+
+function setSidebarLive(on) {
+  document.getElementById('sidebar-still').classList.toggle('live', on);
+}
+
+function paintSidebarStill() {
+  const still = document.getElementById('sidebar-still');
+  still.classList.toggle('on', !_sidebarSolid);
+  still.classList.toggle('shot', sidebarFrostShotFits());
+}
+
+// Repeats while the sidebar floats: a page that navigates loses its strip, a strip that stops
+// hearing from us removes itself, and settings or tab search may only interrupt it.
+function syncSidebarFrost() {
+  const wanted = sidebarPeeking && !sidebarPinned && !_sidebarLeaving && !horizontalTabs();
+  const usable = wanted && shouldUsePopupContentBlur();
+  const website = !isChromeRenderedPage();
+  paintSidebarStill();
+  if (!usable || !website || _frostTab !== state.active_tab_id) setSidebarLive(false);
+  clearTimeout(_frostTimer);
+  const sliding = _frostSlideEnd - performance.now();
+  if (usable && website && sliding > 0) {
+    _frostTimer = setTimeout(syncSidebarFrost, sliding);
+    return;
+  }
+  if (usable && website && _frostTab !== state.active_tab_id && !state.is_loading && !sidebarFrostShotFits()) {
+    // Opened from the sidebar: its picture has to be taken before its blur is in it.
+    _frostTab = state.active_tab_id;
+    _frostLive = false;
+    preCapturePopupBlur(true);
+  } else if (usable && website) {
+    _frostLive = true;
+    _frostTab = state.active_tab_id;
+    send('SidebarFrost', { show: true, light: effectiveTheme() === 'light' });
+  } else {
+    endSidebarFrost();
+  }
+  if (wanted) _frostTimer = setTimeout(syncSidebarFrost, SIDEBAR_FROST_PULSE);
+}
+
+function endSidebarFrost() {
+  clearTimeout(_frostTimer);
+  if (!_frostLive) return;
+  _frostLive = false;
+  send('SidebarFrost', { show: false, light: false });
+}
+
+// Every way of closing the sidebar goes through here, so its blur strip always goes with it.
+function markSidebarClosed() {
+  _sidebarLeaving = _sidebarSolid = false;
+  cancelSidebarHide();
+  clearSidebarClipTimer();
+  clearSidebarPinTimer();
+  sidebarPeeking = false;
+  sidebarPinned = false;
+  paintSidebarStill();
+  setSidebarLive(false);
+  document.getElementById('app').classList.remove('sidebar-floating-open');
+  endSidebarFrost();
+  // Captures taken while the sidebar was open are no use to it, so take one once it is gone.
+  if (!isChromeRenderedPage() || !sidebarFrostShotFits()) scheduleChromeBlurPreWarm(400);
+}
+
+// Normal and Incognito tabs can show the same address, so a picture never leaves its workspace.
+function forgetSidebarFrostShot() {
+  _frostShot = _frostShotUrl = null;
+  document.getElementById('sidebar-still').style.backgroundImage = '';
+}
+
+async function takeSidebarFrostShot(dataUrl, fromChrome) {
+  const url = _frostShotUrl;
+  const current = () => url === (state.active_url || '') && isChromeRenderedPage() === fromChrome;
+  if (!current() || sidebarInPicture()) return;
+  const w = window.innerWidth, h = window.innerHeight, page = getContentViewportRect();
+  const img = new Image();
+  img.src = dataUrl;
+  try { await img.decode(); } catch (_) { return; }
+  if (!current() || sidebarInPicture() || !page) return;
+  const el = document.getElementById('sidebar-still');
+  el.style.backgroundImage = `url("${dataUrl}")`;
+  // A chrome page's picture is of the whole window, a website's only of the page.
+  el.style.backgroundSize = fromChrome ? `${w}px ${h}px` : `${page.width}px ${page.height}px`;
+  el.style.backgroundPosition = fromChrome ? `0 ${-page.top}px` : '0 0';
+  _frostShot = { url, w, h };
+  if (sidebarPeeking) syncSidebarFrost();
+}
+
 function preCapturePopupBlur(urgent) {
   if (!shouldUsePopupContentBlur() || _popupBlurRects.size > 0 || isPopupBlurInFlight()) {
     return;
@@ -7833,10 +8011,7 @@ function preCapturePopupBlur(urgent) {
     if (!urgent && age < 1200) return;
     if (urgent && age < 350) return;
   }
-  _popupBlurTabKey = tabKey;
-  _popupBlurInFlight = true;
-  _popupBlurInFlightAt = Date.now();
-  send('CaptureBlurBackdrop');
+  sendBlurCapture(tabKey);
 }
 
 function scheduleChromeBlurPreWarm(delayMs = 180) {
@@ -7844,7 +8019,10 @@ function scheduleChromeBlurPreWarm(delayMs = 180) {
     clearTimeout(_chromeBlurPreWarmTimer);
     _chromeBlurPreWarmTimer = 0;
   }
-  if (!isChromeRenderedPage() || !shouldUsePopupContentBlur() || _popupBlurRects.size) return;
+  if (!shouldUsePopupContentBlur() || _popupBlurRects.size) return;
+  // A website's picture is only for the auto-hide sidebar, and only good once the page is there.
+  if (!isChromeRenderedPage()
+    && (window._lastNavLoading || !document.getElementById('app').classList.contains('sidebar-auto-hide'))) return;
   _chromeBlurPreWarmTimer = setTimeout(() => {
     _chromeBlurPreWarmTimer = 0;
     preCapturePopupBlur(true);
@@ -7881,10 +8059,7 @@ function requestPopupContentBlur(force) {
     return;
   }
   if (isChromeRenderedPage()) return;
-  _popupBlurTabKey = tabKey;
-  _popupBlurInFlight = true;
-  _popupBlurInFlightAt = Date.now();
-  send('CaptureBlurBackdrop');
+  sendBlurCapture(tabKey);
 }
 
 function clearAllPopupBlur(keepRects) {
@@ -8359,6 +8534,7 @@ window.__neura = {
     const urlChanged = Object.prototype.hasOwnProperty.call(s, 'active_url') && s.active_url !== prevUrl;
     const wsChanged = state.active_workspace_id !== prevWs || isIncognitoWorkspace() !== prevIncognito;
     if (wsChanged) {
+      forgetSidebarFrostShot();
       cancelSearchSuggestions();
       lastTypedOmnibox = '';
     }
@@ -8380,6 +8556,7 @@ window.__neura = {
       if (_popupBlurRects.size && shouldUsePopupContentBlur()) {
         requestPopupContentBlur(true);
       }
+      syncSidebarFrost();
     }
     if (tabChanged || urlChanged || prevZoom !== activeZoomLevel()) { hideFillPasswordBanner(); hideGeneratedPasswordBanner(); }
     if (urlChanged && pwdSaveTabId && pwdSaveTabId === state.active_tab_id) {
@@ -8447,6 +8624,12 @@ window.__neura = {
   showNativeDialog(dialog) { showNativeDialog(dialog); },
   forgetNativeDialogs(ids) { forgetNativeDialogs(ids); },
   reportSent(ok) { reportSent(!!ok); },
+  // The website finished parsing a new document, which has no strip yet.
+  sidebarFrostLost() { syncSidebarFrost(); },
+  sidebarFrostReady(ready) {
+    setSidebarLive(ready && _frostLive && !_sidebarLeaving && _frostTab === state.active_tab_id);
+  },
+  sidebarFrostGone() { if (_sidebarLeaving) slideSidebarAway(); },
   setContentBlur(dataUrl, fromChrome) {
     const pending = _popupBlurInFlight;
     _popupBlurInFlight = false;
@@ -8461,6 +8644,7 @@ window.__neura = {
       requestAnimationFrame(() => { el.classList.add('show'); });
       return;
     }
+    if (shouldUsePopupContentBlur()) takeSidebarFrostShot(dataUrl, !!fromChrome);
     if (shouldUsePopupContentBlur() && (_popupBlurRects.size || pending)) {
       _popupBlurDataUrl = dataUrl;
       _popupBlurFromChrome = !!fromChrome;
@@ -8609,6 +8793,8 @@ window.__neura = {
     const nextLoading = !!loading;
     if (window._lastNavLoading === nextLoading) return;
     window._lastNavLoading = nextLoading;
+    if (!nextLoading) scheduleChromeBlurPreWarm(500);
+    watchBlockedCount();
     const reloadBtn = document.getElementById('btn-reload');
     if (nextLoading) {
       reloadBtn.innerHTML = xIcon(16);
@@ -8619,6 +8805,10 @@ window.__neura = {
       reloadBtn.onclick = (e) => nav(e && e.shiftKey ? 'HardReload' : 'Reload');
       reloadBtn.title = 'Reload (F5), Shift+click to skip the cache (Ctrl+Shift+R)';
     }
+  },
+  setBlockedCount(tab, count) {
+    blockedCounts.set(tab, count);
+    renderAdBlockBtn();
   },
   startLoadProgress() { setAddressLoading(true); },
   setLoadProgress(progress) { if (progress > 0) setAddressLoading(true); },
@@ -8655,7 +8845,7 @@ window.__neura = {
     checkHttpWarningPlaceholder(url);
     checkErrorPlaceholder(url);
     checkAppsPlaceholder(url);
-    if (urlChanged) scheduleChromeBlurPreWarm();
+    if (urlChanged) { scheduleChromeBlurPreWarm(); syncSidebarFrost(); }
   },
   setFindResult(result) {
     applyFindResult(result || {});
@@ -8736,12 +8926,7 @@ window.__neura = {
       tspExitAiMode();
     }
     if (!sidebarPinned) {
-      cancelSidebarHide();
-      clearSidebarClipTimer();
-      clearSidebarPinTimer();
-      sidebarPeeking = false;
-      const app = document.getElementById('app');
-      if (app) app.classList.remove('sidebar-floating-open');
+      markSidebarClosed();
       _syncSidebarBtnState();
     }
   },
@@ -8897,6 +9082,7 @@ window.__neura = {
   applyClipboardPaste(text) { applyClipboardPaste(text); },
   setAiSessions(list) { setAiSessions(list); },
   showAiConversation(messages) { showAiConversation(messages); },
+  swapAiConversation(messages) { swapAiConversation(messages); },
   setAiAttachments(items) { setAiAttachments(items); },
   attachmentsSent() { setAiAttachments([]); },
   spotlightAiChunk(text, done) {
@@ -8910,7 +9096,8 @@ window.__neura = {
       tspAiHistory.push({role: 'user', content: turn.q});
       tspAiHistory.push({role: 'assistant', content: turn.a});
       renderTspAiThread();
-      if (tspAiSessionId && turn.a && turn.a.trim()) {
+      // Where it was asked: the workspace may already be changing when the answer ends.
+      if (tspAiSessionId && !turn.incognito && turn.a && turn.a.trim()) {
         send('SaveSpotlightChat', {session_id: tspAiSessionId, title: tspAiTitle || turn.q, query: turn.q, answer: turn.a});
       }
       const fu = document.getElementById('tsp-ai-followup');
@@ -9009,6 +9196,22 @@ function render() {
   // renderBookmarksBar is called inside applySidebarMode after class toggle
 }
 
+// Requests blocked per tab, read from uBOL a few times while a page settles. No polling:
+// ads loaded later show up on the next tab switch or when the shield popup opens.
+const blockedCounts = new Map();
+let blockedKey = '';
+let blockedTimers = [];
+function watchBlockedCount() {
+  const on = state.ad_blocker_active && !state.ad_blocker_site_excepted && /^https?:/.test(state.active_url || '');
+  const loading = !!window._lastNavLoading;
+  const key = on ? `${state.active_tab_id} ${loading} ${state.active_url}` : '';
+  if (key === blockedKey) return;
+  blockedKey = key;
+  blockedTimers.forEach(clearTimeout);
+  if (loading) blockedCounts.delete(state.active_tab_id);
+  blockedTimers = on ? [200, 1500, 5000, 15000].map(ms => setTimeout(() => send('GetBlockedCount'), ms)) : [];
+}
+
 function renderAdBlockBtn() {
   const btn = document.getElementById('btn-adblock');
   const iconOn = document.getElementById('adblock-icon');
@@ -9034,10 +9237,15 @@ function renderAdBlockBtn() {
     iconOff.style.display = 'none';
   } else {
     btn.style.color = 'var(--success)';
-    btn.title = 'Ad blocker active - click for info';
+    btn.title = blockedCountText() + ' - click for info';
     iconOn.style.display = '';
     iconOff.style.display = 'none';
   }
+  watchBlockedCount();
+  const blocked = blockedKey ? blockedCounts.get(state.active_tab_id) || 0 : 0;
+  const badge = document.getElementById('adblock-count');
+  badge.textContent = blocked > 99 ? '99+' : blocked || '';
+  badge.classList.toggle('over', blocked > 99);
   // Keep modal in sync if it's open
   _syncAdBlockModal();
 }
@@ -9125,6 +9333,7 @@ function openAdBlockModal() {
   closeZoomModal();
   if (backdrop) backdrop.classList.add('open');
   modal.classList.add('open');
+  if (blockedKey) send('GetBlockedCount');
   _syncAdBlockModal();
   // Position below the address bar, left-aligned to the adblock button
   const btn = document.getElementById('btn-adblock');
@@ -9149,12 +9358,22 @@ function closeAdBlockModal() {
   clearChromeOverlay('adblock');
 }
 
+function blockedCountText() {
+  const count = blockedCounts.get(state.active_tab_id);
+  if (count == null) return 'Active on this page';
+  return count ? `${count.toLocaleString()} blocked on this page` : 'Active, nothing blocked yet';
+}
+
 function _syncAdBlockModal() {
   const modal = document.getElementById('adblock-modal');
   if (!modal || !modal.classList.contains('open')) return;
   const active = !!state.ad_blocker_active;
   const excepted = !!state.ad_blocker_site_excepted;
   const builtIn = !!state.ad_blocker_builtin_excepted;
+  // Same color and slash as the toolbar shield.
+  const icon = document.getElementById('abm-icon');
+  icon.style.color = document.getElementById('btn-adblock').style.color;
+  icon.lastElementChild.style.display = active ? 'none' : '';
   const dot = document.getElementById('abm-dot');
   const statusText = document.getElementById('abm-status-text');
   const statusRow = document.getElementById('abm-status');
@@ -9181,7 +9400,7 @@ function _syncAdBlockModal() {
   } else {
     if (statusRow) statusRow.className = 'abm-status-row';
     if (dot) dot.className = 'abm-status-dot';
-    if (statusText) { statusText.className = 'abm-status-label'; statusText.textContent = 'Active on this page'; }
+    if (statusText) { statusText.className = 'abm-status-label'; statusText.textContent = blockedCountText(); }
     if (toggle) { toggle.className = 'abm-action-btn'; toggle.disabled = false; }
     if (toggleText) toggleText.textContent = 'Pause for this site';
   }
@@ -10702,7 +10921,6 @@ function applyTheme() {
   if (sig === _lastThemeSig) return;
   _lastThemeSig = sig;
   abRgb = '';
-  _abBarBgCacheKey = '';
   document.documentElement.setAttribute('data-theme', theme);
   document.documentElement.classList.toggle('reduce-motion', rm);
   document.documentElement.classList.toggle('workspace-glow', wsGlow);
@@ -10808,10 +11026,7 @@ function applySidebarMode() {
   app.classList.toggle('show-bookmarks-bar', bookmarksBarVisible());
   scheduleBalanceToolbarUrl();
   if ((!isAutoHide || horizontal) && sidebarPeeking) {
-    cancelSidebarHide();
-    sidebarPeeking = false;
-    sidebarPinned  = false;
-    app.classList.remove('sidebar-floating-open');
+    markSidebarClosed();
   }
   const sidebarGroup = document.getElementById('sidebar-behavior-settings');
   const sidebarSelect = document.getElementById('set-sidebar-mode');
@@ -11505,10 +11720,13 @@ function cancelSidebarHide() {
     clearTimeout(sidebarHideTimer);
     sidebarHideTimer = null;
   }
+  if (_sidebarLeaving) {
+    _sidebarLeaving = false;
+    syncSidebarFrost();
+  }
 }
 
 function clearSidebarClipTimer() {
-  ++sidebarClipAnimId;
   if (sidebarClipTimer !== null) {
     clearTimeout(sidebarClipTimer);
     sidebarClipTimer = null;
@@ -11567,54 +11785,35 @@ function scheduleSidebarPin() {
   clearSidebarPinTimer();
   sidebarPinTimer = setTimeout(() => {
     sidebarPinTimer = null;
-    if (sidebarPeeking && sidebarPinned) send('SidebarPeek', {visible: true, pinned: true});
+    if (!sidebarPeeking || !sidebarPinned) return;
+    send('SidebarPeek', {visible: true, pinned: true});
+    _sidebarSolid = true;
+    paintSidebarStill();
   }, 200);
 }
 
+// The page's own blur has to go while the sidebar still covers it. A page that is too busy to
+// answer does not hold the sidebar for long.
 function _doHideSidebar() {
-  clearSidebarPinTimer();
+  if (_sidebarLeaving) return;
+  if (!_frostLive) return slideSidebarAway();
+  _sidebarLeaving = true;
+  clearTimeout(_frostTimer);
+  setSidebarLive(false);
+  sidebarHideTimer = setTimeout(slideSidebarAway, 300);
+  // Two frames on, the sidebar's own picture is on screen.
+  requestAnimationFrame(() => requestAnimationFrame(() => { if (_sidebarLeaving) endSidebarFrost(); }));
+}
+
+function slideSidebarAway() {
   const wasPinned = sidebarPinned;
-  sidebarPeeking = false;
-  sidebarPinned  = false;
-  document.getElementById('app').classList.remove('sidebar-floating-open');
+  markSidebarClosed();
   _syncSidebarBtnState();
-  clearSidebarClipTimer();
   if (wasPinned) send('SidebarPeek', {visible: true, pinned: false});
-  // Drive the clip column down in lockstep with the slide-out so no black gap shows.
-  animSidebarClip();
   sidebarClipTimer = setTimeout(() => {
     sidebarClipTimer = null;
     if (!sidebarPeeking) send('SidebarPeek', {visible: false, pinned: false});
   }, 220);
-}
-
-// Stream the auto-hide sidebar's live right-edge to Rust each animation frame so
-// the chrome clip column + content cut track the sliding sidebar exactly. This
-// keeps the area the sidebar vacates filled by content (outside the clip) instead
-// of the transparent chrome showing the dark window background as a black bar.
-// Reads getBoundingClientRect() so it follows the real (eased) CSS transform.
-function animSidebarClip() {
-  const myId = ++sidebarClipAnimId;
-  const el = document.getElementById('sidebar');
-  if (!el) return;
-  const startT = performance.now();
-  const DUR = 260; // > the 0.2s CSS slide and the 220ms SidebarPeek timeout
-  let lastSentRight = -1;
-  function frame(now) {
-    if (myId !== sidebarClipAnimId) return; // superseded by a newer show/hide
-    const right = Math.max(0, el.getBoundingClientRect().right);
-    const rounded = Math.round(right);
-    if (rounded !== lastSentRight) {
-      lastSentRight = rounded;
-      send('SidebarClipWidth', {w: right});
-    }
-    if (now - startT < DUR) {
-      requestAnimationFrame(frame);
-    } else {
-      send('SidebarClipWidth', {w: -1}); // release override → normal clip logic
-    }
-  }
-  requestAnimationFrame(frame);
 }
 
 // pin=true: opened via button click — stays open until explicitly closed
@@ -11626,22 +11825,22 @@ function showFloatingSidebar(pin) {
     clearSidebarClipTimer();
     sidebarPinned = !!pin;
     sidebarPeeking = true;
+    _frostSlideEnd = performance.now() + 220;
     document.getElementById('app').classList.add('sidebar-floating-open');
-    const right = document.getElementById('sidebar').getBoundingClientRect().right;
-    send('SidebarClipWidth', {w: Math.max(0, right)});
     send('SidebarPeek', {visible: true, pinned: false});
     if (pin) scheduleSidebarPin();
-    animSidebarClip();
+    syncSidebarFrost();
   } else if (pin) {
     sidebarPinned = true;
     scheduleSidebarPin();
+    syncSidebarFrost();
   }
   _syncSidebarBtnState();
 }
 
 // Schedule a close with debounce — allows mouse to travel from trigger to sidebar
 function scheduledHide() {
-  if (!sidebarPeeking || sidebarPinned) return;
+  if (!sidebarPeeking || sidebarPinned || _sidebarLeaving) return;
   const pop = document.getElementById('sb-ws-popover');
   if (pop && pop.classList.contains('visible')) return;
   // Keep the auto-hide sidebar open while a context menu spawned from it is showing —
@@ -11661,7 +11860,6 @@ function scheduledHide() {
 function hideFloatingSidebar(force) {
   if (!sidebarPeeking) return;
   if (sidebarPinned && !force) return;
-  cancelSidebarHide();
   _doHideSidebar();
 }
 
@@ -11702,24 +11900,14 @@ function saveSetting(key, value) {
     if (!state.settings.appearance) state.settings.appearance = {};
     state.settings.appearance.sidebar_mode = value;
     state.sidebar_collapsed = value === 'compact';
-    cancelSidebarHide();
-    clearSidebarClipTimer();
-    clearSidebarPinTimer();
-    sidebarPeeking = false;
-    sidebarPinned = false;
-    document.getElementById('app').classList.remove('sidebar-floating-open');
+    markSidebarClosed();
     applySidebarMode();
   }
   if (key === 'tab_layout') {
     if (!state.settings) state.settings = {};
     if (!state.settings.appearance) state.settings.appearance = {};
     state.settings.appearance.tab_layout = tabLayoutKey(value);
-    cancelSidebarHide();
-    clearSidebarClipTimer();
-    clearSidebarPinTimer();
-    sidebarPeeking = false;
-    sidebarPinned = false;
-    document.getElementById('app').classList.remove('sidebar-floating-open');
+    markSidebarClosed();
     applySidebarMode();
     renderTabs();
   }
@@ -12101,18 +12289,6 @@ function abDistAt(p, laps) {
   const span = t.c[lo + 1] - t.c[lo] || 1;
   return whole * p.total + (lo + (target - t.c[lo]) / span) * t.ds;
 }
-// The bar's current fill (it changes on focus), used to pre-blend the comet's colours.
-let _abBarBgCacheKey = '';
-let _abBarBgCacheVal = [18, 18, 18];
-function abBarRgb(bar) {
-  const key = `${document.documentElement.getAttribute('data-theme') || ''}|${bar.matches(':focus-within') ? 1 : 0}`;
-  if (key === _abBarBgCacheKey) return _abBarBgCacheVal;
-  const m = getComputedStyle(bar).backgroundColor.match(/rgba?\(([^)]+)\)/);
-  const parts = m ? m[1].split(',').map(x => parseFloat(x)) : [18, 18, 18];
-  _abBarBgCacheKey = key;
-  _abBarBgCacheVal = parts.slice(0, 3);
-  return _abBarBgCacheVal;
-}
 function abRingRgb() {
   const v = getComputedStyle(document.documentElement).getPropertyValue('--load-ring');
   const m = v.match(/rgba?\(([^)]+)\)/);
@@ -12146,29 +12322,25 @@ function addressLoadFrame(now) {
   ctx.stroke();
   if (still) { abRaf = 0; return; }
 
-  // Comet: the tail brightens along an ease curve into the head. Each piece is drawn as a
-  // solid colour already blended with the bar's background, so pieces can overlap: with
-  // transparent pieces the joins show as seams or a bright ripple.
+  // Comet: the tail brightens along an ease curve into the head. Each piece first erases what
+  // is under it, so overlapping see-through pieces leave no bright joins on any background.
   const headLaps = (now - abStart) / AB_LAP_MS;
-  const ring = rgb.split(',').map(Number);
-  const r0 = ring[0], r1 = ring[1], r2 = ring[2];
-  const bg = abBarRgb(bar);
-  const b0 = bg[0], b1 = bg[1], b2 = bg[2];
   ctx.lineCap = 'round';
   for (let i = 0; i < AB_SEGMENTS; i++) {
     const t0 = i / AB_SEGMENTS, t1 = (i + 1) / AB_SEGMENTS;
     const u0 = headLaps - AB_TAIL_LAPS * (1 - t0), u1 = headLaps - AB_TAIL_LAPS * (1 - t1);
     // Starts at the track's brightness, so the tail's end melts into the track.
     const a = AB_TRACK_ALPHA + (t1 * t1) * (AB_HEAD_ALPHA - AB_TRACK_ALPHA);
-    const cr = Math.round(b0 + (r0 - b0) * a);
-    const cg = Math.round(b1 + (r1 - b1) * a);
-    const cb = Math.round(b2 + (r2 - b2) * a);
-    ctx.strokeStyle = `rgb(${cr},${cg},${cb})`;
     ctx.beginPath();
     for (let k = 0; k <= 4; k++) {
       const [x, y] = abPoint(p, abDistAt(p, u0 + (u1 - u0) * k / 4));
       if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y);
     }
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = '#000';
+    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = `rgba(${rgb},${a})`;
     ctx.stroke();
   }
 
@@ -16307,13 +16479,16 @@ function scrollAiToBottom() {
   const msgs = document.getElementById('ai-messages');
   msgs.scrollTop = msgs.scrollHeight;
 }
-function aiClear() {
+function emptyAiChat() {
   document.getElementById('ai-messages').innerHTML = '<div class="ai-empty"></div>';
   const sidebar = document.getElementById('ai-sidebar');
   if (sidebar) sidebar.classList.remove('ai-chatting');
   resetAiStreamState();
   finishAiBusy();
   setAiAttachments([]);
+}
+function aiClear() {
+  emptyAiChat();
   send('AiClearChat');
 }
 
@@ -16405,10 +16580,23 @@ function showAiConversation(messages) {
   resetAiStreamState();
   finishAiBusy();
   startAiChat();
+  addAiMessages(messages);
+}
+function addAiMessages(messages) {
   (Array.isArray(messages) ? messages : []).forEach(m => {
     addAiMessage(m.role === 'assistant' ? 'assistant' : 'user', m.content || '', m.attachments || []);
   });
   scrollAiToBottom();
+}
+// Incognito has its own chat. Moving in or out of it shows the other one without opening the sidebar.
+function swapAiConversation(messages) {
+  if (tspAiMode) tspExitAiMode();
+  closeAiHistory();
+  emptyAiChat();
+  document.getElementById('ai-input').value = '';
+  if (!messages.length) return;
+  startAiChat();
+  addAiMessages(messages);
 }
 
 // ============================================================
@@ -17010,7 +17198,7 @@ function tspAiAsk(query) {
   const q = (query || '').trim();
   if (!q) return;
   const history = tspAiHistory.slice();   // prior turns become the model's context
-  tspAiTurns.push({q, a: '', done: false, model: spotlightAiModelLabel(), time: formatNowTime()});
+  tspAiTurns.push({q, a: '', done: false, incognito: isIncognitoWorkspace(), model: spotlightAiModelLabel(), time: formatNowTime()});
   tspAiStreaming = true;
   renderTspAiThread();
   send('SpotlightAiQuery', {text: q, history});
@@ -18847,7 +19035,9 @@ function flashDownloadReview() {
 // Only chrome can dispatch DownloadMedia. The player supplies position and a
 // short-lived reference, never markup, commands, paths or executable names.
 const mediaButton = document.getElementById('media-download');
+const mediaFace = mediaButton.querySelector('.media-face');
 let mediaCandidate = null, mediaLeaveTimer, mediaNoticeTimer;
+let mediaRect = null, mediaEdgeRaf = 0;
 let mediaBounds = null, mediaContentLeft = 0, mediaHandoff = false;
 const mediaList = document.getElementById('media-choices');
 const mediaListButton = document.getElementById('dl-media-btn');
@@ -18988,14 +19178,31 @@ function positionMediaDownload() {
   if (right - mediaContentLeft < 44 || mediaBounds.width * zoom < 44 || y < 0 || y + 28 > limit) {
     return hideMediaDownload();
   }
-  const x = right - 28 - 12;
-  mediaButton.style.left = x + 'px';
-  mediaButton.style.top = y + 'px';
+  // Land on whole device pixels, or the native clip trims the circle unevenly.
+  const snap = (v, origin) => Math.round((origin + v) * devicePixelRatio) / devicePixelRatio;
+  const left = snap(right - 28 - 12, area.left), topPx = snap(y, area.top);
+  mediaButton.style.left = left - area.left + 'px';
+  mediaButton.style.top = topPx - area.top + 'px';
   mediaButton.hidden = false;
-  // Use the same coordinates for the native hit region without forcing a
-  // second layout after moving the button. Only the inner face is animated.
-  setChromeOverlay('media-download', {x:area.left + x, y:area.top + y, width:28, height:28, radius:14});
+  // Use the same coordinates for the native hit region. Only the inner face is animated.
+  mediaRect = {x:left, y:topPx, width:28, height:28, radius:14};
+  syncMediaOverlay();
 }
+// The native layer paints the smooth rim, so it follows the face color and opacity
+// frame by frame and steps aside while the face is scaled.
+function syncMediaOverlay() {
+  cancelAnimationFrame(mediaEdgeRaf);
+  if (mediaButton.hidden) return;
+  const cs = getComputedStyle(mediaFace), anims = mediaFace.getAnimations();
+  const [r, g, b, a] = parseCssRgba(cs.backgroundColor).map((v, i) => i < 3 ? Math.round(v) : v);
+  setChromeOverlay('media-download', {
+    ...mediaRect,
+    border_rgb: (r << 16) | (g << 8) | b,
+    corner_alpha: Math.round(computeOverlayCornerAlpha(mediaFace, cs, [mediaFace]) * a),
+  });
+  if (anims.length) mediaEdgeRaf = requestAnimationFrame(syncMediaOverlay);
+}
+for (const ev of ['transitionrun', 'pointerenter', 'focus', 'blur']) mediaButton.addEventListener(ev, syncMediaOverlay);
 function showMediaDownload(tabId, hover, idm) {
   if (tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
   clearTimeout(mediaLeaveTimer);
@@ -20732,7 +20939,6 @@ let sidebarPinned  = false;
 let sidebarHideTimer = null;
 let sidebarClipTimer = null;
 let sidebarPinTimer = null;
-let sidebarClipAnimId = 0;
 let sidebarWidthAnimation = null;
 const sidebarHideDelay = 100;
 let tabSearchIdx = -1;

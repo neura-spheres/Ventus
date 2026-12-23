@@ -1214,3 +1214,70 @@ mod content_menu_tests {
         assert!(script.contains("queueMetadata(replace, 50);"));
     }
 }
+
+/// Blurs a strip of the website under the floating sidebar, or removes it. Resolves once the
+/// change is on screen: to true if the strip is drawn. `width` is in physical pixels, as page zoom
+/// changes the page's own. The strip never moves: the sidebar covers it on the way in and out.
+/// It sits in the top layer, takes no input, and removes itself if the pulses stop.
+/// Keep the filters in step with `#sidebar-still` in chrome.html.
+fn sidebar_frost_script(show: bool, light: bool, width: f64) -> String {
+    let tone = if light { "contrast(.4) brightness(1.6)" } else { "brightness(.5)" };
+    format!("({SIDEBAR_FROST_SCRIPT})({show}, {width}, '{tone}')")
+}
+
+const SIDEBAR_FROST_SCRIPT: &str = r#"async (show, px, tone) => {
+  let el = document.querySelector('ventus-frost');
+  const frames = async (n) => { while (n--) await new Promise(requestAnimationFrame); };
+  if (!show) {
+    if (!el) return false;
+    el.drop();
+    await frames(2);
+    return false;
+  }
+  // React and others that hydrate a whole document stumble over a stranger in it, except at the
+  // end of a finished body.
+  if (document.readyState === 'loading' || !(document.body instanceof HTMLBodyElement)) return false;
+  const isNew = !el;
+  if (isNew) {
+    el = document.createElement('ventus-frost');
+    el.popover = 'manual';
+    el.setAttribute('aria-hidden', 'true');
+    const lost = new MutationObserver(() => { if (!el.isConnected) el.raise(); });
+    const opened = (e) => { if (e.target !== el && e.newState === 'open' && el.isConnected) el.raise(); };
+    // Page zoom changes how many of the page's pixels the sidebar covers.
+    el.fit = () => el.style.setProperty('width', el.px / devicePixelRatio + 'px', 'important');
+    // Back above whatever the page opened, and back in the page if it was thrown out, even with
+    // its whole body. Limited per pulse, so a page that fights it cannot loop.
+    el.raise = () => {
+      if (!document.body || el.raises++ > 5) return;
+      if (!el.isConnected) {
+        document.body.append(el);
+        lost.observe(document.body, {childList: true});
+      } else if (el.matches(':popover-open')) el.hidePopover();
+      el.showPopover();
+    };
+    el.drop = () => {
+      clearTimeout(el.expiry);
+      lost.disconnect();
+      document.removeEventListener('toggle', opened, true);
+      removeEventListener('resize', el.fit);
+      el.remove();
+    };
+    lost.observe(document.documentElement, {childList: true});
+    document.addEventListener('toggle', opened, true);
+    addEventListener('resize', el.fit);
+  }
+  el.raises = 0;
+  el.px = px;
+  el.style.cssText = 'all:initial!important;display:block!important;position:fixed!important;inset:0 auto 0 0!important;'
+    + 'height:auto!important;pointer-events:none!important;'
+    + 'backdrop-filter:blur(22px) saturate(160%) ' + tone + '!important';
+  el.fit();
+  el.raise();
+  clearTimeout(el.expiry);
+  el.expiry = setTimeout(el.drop, 3000);
+  // The frame with the strip in it reaches the screen a little after its callback, and later
+  // still in a tab that was just shown.
+  await frames(isNew ? 5 : 3);
+  return el.matches(':popover-open');
+}"#;

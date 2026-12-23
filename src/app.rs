@@ -128,6 +128,13 @@ pub struct AppState {
     pub ai_messages: Vec<crate::ai::ChatMessage>,
     pub pending_ai_attachments: Vec<crate::ai::AiAttachment>,
     pub current_ai_session_id: Option<String>,
+    /// Which chat the fields above hold: Incognito has its own, and it is never saved.
+    pub ai_incognito: bool,
+    parked_ai_chat: (
+        Vec<crate::ai::ChatMessage>,
+        Vec<crate::ai::AiAttachment>,
+        Option<String>,
+    ),
     pub current_ai_provider: String,
     pub sidebar_collapsed: bool,
     pub ai_sidebar_open: bool,
@@ -140,6 +147,8 @@ pub struct AppState {
     pub sidebar_pinned: bool,
     /// Visible sidebar width (CSS px) streamed by JS during a slide or resize.
     pub sidebar_clip_w_override: Option<f64>,
+    /// The website asked to blur itself under the floating sidebar, and whether it does.
+    pub sidebar_frost: Option<(String, bool)>,
     pub suggestion_overlay_rects: HashMap<String, ChromeClipRect>,
     pub content_cover_open: bool,
     /// When the loading cover last appeared (or a held page was released under it).
@@ -183,8 +192,6 @@ pub struct AppState {
     pub ad_block_engine: AdBlockEngine,
     pub fingerprint_seed: String,
     pub incognito_fingerprint_seed: String,
-    /// Element kill count reported by the init script for the currently active page.
-    pub adblock_page_kills: u32,
     /// Cached DB data — refreshed only when the underlying data changes.
     /// Avoids 3 SQLite queries on every push_state_to_chrome call.
     pub cached_search_engines: Vec<crate::browser::search_engine::SearchEngine>,
@@ -228,7 +235,8 @@ pub struct AppState {
     pub session_id: String,
     pub untranslatable_hosts: HashSet<String>,
     pub translatable_hosts: HashSet<String>,
-    pub session_ad_block_exceptions: Vec<String>,
+    /// Sites unblocked until the session ends: `[normal, incognito]`.
+    pub session_ad_block_exceptions: [Vec<String>; 2],
     /// Cached OS keychain presence flags for AI providers (avoids 7 CredReadW + disk fallback reads
     /// on every `push_state_to_chrome`). Refreshed on focus, settings opening, and key changes.
     pub cached_ai_key_status: CachedAiKeyStatus,
@@ -484,6 +492,8 @@ impl AppState {
             ai_messages: Vec::new(),
             pending_ai_attachments: Vec::new(),
             current_ai_session_id: None,
+            ai_incognito: false,
+            parked_ai_chat: Default::default(),
             current_ai_provider: ai_provider,
             sidebar_collapsed,
             ai_sidebar_open: false,
@@ -495,6 +505,7 @@ impl AppState {
             sidebar_auto_hide_open: false,
             sidebar_pinned: false,
             sidebar_clip_w_override: None,
+            sidebar_frost: None,
             suggestion_overlay_rects: HashMap::new(),
             content_cover_open: false,
             content_cover_since: None,
@@ -525,7 +536,6 @@ impl AppState {
             ad_block_engine: AdBlockEngine::new(ad_block_enabled, &ad_block_exceptions),
             fingerprint_seed,
             incognito_fingerprint_seed: uuid::Uuid::new_v4().to_string(),
-            adblock_page_kills: 0,
             cached_search_engines,
             search_engines_data_version: None,
             cached_bookmarks,
@@ -558,7 +568,7 @@ impl AppState {
             session_id,
             untranslatable_hosts,
             translatable_hosts: HashSet::new(),
-            session_ad_block_exceptions: Vec::new(),
+            session_ad_block_exceptions: Default::default(),
             cached_ai_key_status,
             last_saved_favicons: HashMap::new(),
         }
@@ -737,10 +747,144 @@ impl AppState {
             .is_some_and(|tab| tab.url == crate::browser::tab::Tab::new_tab_url())
     }
 
+    fn delete_workspace(&mut self, id: &str) -> bool {
+        let had_incognito = self.tab_manager.has_incognito();
+        if !self.tab_manager.delete_workspace(id) {
+            return false;
+        }
+        if had_incognito && !self.tab_manager.has_incognito() {
+            self.end_incognito_session();
+        }
+        true
+    }
+
+    /// Forgets what the Incognito session left in memory once its last workspace is deleted.
+    /// The runtime replaces its profile.
+    fn end_incognito_session(&mut self) {
+        self.incognito_fingerprint_seed = uuid::Uuid::new_v4().to_string();
+        self.session_ad_block_exceptions[1].clear();
+        self.tab_manager.closed_tabs[1].clear();
+        // Deleted while open, its chat is still the live one until `sync_ai_chat` swaps it out.
+        if self.ai_incognito {
+            self.ai_messages.clear();
+            self.pending_ai_attachments.clear();
+            self.current_ai_session_id = None;
+        } else {
+            self.parked_ai_chat = Default::default();
+        }
+        use crate::browser::downloads::DownloadStatus::*;
+        // Unfinished downloads keep running, so the list keeps them until Ventus closes.
+        self.downloads
+            .downloads
+            .retain(|d| !d.incognito || !matches!(d.status, Complete | Failed | Cancelled));
+    }
+
+    /// Swaps the AI chat when the active workspace moves in or out of Incognito.
+    /// Returns whether it did.
+    pub fn sync_ai_chat(&mut self) -> bool {
+        let incognito = self.active_is_incognito();
+        if self.ai_incognito == incognito {
+            return false;
+        }
+        self.ai_incognito = incognito;
+        std::mem::swap(&mut self.ai_messages, &mut self.parked_ai_chat.0);
+        std::mem::swap(&mut self.pending_ai_attachments, &mut self.parked_ai_chat.1);
+        std::mem::swap(&mut self.current_ai_session_id, &mut self.parked_ai_chat.2);
+        true
+    }
+
+    pub fn push_ai_chat_to_chrome(&self, chrome: &WebView) {
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura && window.__neura.swapAiConversation({})",
+            ai_messages_json(&self.ai_messages)
+        ));
+        push_ai_attachments(chrome, &self.pending_ai_attachments);
+    }
+
+    /// Whether the list on screen holds normal or Incognito downloads. Each mode has its own list,
+    /// but once no Incognito workspace is left the normal one takes what is still running.
+    pub fn lists_downloads(&self, incognito: bool) -> bool {
+        incognito == self.active_is_incognito() || (incognito && !self.tab_manager.has_incognito())
+    }
+
+    fn listed_downloads(&self) -> Vec<&crate::browser::downloads::Download> {
+        let downloads = self.downloads.downloads.iter();
+        downloads
+            .filter(|d| self.lists_downloads(d.incognito))
+            .collect()
+    }
+
+    /// Clears the list on screen, never the other mode's.
+    fn clear_listed_downloads(&mut self) {
+        let (cleared, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.downloads.downloads)
+            .into_iter()
+            .partition(|d| self.lists_downloads(d.incognito));
+        self.downloads.downloads = kept;
+        for dl in cleared {
+            dl.drop_unkept();
+            self.download_samples.remove(&dl.id);
+        }
+        if self.lists_downloads(false) {
+            let _ = repositories::clear_downloads(&self.conn);
+        }
+    }
+
+    fn forget_ai_session(&mut self, id: &str) {
+        for open in [&mut self.current_ai_session_id, &mut self.parked_ai_chat.2] {
+            if open.as_deref() == Some(id) {
+                *open = None;
+            }
+        }
+    }
+
     pub fn active_is_incognito(&self) -> bool {
         self.tab_manager
             .active_workspace()
             .is_some_and(|w| w.is_incognito)
+    }
+
+    /// Whether the auto-hide sidebar floats over the page, so the page may blur itself under it.
+    pub fn sidebar_floats(&self) -> bool {
+        self.sidebar_auto_hide_open && !self.sidebar_pinned && !self.content_fullscreen
+    }
+
+    /// The website asks to blur itself under the floating sidebar, or to stop. Returns the tab to
+    /// run in, and another tab whose strip must go.
+    pub fn set_sidebar_frost(&mut self, show: bool) -> (Option<String>, Option<String>) {
+        // The UI can ask a moment too late, after a reload or fullscreen took the sidebar away.
+        if show && !self.sidebar_floats() {
+            return (None, self.take_stale_sidebar_frost());
+        }
+        let previous = self.sidebar_frost.as_ref().map(|(id, _)| id.clone());
+        if !show {
+            self.sidebar_frost = None;
+            return (previous, None);
+        }
+        let tab_id = self.tab_manager.active_tab_id.clone();
+        if previous != tab_id {
+            self.sidebar_frost = tab_id.clone().map(|id| (id, false));
+        }
+        let stop = previous.filter(|id| Some(id) != tab_id.as_ref());
+        (tab_id, stop)
+    }
+
+    /// The tab whose strip has to go because the sidebar no longer floats over it.
+    pub fn take_stale_sidebar_frost(&mut self) -> Option<String> {
+        if self.sidebar_floats() {
+            return None;
+        }
+        self.sidebar_frost.take().map(|(id, _)| id)
+    }
+
+    /// Whether `tab_id`'s strip is drawn. Returns true if that changed anything.
+    pub fn sidebar_frost_ready(&mut self, tab_id: &str, ready: bool) -> bool {
+        match &mut self.sidebar_frost {
+            Some((id, was)) if id == tab_id && *was != ready => {
+                *was = ready;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn clear_held_content(&mut self) {
@@ -862,9 +1006,32 @@ impl AppState {
         })
     }
 
+    /// For the active tab.
     pub fn ad_blocker_site_excepted(&self, url: &str) -> bool {
         self.ad_block_engine.is_site_excepted(url)
-            || crate::adblock::is_site_excepted(url, &self.session_ad_block_exceptions)
+            || crate::adblock::is_site_excepted(url, self.active_ad_block_exceptions())
+    }
+
+    fn active_ad_block_exceptions(&self) -> &[String] {
+        &self.session_ad_block_exceptions[usize::from(self.active_is_incognito())]
+    }
+
+    /// Pauses or resumes the ad blocker on the active tab's site. A pause made in Incognito lasts
+    /// for that session only and is not saved. Returns whether the saved list changed.
+    fn toggle_ad_block_exception(&mut self, url: &str) -> bool {
+        if self.active_is_incognito() && !self.ad_block_engine.is_site_excepted(url) {
+            let host = crate::adblock::normalize_host(url);
+            let sites = &mut self.session_ad_block_exceptions[1];
+            if crate::adblock::host_matches_list(&host, sites) {
+                sites.retain(|site| !crate::adblock::host_matches_list(&host, &[site]));
+            } else {
+                sites.push(host);
+            }
+            return false;
+        }
+        self.ad_block_engine.toggle_exception(url);
+        self.settings.privacy.ad_blocker_exceptions = self.ad_block_engine.exceptions().to_vec();
+        true
     }
 
     pub fn add_session_ad_block_exception(&mut self, url: &str) -> Option<String> {
@@ -877,8 +1044,10 @@ impl AppState {
         if host.is_empty() {
             return None;
         }
-        if !self.session_ad_block_exceptions.iter().any(|h| h == &host) {
-            self.session_ad_block_exceptions.push(host.clone());
+        let incognito = self.active_is_incognito();
+        let sites = &mut self.session_ad_block_exceptions[usize::from(incognito)];
+        if !sites.contains(&host) {
+            sites.push(host.clone());
         }
         Some(host)
     }
@@ -909,12 +1078,11 @@ impl AppState {
             bookmark_folders: &'a [repositories::BookmarkFolder],
             bar_order: &'a [crate::ui::events::BarOrderRef],
             history: &'a [repositories::HistoryEntry],
-            downloads: &'a [crate::browser::downloads::Download],
+            downloads: Vec<&'a crate::browser::downloads::Download>,
             ai_key_status: CachedAiKeyStatus,
             ad_blocker_active: bool,
             ad_blocker_site_excepted: bool,
             ad_blocker_builtin_excepted: bool,
-            ad_blocker_kills: u32,
             requested_permissions: &'a HashMap<String, BTreeSet<String>>,
             untranslatable_hosts: &'a HashSet<String>,
             translatable_hosts: &'a HashSet<String>,
@@ -934,7 +1102,7 @@ impl AppState {
             let builtin = crate::adblock::is_builtin_exception_host(&host);
             let excepted = builtin
                 || crate::adblock::host_matches_list(&host, self.ad_block_engine.exceptions())
-                || crate::adblock::host_matches_list(&host, &self.session_ad_block_exceptions);
+                || crate::adblock::host_matches_list(&host, self.active_ad_block_exceptions());
             (builtin, excepted)
         } else {
             (false, false)
@@ -976,12 +1144,11 @@ impl AppState {
             bookmark_folders: &self.cached_bookmark_folders,
             bar_order: &self.bookmark_bar_order,
             history: &self.cached_history,
-            downloads: &self.downloads.downloads,
+            downloads: self.listed_downloads(),
             ai_key_status: self.cached_ai_key_status,
             ad_blocker_active,
             ad_blocker_site_excepted,
             ad_blocker_builtin_excepted,
-            ad_blocker_kills: self.adblock_page_kills,
             requested_permissions: &self.requested_permissions,
             untranslatable_hosts: &self.untranslatable_hosts,
             translatable_hosts: &self.translatable_hosts,
@@ -1054,6 +1221,13 @@ pub enum TabAction {
     SyncClipOnly,
     SyncSidebarClip,
     SyncSidebarWidth,
+    /// Runs in `tab_id`; `stop` is another tab whose strip must go.
+    SidebarFrost {
+        tab_id: Option<String>,
+        stop: Option<String>,
+        show: bool,
+        light: bool,
+    },
     ContentScript(String),
     SetTabMuted {
         tab_id: String,
@@ -1075,6 +1249,9 @@ pub enum TabAction {
         tab_id: String,
         editor_id: String,
         action: PageTextEdit,
+    },
+    ReadBlockedCount {
+        tab_id: String,
     },
     ReloadContent {
         tab_id: String,
@@ -1517,7 +1694,7 @@ pub fn handle_chrome_command(
                 .filter(|tab| tab.workspace_id == id)
                 .map(|tab| tab.id.clone())
                 .collect();
-            if !state.tab_manager.delete_workspace(&id) {
+            if !state.delete_workspace(&id) {
                 return None;
             }
             for tab_id in &tab_ids {
@@ -1711,9 +1888,7 @@ pub fn handle_chrome_command(
             if let Err(e) = crate::ai::chat::delete_session(&state.conn, &id) {
                 tracing::warn!("DeleteAiSession failed: {}", e);
             }
-            if state.current_ai_session_id.as_deref() == Some(id.as_str()) {
-                state.current_ai_session_id = None;
-            }
+            state.forget_ai_session(&id);
             let json = ai_sessions_json(&state.conn);
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura && window.__neura.setAiSessions({})",
@@ -1727,7 +1902,9 @@ pub fn handle_chrome_command(
             query,
             answer,
         } => {
-            persist_ai_exchange(state, &session_id, &title, &query, &answer, Vec::new());
+            if !state.active_is_incognito() {
+                persist_ai_exchange(state, &session_id, &title, &query, &answer, Vec::new());
+            }
             None
         }
         ChromeCommand::AiStop
@@ -2110,18 +2287,17 @@ pub fn handle_chrome_command(
                 return None;
             }
             let tab_id = state.tab_manager.active_tab_id.clone().unwrap_or_default();
-            state.ad_block_engine.toggle_exception(&url);
-            state.settings.privacy.ad_blocker_exceptions =
-                state.ad_block_engine.exceptions().to_vec();
-            state.save_settings();
+            if state.toggle_ad_block_exception(&url) {
+                state.save_settings();
+            }
             state.push_state_to_chrome(chrome);
             Some(TabAction::RebuildContent { tab_id, url })
         }
-        ChromeCommand::AdBlockStats { killed } => {
-            state.adblock_page_kills = killed;
-            state.push_state_to_chrome(chrome);
-            None
-        }
+        ChromeCommand::GetBlockedCount => state
+            .tab_manager
+            .active_tab_id
+            .clone()
+            .map(|tab_id| TabAction::ReadBlockedCount { tab_id }),
         ChromeCommand::OpenSettings => {
             state.chrome_overlay_open = true;
             if state.refresh_ai_key_status() {
@@ -2491,6 +2667,8 @@ pub fn handle_chrome_command(
             let was_pinned = state.sidebar_pinned;
             state.sidebar_auto_hide_open = visible;
             state.sidebar_pinned = visible && pinned;
+            // A reopened sidebar waits for its page again: the strip may be on its way out.
+            state.sidebar_frost = None;
             // Pinning/unpinning changes the solid sidebar width, so the content WebViews
             // must be repositioned and resized (full layout pass). A pure hover-peek (no
             // change in pin state) only needs the chrome clip column updated.
@@ -2501,18 +2679,18 @@ pub fn handle_chrome_command(
             }
         }
         ChromeCommand::SidebarClipWidth { w } => {
+            // The auto-hide sidebar slides over the page, so only the other modes move its edge.
             if matches!(
                 state.settings.appearance.tab_layout,
                 crate::config::TabLayout::Horizontal
+            ) || matches!(
+                state.settings.appearance.sidebar_mode,
+                crate::config::SidebarMode::AutoHide
             ) {
                 state.sidebar_clip_w_override = None;
                 return None;
             }
-            let auto_hide = matches!(
-                state.settings.appearance.sidebar_mode,
-                crate::config::SidebarMode::AutoHide
-            );
-            if !auto_hide && state.sidebar_clip_w_override.is_none() {
+            if state.sidebar_clip_w_override.is_none() {
                 return None;
             }
             let width = (w.is_finite() && w >= 0.0).then_some(w);
@@ -2520,10 +2698,15 @@ pub fn handle_chrome_command(
                 return None;
             }
             state.sidebar_clip_w_override = width;
-            Some(if auto_hide {
-                TabAction::SyncSidebarClip
-            } else {
-                TabAction::SyncSidebarWidth
+            Some(TabAction::SyncSidebarWidth)
+        }
+        ChromeCommand::SidebarFrost { show, light } => {
+            let (tab_id, stop) = state.set_sidebar_frost(show);
+            Some(TabAction::SidebarFrost {
+                tab_id,
+                stop,
+                show,
+                light,
             })
         }
         ChromeCommand::SidebarAutoClose => {
@@ -2653,12 +2836,7 @@ pub fn handle_chrome_command(
         ChromeCommand::ContextMenuSaveImage { url } => Some(TabAction::SaveImageAs { url }),
         ChromeCommand::CopyImage { url } => Some(TabAction::CopyImageToClipboard { url }),
         ChromeCommand::ClearDownloads => {
-            for dl in &state.downloads.downloads {
-                dl.drop_unkept();
-            }
-            let _ = repositories::clear_downloads(&state.conn);
-            state.downloads.downloads.clear();
-            state.download_samples.clear();
+            state.clear_listed_downloads();
             state.push_state_to_chrome(chrome);
             Some(TabAction::DownloadCancelAll)
         }
@@ -2980,6 +3158,12 @@ fn update_last_history_title(state: &mut AppState, tab_id: &str, clean_url: &str
     if let Some(e) = state.cached_history.iter_mut().find(|e| e.id == saved_id) {
         e.title = title.to_string();
     }
+}
+
+/// A page can report once more after its tab is gone. Nothing says any more whether that tab was
+/// Incognito, so the report must not reach history. App panels never have a tab.
+fn from_closed_tab(state: &AppState, tab_id: &str) -> bool {
+    !tab_id.starts_with("__app__:") && state.tab_manager.get_tab(tab_id).is_none()
 }
 
 fn record_omnibox_pick(state: &mut AppState, q: &str, url: &str, shown: &[String]) -> bool {
@@ -4353,11 +4537,12 @@ fn finish_download_nav(
             commit_stack_nav(&tab_id, &target, state, chrome)
         }
         DownloadNavOutcome::CloseTab { key } => {
+            let incognito = state.tab_manager.tab_is_incognito(&tab_id);
             let _ = stop_failed_load(state, chrome, &tab_id, &key);
             let action =
                 handle_chrome_command(ChromeCommand::CloseTab { id: tab_id }, state, chrome);
             // Reopening a closed download tab would only download the file again.
-            state.tab_manager.closed_tab_urls.pop_front();
+            state.tab_manager.closed_tabs[usize::from(incognito)].pop_front();
             action
         }
     }
@@ -4638,6 +4823,7 @@ fn log_feature_command(cmd: &ChromeCommand, state: &AppState) {
     let active = state
         .tab_manager
         .active_tab()
+        .filter(|_| !state.active_is_incognito())
         .map(|tab| crate::utils::url::log_url(&tab.url))
         .unwrap_or_default();
     tracing::info!(
@@ -4724,7 +4910,6 @@ fn report_context(state: &AppState) -> String {
         },
         "privacy": {
             "ad_blocker": state.settings.privacy.ad_blocker_enabled,
-            "ad_blocker_kills": state.adblock_page_kills,
             "https_only": state.settings.privacy.https_only,
             "strict_permissions": state.settings.privacy.strict_permissions,
             "fingerprint_protection": state.settings.privacy.fingerprint_protection,
@@ -5199,9 +5384,6 @@ pub fn handle_app_event_inner(
             None
         }
         AppEvent::ContentNav { tab_id, url, title } => {
-            if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
-                state.adblock_page_kills = 0;
-            }
             let was_loading = state
                 .tab_manager
                 .get_tab(&tab_id)
@@ -5477,6 +5659,13 @@ pub fn handle_app_event_inner(
             url,
             progress,
         } => {
+            // 0.65 is DOMContentLoaded time: from here on a new document takes the sidebar strip.
+            if progress >= 0.65
+                && matches!(&state.sidebar_frost, Some((id, false)) if *id == tab_id)
+            {
+                let _ =
+                    chrome.evaluate_script("window.__neura && window.__neura.sidebarFrostLost()");
+            }
             let clean_url = crate::utils::url::clean_tracking_url(&url);
             let native = state.native_loads.get(&tab_id).cloned();
             if let Some(expected) = state.pending_nav_urls.get(&tab_id) {
@@ -5738,6 +5927,7 @@ pub fn handle_app_event_inner(
                 };
             tracing::warn!(
                 target: "ventus::autolog",
+                tab = %tab_id,
                 https = %crate::utils::url::log_url(&https_url),
                 http = %crate::utils::url::log_url(&upgraded_url),
                 "dangerous http warning shown"
@@ -5762,6 +5952,9 @@ pub fn handle_app_event_inner(
             favicon,
             replace,
         } => {
+            if from_closed_tab(state, &tab_id) {
+                return None;
+            }
             let was_loading = state
                 .tab_manager
                 .get_tab(&tab_id)
@@ -5961,19 +6154,26 @@ pub fn handle_app_event_inner(
             state.push_state_to_chrome(chrome);
             None
         }
-        AppEvent::TranslateUnavailable { host, silent } => {
+        AppEvent::TranslateUnavailable {
+            host,
+            silent,
+            incognito,
+        } => {
             let host = host.trim().to_lowercase();
             if host.is_empty() {
                 return None;
             }
-            let changed_available = state.translatable_hosts.remove(&host);
-            let changed_unavailable = state.untranslatable_hosts.insert(host);
-            if !changed_available && !changed_unavailable {
-                return None;
+            // The list is saved, so an Incognito site only gets the message.
+            if !incognito {
+                let changed_available = state.translatable_hosts.remove(&host);
+                let changed_unavailable = state.untranslatable_hosts.insert(host);
+                if !changed_available && !changed_unavailable {
+                    return None;
+                }
+                let mut hosts: Vec<String> = state.untranslatable_hosts.iter().cloned().collect();
+                hosts.sort();
+                let _ = settings_store::set(&state.conn, "untranslatable_hosts", &hosts);
             }
-            let mut hosts: Vec<String> = state.untranslatable_hosts.iter().cloned().collect();
-            hosts.sort();
-            let _ = settings_store::set(&state.conn, "untranslatable_hosts", &hosts);
             if !silent {
                 let _ = chrome.evaluate_script(
                     "window.__neura && window.__neura.showError(\"Can't translate this page\")",
@@ -6005,6 +6205,20 @@ pub fn handle_app_event_inner(
                 "window.__neura && window.__neura.appendAiChunk({}, {})",
                 text_js, done
             ));
+            None
+        }
+        AppEvent::SidebarFrostReady { tab_id, ready } => {
+            let changed = state.sidebar_frost_ready(&tab_id, ready);
+            // Every time, not only on a change: the UI covers the blur by itself before a tab switch.
+            if state.sidebar_frost.is_some() && state.tab_manager.active_tab_id == Some(tab_id) {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura && window.__neura.sidebarFrostReady({ready})"
+                ));
+            }
+            changed.then_some(TabAction::SyncSidebarClip)
+        }
+        AppEvent::SidebarFrostGone => {
+            let _ = chrome.evaluate_script("window.__neura && window.__neura.sidebarFrostGone()");
             None
         }
         AppEvent::ContentBlurReady {
@@ -6058,14 +6272,16 @@ pub fn handle_app_event_inner(
                 .current_ai_session_id
                 .clone()
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            persist_ai_exchange(
-                state,
-                &session_id,
-                &ai_session_title(&user_text),
-                &user_text,
-                &assistant_text,
-                attachments.clone(),
-            );
+            if !state.ai_incognito {
+                persist_ai_exchange(
+                    state,
+                    &session_id,
+                    &ai_session_title(&user_text),
+                    &user_text,
+                    &assistant_text,
+                    attachments.clone(),
+                );
+            }
             state.current_ai_session_id = Some(session_id);
             state
                 .ai_messages
@@ -6106,15 +6322,17 @@ pub fn handle_app_event_inner(
             filename,
             path,
             total,
+            incognito,
         } => {
             tracing::info!(
                 target: "ventus::dl",
-                url = %crate::utils::url::log_url(&url),
-                filename = %trim_report_text(&filename, 120),
+                url = %if incognito { "[incognito]".into() } else { crate::utils::url::log_url(&url) },
+                filename = %if incognito { "[incognito]".into() } else { trim_report_text(&filename, 120) },
                 total = total.unwrap_or(0),
                 "download added"
             );
             let mut dl = crate::browser::downloads::Download::new(&url, &filename);
+            dl.incognito = incognito;
             if let Some(id) = id {
                 dl.id = id;
             }
@@ -6153,17 +6371,19 @@ pub fn handle_app_event_inner(
             }
         }
         AppEvent::DownloadCompleted { url, path, success } => {
+            let dl = state.downloads.downloads.iter_mut().rev().find(|d| {
+                d.url == url || (path.is_some() && d.local_path.as_deref() == path.as_deref())
+            });
+            let incognito = dl.as_ref().is_some_and(|d| d.incognito);
             tracing::info!(
                 target: "ventus::dl",
-                url = %crate::utils::url::log_url(&url),
+                url = %if incognito { "[incognito]".into() } else { crate::utils::url::log_url(&url) },
                 success,
                 has_path = path.is_some(),
                 "download completed event"
             );
             let mut done_id = None;
-            if let Some(dl) = state.downloads.downloads.iter_mut().rev().find(|d| {
-                d.url == url || (path.is_some() && d.local_path.as_deref() == path.as_deref())
-            }) {
+            if let Some(dl) = dl {
                 if success {
                     dl.status = crate::browser::downloads::DownloadStatus::Complete;
                     if dl.local_path.is_none() && path.is_some() {
@@ -6704,15 +6924,25 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
     if state.settings.settings_rev > 0 && settings.settings_rev <= state.settings.settings_rev {
         return false;
     }
+    let sidebar = |s: &AppSettings| {
+        (
+            std::mem::discriminant(&s.appearance.sidebar_mode),
+            std::mem::discriminant(&s.appearance.tab_layout),
+        )
+    };
+    let sidebar_before = sidebar(&state.settings);
     state.settings = with_local_security_settings(settings, &state.settings);
     state.trust.lock().unwrap().https_only = state.settings.privacy.https_only;
-    state.sidebar_collapsed = matches!(
-        state.settings.appearance.sidebar_mode,
-        crate::config::SidebarMode::Compact
-    );
-    state.sidebar_auto_hide_open = false;
-    state.sidebar_pinned = false;
-    state.sidebar_clip_w_override = None;
+    // An open sidebar stays open unless its own settings changed. The UI goes by the same rule.
+    if sidebar(&state.settings) != sidebar_before {
+        state.sidebar_collapsed = matches!(
+            state.settings.appearance.sidebar_mode,
+            crate::config::SidebarMode::Compact
+        );
+        state.sidebar_auto_hide_open = false;
+        state.sidebar_pinned = false;
+        state.sidebar_clip_w_override = None;
+    }
     state.save_settings();
     true
 }
@@ -8315,6 +8545,79 @@ mod held_content_tests {
     }
 
     #[test]
+    fn sidebar_frost_follows_the_active_tab() {
+        let mut state = test_state();
+        let a = state.tab_manager.new_tab(Some("https://a.test")).id.clone();
+        assert_eq!(state.set_sidebar_frost(false), (None, None));
+        // Asked for after the sidebar closed.
+        assert_eq!(state.set_sidebar_frost(true), (None, None));
+        assert_eq!(state.sidebar_frost, None);
+        state.sidebar_auto_hide_open = true;
+
+        assert_eq!(state.set_sidebar_frost(true), (Some(a.clone()), None));
+        assert!(!state.sidebar_frost_ready("other", true));
+        assert!(state.sidebar_frost_ready(&a, true));
+        assert!(!state.sidebar_frost_ready(&a, true));
+        // The next pulse keeps it drawn.
+        state.set_sidebar_frost(true);
+        assert_eq!(state.sidebar_frost, Some((a.clone(), true)));
+
+        // Another tab starts undrawn, and the first one loses its strip.
+        let b = state.tab_manager.new_tab(Some("https://b.test")).id.clone();
+        assert_eq!(
+            state.set_sidebar_frost(true),
+            (Some(b.clone()), Some(a.clone()))
+        );
+        assert!(!state.sidebar_frost_ready(&a, true));
+        assert_eq!(state.sidebar_frost, Some((b.clone(), false)));
+
+        state.sidebar_frost_ready(&b, true);
+        assert_eq!(state.set_sidebar_frost(false), (Some(b.clone()), None));
+        assert_eq!(state.sidebar_frost, None);
+
+        // A reload closes the sidebar: its strip goes first, and a refresh already on its way
+        // must not bring it back.
+        state.set_sidebar_frost(true);
+        state.sidebar_frost_ready(&b, true);
+        assert_eq!(state.take_stale_sidebar_frost(), None);
+        state.sidebar_auto_hide_open = false;
+        assert_eq!(state.take_stale_sidebar_frost(), Some(b.clone()));
+        assert_eq!(state.set_sidebar_frost(true), (None, None));
+        assert!(!state.sidebar_frost_ready(&b, true));
+        assert_eq!(state.sidebar_frost, None);
+        state.sidebar_auto_hide_open = true;
+
+        // A new document has no strip until it reports one.
+        state.set_sidebar_frost(true);
+        state.sidebar_frost_ready(&b, true);
+        assert!(state.sidebar_frost_ready(&b, false));
+        assert_eq!(state.sidebar_frost, Some((b.clone(), false)));
+
+        // Synced settings leave an open sidebar alone unless they change it.
+        let mut synced = state.settings.clone();
+        synced.settings_rev = state.settings.settings_rev + 1;
+        assert!(super::apply_cloud_settings(
+            &mut state,
+            &serde_json::to_string(&synced).unwrap()
+        ));
+        assert!(state.sidebar_floats());
+        synced.settings_rev = state.settings.settings_rev + 1;
+        synced.appearance.sidebar_mode = crate::config::SidebarMode::Compact;
+        assert!(super::apply_cloud_settings(
+            &mut state,
+            &serde_json::to_string(&synced).unwrap()
+        ));
+        assert!(!state.sidebar_floats() && state.sidebar_collapsed);
+        state.sidebar_auto_hide_open = true;
+
+        // A fullscreen page must not get a strip across it.
+        state.set_sidebar_frost(true);
+        state.content_fullscreen = true;
+        assert_eq!(state.set_sidebar_frost(true), (None, Some(b)));
+        assert_eq!(state.sidebar_frost, None);
+    }
+
+    #[test]
     fn normal_content_to_newtab_holds_and_ignores_stale_release() {
         let mut state = test_state();
         let tab_a = state
@@ -8828,6 +9131,166 @@ mod held_content_tests {
             assert_eq!(tab.favicon.as_deref(), Some(icon));
             assert!(tab.back_stack.is_empty());
         }
+    }
+
+    #[test]
+    fn incognito_ai_chat_is_separate_and_ends_with_the_session() {
+        let mut state = test_state();
+        let main = state.tab_manager.active_workspace_id.clone();
+        state.ai_messages = vec![crate::ai::ChatMessage::assistant("normal")];
+        state.current_ai_session_id = Some("saved".into());
+        assert!(!state.sync_ai_chat());
+
+        let private = state.tab_manager.add_workspace("Incognito", true, None);
+        let private = private.id.clone();
+        state.tab_manager.switch_workspace(&private);
+        assert!(state.sync_ai_chat());
+        assert!(state.ai_messages.is_empty() && state.current_ai_session_id.is_none());
+        state.ai_messages = vec![crate::ai::ChatMessage::assistant("secret")];
+
+        state.delete_workspace(&private);
+        assert!(state.ai_messages.is_empty());
+        assert!(state.sync_ai_chat());
+        assert_eq!(state.tab_manager.active_workspace_id, main);
+        assert_eq!(state.ai_messages[0].content, "normal");
+        assert_eq!(state.current_ai_session_id.as_deref(), Some("saved"));
+        assert!(state.parked_ai_chat.0.is_empty());
+    }
+
+    #[test]
+    fn a_chat_deleted_from_incognito_is_not_resumed_later() {
+        let mut state = test_state();
+        state.current_ai_session_id = Some("saved".into());
+        let private = state.tab_manager.add_workspace("Incognito", true, None);
+        let private = private.id.clone();
+        state.tab_manager.switch_workspace(&private);
+        state.sync_ai_chat();
+        state.forget_ai_session("saved");
+        assert!(state.delete_workspace(&private));
+        assert!(state.sync_ai_chat());
+        assert_eq!(state.current_ai_session_id, None);
+    }
+
+    #[test]
+    fn clearing_downloads_leaves_the_other_mode_alone() {
+        use crate::browser::downloads::Download;
+        let mut state = test_state();
+        let main = state.tab_manager.active_workspace_id.clone();
+        let private = state.tab_manager.add_workspace("Incognito", true, None);
+        let private = private.id.clone();
+        for incognito in [false, true] {
+            let mut dl = Download::new("https://a.test/", "file");
+            dl.incognito = incognito;
+            crate::storage::repositories::save_download(&state.conn, &dl).unwrap();
+            state.downloads.add(dl);
+        }
+        let saved = |state: &AppState| {
+            let rows = crate::storage::repositories::list_downloads(&state.conn, 10);
+            rows.unwrap().len()
+        };
+
+        state.tab_manager.switch_workspace(&private);
+        state.clear_listed_downloads();
+        assert_eq!(saved(&state), 1);
+        assert!(state.downloads.downloads.iter().all(|d| !d.incognito));
+
+        let mut dl = Download::new("https://a.test/", "secret");
+        dl.incognito = true;
+        state.downloads.add(dl);
+        state.tab_manager.switch_workspace(&main);
+        state.clear_listed_downloads();
+        assert_eq!(saved(&state), 0);
+        assert_eq!(state.downloads.downloads.len(), 1);
+        assert!(state.downloads.downloads[0].incognito);
+
+        // With no Incognito workspace left, the normal list holds it and can clear it.
+        state.delete_workspace(&private);
+        state.clear_listed_downloads();
+        assert!(state.downloads.downloads.is_empty());
+    }
+
+    #[test]
+    fn incognito_downloads_are_never_saved_and_leave_with_the_session() {
+        use crate::browser::downloads::{Download, DownloadStatus};
+        let mut state = test_state();
+        for (name, incognito, status) in [
+            ("normal", false, DownloadStatus::Complete),
+            ("done", true, DownloadStatus::Complete),
+            ("running", true, DownloadStatus::Downloading),
+        ] {
+            let mut dl = Download::new("https://a.test/", name);
+            dl.incognito = incognito;
+            dl.status = status;
+            crate::storage::repositories::save_download(&state.conn, &dl).unwrap();
+            state.downloads.add(dl);
+        }
+        let names = |state: &AppState| -> Vec<String> {
+            let listed = state.listed_downloads();
+            listed.iter().map(|d| d.filename.clone()).collect()
+        };
+        let saved = crate::storage::repositories::list_downloads(&state.conn, 10).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].filename, "normal");
+
+        let main = state.tab_manager.active_workspace_id.clone();
+        let private = state.tab_manager.add_workspace("Incognito", true, None);
+        let private = private.id.clone();
+        assert_eq!(names(&state), ["normal"]);
+        state.tab_manager.switch_workspace(&private);
+        assert_eq!(names(&state), ["done", "running"]);
+
+        // Read right after the delete: this is the list the UI gets.
+        state.tab_manager.switch_workspace(&main);
+        state.delete_workspace(&private);
+        assert_eq!(names(&state), ["normal", "running"]);
+    }
+
+    #[test]
+    fn ad_blocker_pause_in_incognito_is_temporary_and_private() {
+        let mut state = test_state();
+        let main = state.tab_manager.active_workspace_id.clone();
+        let private = state.tab_manager.add_workspace("Incognito", true, None);
+        let private = private.id.clone();
+        let url = "https://www.secret.test/page";
+        state.tab_manager.switch_workspace(&private);
+
+        assert!(!state.toggle_ad_block_exception(url));
+        assert!(state.ad_blocker_site_excepted(url));
+        assert!(state.settings.privacy.ad_blocker_exceptions.is_empty());
+        state.tab_manager.switch_workspace(&main);
+        assert!(!state.ad_blocker_site_excepted(url));
+        state.tab_manager.switch_workspace(&private);
+        assert!(!state.toggle_ad_block_exception(url));
+        assert!(!state.ad_blocker_site_excepted(url));
+
+        // A site paused outside Incognito can still be resumed from here.
+        state.tab_manager.switch_workspace(&main);
+        assert!(state.toggle_ad_block_exception(url));
+        state.tab_manager.switch_workspace(&private);
+        assert!(state.toggle_ad_block_exception(url));
+        assert!(!state.ad_blocker_site_excepted(url));
+    }
+
+    #[test]
+    fn a_new_incognito_session_starts_clean() {
+        let mut state = test_state();
+        let private = state.tab_manager.add_workspace("Incognito", true, None);
+        let private = private.id.clone();
+        state.tab_manager.switch_workspace(&private);
+        let seed = state.fingerprint_seed(true).to_string();
+        let normal_seed = state.fingerprint_seed(false).to_string();
+        state.add_session_ad_block_exception("https://secret.test/");
+        let secret = state.tab_manager.new_tab(Some("https://secret.test"));
+        let secret = secret.id.clone();
+        state.tab_manager.close_tab(&secret);
+        assert!(super::from_closed_tab(&state, &secret));
+        assert!(!super::from_closed_tab(&state, "__app__:https://chat.test"));
+
+        state.delete_workspace(&private);
+        assert_ne!(state.fingerprint_seed(true), seed);
+        assert_eq!(state.fingerprint_seed(false), normal_seed);
+        assert!(state.session_ad_block_exceptions[1].is_empty());
+        assert!(state.tab_manager.closed_tabs[1].is_empty());
     }
 
     #[test]

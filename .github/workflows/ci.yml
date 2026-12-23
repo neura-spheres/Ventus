@@ -46,8 +46,12 @@ jobs:
           key: ${{ runner.os }}-ci-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-ci-cargo-
 
-      - name: Cargo check
-        run: cargo --config "build.rustc-workspace-wrapper=''" check --locked
+      - name: Rust tests
+        run: cargo --config "build.rustc-workspace-wrapper=''" test --locked
+
+      - name: Script tests
+        shell: bash
+        run: node --test scripts/test-*.cjs
 
       - name: Cargo build
         run: cargo --config "build.rustc-workspace-wrapper=''" build --locked
