@@ -21044,6 +21044,12 @@ function tabContextMenu(ev, tabId) {
         send('CloseTab', {id: tabId});
       }
     });
+    if (/^https?:/i.test(tab.url) && !isIncognitoWorkspace()) {
+      items.push({
+        label: 'Create desktop shortcut',
+        action: () => send('CreateWebShortcut', {tab_id: tabId})
+      });
+    }
   }
 
   // ── Bulk-close (only when there is something to close) ──────────────────â”€

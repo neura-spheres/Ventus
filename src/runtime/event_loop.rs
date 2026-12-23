@@ -2533,6 +2533,53 @@
                     refresh_nav_buttons(&chrome, &content_views, &mut state);
                 }
                 if let Some(action) = action_opt {
+                    if let TabAction::CreateWebShortcut { tab_id, url, title, favicon } = &action {
+                        let (links_tx, links_rx) = tokio::sync::oneshot::channel();
+                        // A sleeping tab cannot list its icons; the site's usual ones still work.
+                        if let Some(view) = content_views
+                            .get(tab_id)
+                            .filter(|_| !suspended_tabs.contains(tab_id))
+                        {
+                            let _ = run_in_page(
+                                view,
+                                browser::web_shortcut::ICON_LINKS_JS,
+                                false,
+                                move |links| {
+                                    let _ = links_tx.send(links);
+                                },
+                            );
+                        }
+                        let (url, title, favicon) = (url.clone(), title.clone(), favicon.clone());
+                        let data_dir = data_dir.clone();
+                        let proxy = proxy_main.clone();
+                        rt.spawn(async move {
+                            // A frozen page never answers.
+                            let links = tokio::time::timeout(Duration::from_secs(1), links_rx)
+                                .await
+                                .ok()
+                                .and_then(|links| serde_json::from_str(&links.ok()?).ok())
+                                .unwrap_or_default();
+                            let icon =
+                                browser::web_shortcut::fetch_icon(&url, links, favicon).await;
+                            let created = tokio::task::spawn_blocking(move || {
+                                browser::web_shortcut::create(
+                                    &url,
+                                    &title,
+                                    icon.as_ref(),
+                                    &data_dir,
+                                )
+                            })
+                            .await
+                            .map_err(anyhow::Error::from)
+                            .and_then(|created| created);
+                            if let Err(error) = &created {
+                                tracing::warn!(target: "ventus::shortcut", %error, "could not create a desktop shortcut");
+                            }
+                            let _ = proxy
+                                .send_event(AppEvent::WebShortcutCreated { message: created.ok() });
+                        });
+                        return;
+                    }
                     if let TabAction::LoadFileIcons(keys) = &action {
                         let keys = keys.clone();
                         let proxy = proxy_main.clone();
@@ -2755,7 +2802,9 @@
                         | TabAction::SyncSidebarClip
                         | TabAction::SyncSidebarWidth
                         | TabAction::SidebarFrost { .. } => unreachable!(),
-                        TabAction::FetchSearchSuggestions { .. } | TabAction::LoadFileIcons(_) => unreachable!(),
+                        TabAction::FetchSearchSuggestions { .. }
+                        | TabAction::LoadFileIcons(_)
+                        | TabAction::CreateWebShortcut { .. } => unreachable!(),
                         TabAction::UserReload { .. } => unreachable!(),
                         TabAction::CacheFavicon {
                             domain,

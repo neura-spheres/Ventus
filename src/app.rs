@@ -1332,6 +1332,12 @@ pub enum TabAction {
     },
     /// Read Windows shell icons off the event loop thread (see `ChromeCommand::GetFileIcons`).
     LoadFileIcons(Vec<String>),
+    CreateWebShortcut {
+        tab_id: String,
+        url: String,
+        title: String,
+        favicon: Option<String>,
+    },
     CacheFavicon {
         domain: String,
         favicon_url: String,
@@ -2266,6 +2272,21 @@ pub fn handle_chrome_command(
         ChromeCommand::MuteTab { tab_id } => {
             let muted = !state.tab_manager.get_tab(&tab_id)?.is_muted;
             Some(TabAction::SetTabMuted { tab_id, muted })
+        }
+        ChromeCommand::CreateWebShortcut { tab_id } => {
+            let tab = state.tab_manager.get_tab(&tab_id)?;
+            // A file on the desktop would outlive the Incognito session.
+            if !crate::utils::url::is_valid_url(&tab.url)
+                || state.tab_manager.tab_is_incognito(&tab_id)
+            {
+                return None;
+            }
+            Some(TabAction::CreateWebShortcut {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                favicon: tab.favicon.clone(),
+                tab_id,
+            })
         }
         ChromeCommand::AdBlockToggleSite => {
             let url = state
@@ -6629,6 +6650,20 @@ pub fn handle_app_event_inner(
             let _ = chrome.evaluate_script(&format!(
                 "window.__neura && window.__neura.setFileIcons({})",
                 serde_json::Value::Object(map)
+            ));
+            None
+        }
+        AppEvent::WebShortcutCreated { message } => {
+            let (message, kind) = match message {
+                Some(message) => (message, "success"),
+                None => (
+                    "Could not create a desktop shortcut for this page".to_string(),
+                    "error",
+                ),
+            };
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura?.mediaNotice({}, '{kind}')",
+                serde_json::Value::String(message)
             ));
             None
         }

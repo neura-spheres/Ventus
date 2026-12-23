@@ -558,6 +558,10 @@ pub enum ChromeCommand {
     MuteTab {
         tab_id: String,
     },
+    /// Put a shortcut to a tab's website on the desktop.
+    CreateWebShortcut {
+        tab_id: String,
+    },
     /// JS resize-handle mousedown → Rust initiates native Win32 resize.
     /// `edge` is one of: left, right, top, bottom, topleft, topright, bottomleft, bottomright.
     BeginResize {
@@ -807,6 +811,7 @@ impl ChromeCommand {
             ChromeCommand::SpotlightAiQuery { .. } => Some("spotlight_ai_query"),
             ChromeCommand::TabAudioState { .. } => Some("tab_audio_state"),
             ChromeCommand::MuteTab { .. } => Some("mute_tab"),
+            ChromeCommand::CreateWebShortcut { .. } => Some("create_web_shortcut"),
             ChromeCommand::BeginResize { .. } => Some("begin_resize"),
             ChromeCommand::AdBlockToggleSite => Some("adblock_toggle_site"),
             ChromeCommand::FetchCurrencyRates => Some("fetch_currency_rates"),
@@ -1216,6 +1221,10 @@ pub enum AppEvent {
     FileIconsLoaded {
         icons: Vec<(String, String)>,
     },
+    /// What to tell the user, or None if the desktop shortcut could not be created.
+    WebShortcutCreated {
+        message: Option<String>,
+    },
     UpdateDownloadProgress {
         received: u64,
         total: u64,
@@ -1499,6 +1508,7 @@ impl AppEvent {
             AppEvent::TrendsFailed { .. } => "trends_failed",
             AppEvent::SearchSuggestionsLoaded { .. } => "search_suggestions_loaded",
             AppEvent::FileIconsLoaded { .. } => "file_icons_loaded",
+            AppEvent::WebShortcutCreated { .. } => "web_shortcut_created",
             AppEvent::UpdateDownloadProgress { .. } => "update_download_progress",
             AppEvent::UpdateDownloaded { .. } => "update_downloaded",
             AppEvent::UpdateDownloadFailed { .. } => "update_download_failed",
