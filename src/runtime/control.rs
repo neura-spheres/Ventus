@@ -653,7 +653,8 @@ fn allow_words(schema: &mut Value) {
     if schema["properties"].get("element_id").is_some() {
         schema["properties"]["find"] = json!({"type": "string",
             "description": "Instead of element_id: the words on the control, such as 'Add to cart'"});
-        if let Some(required) = schema["required"].as_array_mut() {
+        // `schema["required"]` would add an empty one, and Claude refuses the whole list for that.
+        if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
             required.retain(|key| key != "element_id");
         }
     }
@@ -818,8 +819,25 @@ mod tests {
                 + outside_tools::definitions().len()
                 + 1
         );
+        // Strict apps drop every tool when one schema is wrong.
+        fn check(schema: &Value) {
+            if schema["type"] == "object" {
+                if let Some(required) = schema.get("required") {
+                    for key in required.as_array().expect("required is a list") {
+                        assert!(schema["properties"].get(key.as_str().unwrap()).is_some());
+                    }
+                }
+                for (_, field) in schema["properties"].as_object().into_iter().flatten() {
+                    check(field);
+                }
+            } else if schema["type"] == "array" {
+                check(&schema["items"]);
+            }
+            assert!(schema["type"].is_string(), "{schema}");
+        }
         for tool in tools {
             assert_eq!(tool["inputSchema"]["type"], "object");
+            check(&tool["inputSchema"]);
             let call = json!({"id":1,"method":"tools/call","params":{"name":tool["name"]}});
             assert!(matches!(
                 answer(&call, &mut String::new()),

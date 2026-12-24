@@ -60,15 +60,36 @@ pub fn all() -> Vec<App> {
 }
 
 fn on(home: &Path, roaming: &Path, local: &Path) -> Vec<App> {
-    // The Store version of Claude keeps its files in its own package folder.
-    let packages = std::fs::read_dir(local.join("Packages")).into_iter();
-    let claude = packages
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("Claude_"))
-        .map(|entry| entry.path().join("LocalCache/Roaming/Claude"))
-        .find(|path| path.is_dir())
-        .unwrap_or_else(|| roaming.join("Claude"));
+    // Claude moved its settings out of its Windows package folder. It reads only the newest place,
+    // but an entry that Ventus left in an older one has to be updated and removed with it.
+    let inside = |parent: &str, rest: &str| -> Vec<PathBuf> {
+        let folders = std::fs::read_dir(local.join(parent)).into_iter();
+        folders
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                name.starts_with("claude_")
+            })
+            .map(|entry| entry.path().join(rest))
+            .filter(|path| path.is_dir())
+            .collect()
+    };
+    let mut places = inside("Claude-Data", "");
+    places.extend(inside("Packages", "LocalCache/Roaming/Claude"));
+    places.push(roaming.join("Claude"));
+    let claude = places.remove(0);
+    let mut claude_files = vec![claude.join("claude_desktop_config.json")];
+    claude_files.extend(
+        places
+            .iter()
+            .map(|place| place.join("claude_desktop_config.json"))
+            .filter(|file| {
+                read(file).is_ok_and(|text| {
+                    json_find(&text, "mcpServers").is_some_and(|(_, ours)| ours.is_some())
+                })
+            }),
+    );
     let app = |id, name, folder: PathBuf, file: PathBuf, section| App {
         id,
         name,
@@ -79,6 +100,10 @@ fn on(home: &Path, roaming: &Path, local: &Path) -> Vec<App> {
     };
     let servers = "mcpServers";
     let at = |path: &str| home.join(path);
+    // Every kind of Antigravity reads the second folder now, older ones the first.
+    let (antigravity, gemini) = (at(".gemini/antigravity"), at(".gemini/config"));
+    // Windsurf became Devin Desktop, which reads its own folder.
+    let (devin, windsurf) = (roaming.join("devin"), at(".codeium/windsurf"));
     vec![
         App {
             skills: Some(at(".claude/skills")),
@@ -91,12 +116,13 @@ fn on(home: &Path, roaming: &Path, local: &Path) -> Vec<App> {
             )
         },
         App {
+            files: claude_files,
             skills: None,
             ..app(
                 "claude-desktop",
                 "Claude Desktop",
-                claude.clone(),
-                claude.join("claude_desktop_config.json"),
+                claude,
+                PathBuf::new(),
                 servers,
             )
         },
@@ -120,24 +146,30 @@ fn on(home: &Path, roaming: &Path, local: &Path) -> Vec<App> {
         ),
         App {
             files: vec![
-                at(".gemini/antigravity/mcp_config.json"),
-                at(".gemini/config/mcp_config.json"),
+                antigravity.join("mcp_config.json"),
+                gemini.join("mcp_config.json"),
             ],
             ..app(
                 "antigravity",
                 "Antigravity",
-                at(".gemini/antigravity"),
+                if gemini.is_dir() { gemini } else { antigravity },
                 PathBuf::new(),
                 servers,
             )
         },
-        app(
-            "windsurf",
-            "Windsurf",
-            at(".codeium/windsurf"),
-            at(".codeium/windsurf/mcp_config.json"),
-            servers,
-        ),
+        App {
+            files: vec![
+                devin.join("mcp_config.json"),
+                windsurf.join("mcp_config.json"),
+            ],
+            ..app(
+                "windsurf",
+                "Windsurf (Devin Desktop)",
+                if devin.is_dir() { devin } else { windsurf },
+                PathBuf::new(),
+                servers,
+            )
+        },
         app(
             "zed",
             "Zed",
@@ -739,6 +771,60 @@ mod tests {
                 "{after}"
             );
         }
+    }
+
+    #[test]
+    fn claude_is_connected_where_it_reads_its_settings() {
+        let pc = std::env::temp_dir().join(format!("ventus-claude-{}", std::process::id()));
+        let old = pc.join("Packages/Claude_x/LocalCache/Roaming/Claude");
+        let new = pc.join("Claude-Data/claude_x");
+        let claude = || {
+            let apps = on(&pc, &pc.join("Roaming"), &pc).into_iter();
+            apps.into_iter()
+                .find(|app| app.id == "claude-desktop")
+                .unwrap()
+        };
+        let text = |folder: &Path| read(&folder.join("claude_desktop_config.json")).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        claude().connect(CLI, "KEY").unwrap();
+        assert!(text(&old).contains("KEY"));
+        assert_eq!(claude().state(CLI, "KEY"), State::Connected);
+
+        std::fs::create_dir_all(&new).unwrap();
+        assert_eq!(claude().state(CLI, "KEY"), State::Outdated);
+        claude().connect(CLI, "KEY").unwrap();
+        assert!(text(&new).contains("KEY"));
+        assert_eq!(claude().state(CLI, "KEY"), State::Connected);
+        claude().disconnect().unwrap();
+        assert!(!text(&new).contains("KEY") && !text(&old).contains("KEY"));
+        // An old folder without our entry stays untouched.
+        claude().connect(CLI, "KEY").unwrap();
+        assert!(!text(&old).contains("KEY"));
+        std::fs::remove_dir_all(pc).unwrap();
+    }
+
+    #[test]
+    fn renamed_apps_are_connected_in_their_old_and_new_folders() {
+        let pc = std::env::temp_dir().join(format!("ventus-renamed-{}", std::process::id()));
+        let app = |id| {
+            let apps = on(&pc, &pc.join("Roaming"), &pc).into_iter();
+            apps.into_iter().find(|app| app.id == id).unwrap()
+        };
+        for (id, old, new) in [
+            ("antigravity", ".gemini/antigravity", ".gemini/config"),
+            ("windsurf", ".codeium/windsurf", "Roaming/devin"),
+        ] {
+            assert_eq!(app(id).state(CLI, "KEY"), State::Missing);
+            for folder in [new, old] {
+                std::fs::create_dir_all(pc.join(folder)).unwrap();
+                assert_ne!(app(id).state(CLI, "KEY"), State::Connected);
+                app(id).connect(CLI, "KEY").unwrap();
+                assert_eq!(app(id).state(CLI, "KEY"), State::Connected);
+                let text = read(&pc.join(folder).join("mcp_config.json")).unwrap();
+                assert!(text.contains("KEY"));
+            }
+        }
+        std::fs::remove_dir_all(pc).unwrap();
     }
 
     #[test]
