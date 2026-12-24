@@ -484,7 +484,7 @@ async def check_tools(page):
 async def check_connect(page):
     """The AI Apps settings page, against pretend apps inside the throwaway profile."""
     pc = PROFILE[0] / "ai-apps"
-    for folder in (".claude", ".cursor", ".codex", "Roaming/Zed"):
+    for folder in (".claude", ".cursor", ".codex", "Roaming/Zed", "Local/Claude-Data/claude_x"):
         (pc / folder).mkdir(parents=True)
     (pc / ".cursor/mcp.json").write_text('{"mcpServers": {"other": {"url": "http://x"}}}')
     (pc / "Roaming/Zed/settings.json").write_text('// mine\n{"theme": "One",}')
@@ -504,8 +504,10 @@ async def check_connect(page):
     await row("Cursor", "Connected")
     await row("Codex", "Not connected")
     await page.locator("#aiapps-all").click()
-    for name in ("Claude Code", "Cursor", "Codex", "Zed"):
+    for name in ("Claude Code", "Claude Desktop", "Cursor", "Codex", "Zed"):
         await row(name, "Connected")
+    desktop = json.loads((pc / "Local/Claude-Data/claude_x/claude_desktop_config.json").read_text())
+    assert "ventus" in desktop["mcpServers"]
     assert "other" in json.loads((pc / ".cursor/mcp.json").read_text())["mcpServers"]
     assert (pc / "Roaming/Zed/settings.json").read_text().startswith("// mine")
     codex = tomllib.loads((pc / ".codex/config.toml").read_text())
@@ -540,7 +542,7 @@ async def check_connect(page):
     updating = await row("Claude Code", "Needs an update")
     await updating.get_by_role("button", name="Update").click()
     await row("Claude Code", "Connected")
-    for name in ("Claude Code", "Codex", "Cursor", "Zed"):
+    for name in ("Claude Code", "Claude Desktop", "Codex", "Cursor", "Zed"):
         entry = page.locator(".aiapps-row", has=page.get_by_text(name, exact=True))
         await entry.get_by_role("button", name="Disconnect").click()
         await row(name, "Not connected")

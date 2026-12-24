@@ -217,21 +217,23 @@ pub fn tool_call_label(name: &str, args_json: &str) -> String {
         "press_key" => "Preparing a key press…".into(),
         "wait_for" => "Waiting for the page…".into(),
         "scroll_page" => format!("Scrolling {}…", args["direction"].as_str().unwrap_or("?")),
-        "navigate" => format!("Navigating to {}…", args["url"].as_str().unwrap_or("?")),
+        "navigate" => match args["url"].as_str().unwrap_or("?") {
+            // The assistant's own number for a link says nothing to a person.
+            url if url.starts_with("link:") => "Opening a link…".into(),
+            url => format!("Navigating to {url}…"),
+        },
         "go_back" => "Going back…".to_string(),
         "go_forward" => "Going forward…".to_string(),
         "new_tab" => format!(
             "Opening new tab{}…",
             args["url"]
                 .as_str()
+                .filter(|url| !url.is_empty() && !url.starts_with("link:"))
                 .map(|u| format!(" → {}", u))
                 .unwrap_or_default()
         ),
         "list_tabs" => "Listing tabs…".to_string(),
-        "switch_tab" => format!(
-            "Switching to tab {}…",
-            args["tab_id"].as_str().unwrap_or("?")
-        ),
+        "switch_tab" => "Switching to another tab…".to_string(),
         "get_current_url" => "Getting current URL…".to_string(),
         "search_history" => format!(
             "Searching history for '{}'...",
