@@ -23,7 +23,7 @@ pub async fn get_blob(id_token: &str, uid: &str, name: &str) -> Result<Option<St
         return Ok(None);
     }
     if !resp.status().is_success() {
-        return Ok(None);
+        return Err(anyhow!("could not read {name}: {}", resp.status()));
     }
     let data: Value = resp.json().await?;
     Ok(data["fields"]["data"]["stringValue"]

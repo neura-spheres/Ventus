@@ -11,6 +11,12 @@ pub fn run(conn: &Connection) -> Result<()> {
         .execute_batch("ALTER TABLE bookmarks ADD COLUMN icon_only INTEGER NOT NULL DEFAULT 0;");
     let _ = conn.execute_batch("ALTER TABLE bookmarks ADD COLUMN favicon TEXT;");
     let _ = conn.execute_batch("ALTER TABLE favicons ADD COLUMN data_uri TEXT;");
+    // When the user last changed it, for sync. 0: not since this column exists.
+    for table in ["bookmarks", "bookmark_folders"] {
+        let _ = conn.execute_batch(&format!(
+            "ALTER TABLE {table} ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0;"
+        ));
+    }
     let _ = conn.execute_batch(
         "ALTER TABLE ai_chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';",
     );
@@ -64,6 +70,17 @@ CREATE TABLE IF NOT EXISTS bookmark_folders (
     parent_id TEXT,
     position INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
+);
+
+-- What was deleted, so that sync does not bring it back. See cloud_merge.rs.
+CREATE TABLE IF NOT EXISTS bookmark_deletions (
+    key TEXT PRIMARY KEY NOT NULL,
+    deleted_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history_deletions (
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    PRIMARY KEY (start_ms, end_ms)
 );
 
 CREATE TABLE IF NOT EXISTS history (

@@ -50,6 +50,7 @@ fn cloud_sync_kinds(event: &AppEvent) -> Option<(bool, bool, bool)> {
             | ChromeCommand::BookmarkAddUrl { .. }
             | ChromeCommand::MoveBookmark { .. }
             | ChromeCommand::MoveBookmarkFolder { .. }
+            | ChromeCommand::SetBarOrder { .. }
             | ChromeCommand::BookmarkRemove { .. }
             | ChromeCommand::BookmarkRemoveById { .. }
             | ChromeCommand::BookmarkRename { .. }
@@ -99,8 +100,15 @@ fn push_cloud_sync(
     let Some(session) = state.auth.clone() else {
         return;
     };
-    let bookmarks = db.then(|| cloud_bookmarks_blob(state));
-    let history = dh.then(|| cloud_history_blob(state));
+    use storage::cloud_merge;
+    let read = |json: anyhow::Result<String>| {
+        json.inspect_err(|error| tracing::warn!(target: "ventus::sync", %error, "nothing to upload"))
+            .ok()
+    };
+    let bookmarks = db.then(|| cloud_merge::bookmarks_json(&state.conn));
+    let bookmarks = bookmarks.and_then(read);
+    let history = dh.then(|| cloud_merge::history_json(&state.conn));
+    let history = history.and_then(read);
     let settings = ds.then(|| serde_json::to_string(&state.settings).unwrap_or_default());
     let previous = upload.take();
     *upload = Some(rt.spawn(async move {
@@ -111,8 +119,8 @@ fn push_cloud_sync(
     }));
 }
 
-/// Lets the upload started on close finish, or the next launch would pull back what the user
-/// just deleted. Capped: Ventus can't be opened again until this process is gone.
+/// Lets the upload started on close finish, so other devices see the last edits. Capped: Ventus
+/// can't be opened again until this process is gone.
 fn finish_cloud_sync(rt: &tokio::runtime::Runtime, push: Option<tokio::task::JoinHandle<()>>) {
     if let Some(push) = push {
         let done = rt.block_on(async {
@@ -122,17 +130,6 @@ fn finish_cloud_sync(rt: &tokio::runtime::Runtime, push: Option<tokio::task::Joi
             tracing::warn!(target: "ventus::sync", "closed before the last sync finished");
         }
     }
-}
-
-fn cloud_bookmarks_blob(state: &AppState) -> String {
-    let bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-    let folders = repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
-    serde_json::json!({ "bookmarks": bookmarks, "folders": folders }).to_string()
-}
-
-fn cloud_history_blob(state: &AppState) -> String {
-    let history = repositories::list_history(&state.conn, 150).unwrap_or_default();
-    serde_json::to_string(&history).unwrap_or_else(|_| "[]".to_string())
 }
 
 fn should_save_session(event: &AppEvent) -> bool {
@@ -493,6 +490,7 @@ mod cloud_sync_tests {
             serde_json::json!({"cmd": "bookmark_add_url", "url": "https://a.test"}),
             serde_json::json!({"cmd": "move_bookmark", "id": "a"}),
             serde_json::json!({"cmd": "move_bookmark_folder", "id": "a"}),
+            serde_json::json!({"cmd": "set_bar_order", "order": []}),
             serde_json::json!({"cmd": "bookmark_remove", "url": "https://a.test"}),
             serde_json::json!({"cmd": "bookmark_remove_by_id", "id": "a"}),
             serde_json::json!({"cmd": "bookmark_rename", "id": "a", "title": "A"}),

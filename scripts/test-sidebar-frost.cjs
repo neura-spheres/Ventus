@@ -318,6 +318,12 @@ test('the strip goes back above a dialog, and back into a page that throws it ou
   assert.equal(await p.run(true), true);
 });
 
+test('the strip stays above sticky headers where a site replaced popovers with its own', async () => {
+  const p = page();
+  await p.run(true);
+  assert.match(p.el.style.cssText, /z-index:2147483647!important/);
+});
+
 test('the strip returns when the page replaces its whole body', async () => {
   const p = page();
   await p.run(true);

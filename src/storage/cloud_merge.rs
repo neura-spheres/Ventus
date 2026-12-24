@@ -1,0 +1,672 @@
+//! Joins this device's bookmarks and history with the copy in the cloud. The newest edit wins, and
+//! whatever was deleted leaves a marker, so an old copy on another device cannot bring it back.
+//!
+//! Both uploads and downloads go through the same merge. Two devices uploading in the same moment
+//! can still overwrite each other in the cloud, but each keeps its own edits and markers and puts
+//! them back with its next upload.
+//!
+//! Older versions of Ventus read these same documents: they ignore what they do not know, and skip
+//! history lines without an address.
+use super::{
+    repositories::{self, Bookmark, BookmarkFolder, HistoryEntry, HISTORY_LIMIT},
+    settings_store,
+};
+use crate::ui::events::BarOrderRef;
+use crate::utils::url::is_valid_url;
+use anyhow::Result;
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
+
+const BAR_KEY: &str = "bookmark_bar_order";
+const BAR_TIME_KEY: &str = "bookmark_bar_order_at";
+const ACCOUNT_KEY: &str = "sync_account";
+/// A device that was away for longer than this can bring back old deletions.
+const KEEP_DELETIONS_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+const UPLOADED_HISTORY: usize = 150;
+const MAX_HISTORY_DELETIONS: usize = 500;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Bar {
+    order: Vec<BarOrderRef>,
+    at: i64,
+}
+
+#[derive(Default, Serialize)]
+struct Bookmarks {
+    bookmarks: Vec<Bookmark>,
+    folders: Vec<BookmarkFolder>,
+    /// Folder id, or `bookmark_key`, to when it was deleted.
+    deleted: BTreeMap<String, i64>,
+    bar: Bar,
+}
+
+/// Reads what it can, so one odd item does not cost the rest.
+fn list<T: DeserializeOwned>(value: &Value) -> Vec<T> {
+    let items = value.as_array().into_iter().flatten();
+    items.filter_map(|item| T::deserialize(item).ok()).collect()
+}
+
+impl Bookmarks {
+    fn parse(json: &str) -> Self {
+        let v: Value = serde_json::from_str(json).unwrap_or_default();
+        Self {
+            bookmarks: list(&v["bookmarks"]),
+            folders: list(&v["folders"]),
+            deleted: BTreeMap::deserialize(&v["deleted"]).unwrap_or_default(),
+            bar: Bar::deserialize(&v["bar"]).unwrap_or_default(),
+        }
+    }
+
+    fn load(conn: &Connection) -> Result<Self> {
+        let mut stmt = conn.prepare("SELECT key, deleted_at FROM bookmark_deletions")?;
+        let deleted = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(Self {
+            bookmarks: repositories::list_bookmarks(conn)?,
+            folders: repositories::list_bookmark_folders(conn)?,
+            deleted: deleted.collect::<rusqlite::Result<_>>()?,
+            bar: Bar {
+                order: settings_store::get(conn, BAR_KEY)?.unwrap_or_default(),
+                at: settings_store::get(conn, BAR_TIME_KEY)?.unwrap_or(0),
+            },
+        })
+    }
+
+    fn save(&self, tx: &Connection) -> Result<()> {
+        tx.execute_batch(
+            "DELETE FROM bookmarks; DELETE FROM bookmark_folders; DELETE FROM bookmark_deletions;",
+        )?;
+        for f in &self.folders {
+            tx.execute(
+                "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at, edited_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![f.id, f.name, f.parent_id, f.position, f.created_at, f.edited_at],
+            )?;
+        }
+        for b in &self.bookmarks {
+            tx.execute(
+                "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, icon_only, edited_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![b.id, b.url, b.title, b.favicon, b.folder_id, b.position, b.created_at, b.icon_only, b.edited_at],
+            )?;
+        }
+        for (key, at) in &self.deleted {
+            tx.execute(
+                "INSERT INTO bookmark_deletions(key, deleted_at) VALUES(?1,?2)",
+                params![key, at],
+            )?;
+        }
+        settings_store::set(tx, BAR_KEY, &self.bar.order)?;
+        settings_store::set(tx, BAR_TIME_KEY, &self.bar.at)
+    }
+
+    /// Takes in the other copy. Where neither side has an edit time, this side stays as it is.
+    fn merge(&mut self, mut other: Self, now: i64) {
+        for (key, at) in other.deleted {
+            let mine = self.deleted.entry(key).or_default();
+            *mine = at.max(*mine);
+        }
+        self.deleted.retain(|_, at| *at > now - KEEP_DELETIONS_MS);
+
+        for theirs in other.folders {
+            match self.folders.iter_mut().find(|f| f.id == theirs.id) {
+                Some(mine) if theirs.edited_at > mine.edited_at => {
+                    mine.name = theirs.name;
+                    mine.edited_at = theirs.edited_at;
+                }
+                Some(_) => {}
+                None if theirs.id.is_empty() => {}
+                None => self.folders.push(theirs),
+            }
+        }
+
+        for mut theirs in other.bookmarks {
+            // Synced data is remote input: no javascript:, file: or neura: bookmarks.
+            if theirs.id.is_empty() || !is_valid_url(&theirs.url) {
+                continue;
+            }
+            theirs.favicon = theirs.favicon.filter(|url| is_valid_url(url));
+            let same_id = self.bookmarks.iter().position(|b| b.id == theirs.id);
+            let found = same_id.or_else(|| self.bookmarks.iter().position(|b| b.url == theirs.url));
+            let Some(found) = found else {
+                self.bookmarks.push(theirs);
+                continue;
+            };
+            let mine = &mut self.bookmarks[found];
+            if mine.url != theirs.url {
+                continue;
+            }
+            if theirs.edited_at > mine.edited_at {
+                mine.title = theirs.title;
+                mine.folder_id = theirs.folder_id;
+                mine.icon_only = theirs.icon_only;
+                mine.edited_at = theirs.edited_at;
+            }
+            if mine.favicon.is_none() {
+                mine.favicon = theirs.favicon;
+            }
+            // Bookmarked on two devices apart: both settle on one id, as the bar order needs it.
+            if mine.id != theirs.id {
+                let (keep, old) = if mine.id < theirs.id {
+                    (mine.id.clone(), theirs.id)
+                } else {
+                    (theirs.id, mine.id.clone())
+                };
+                mine.id = keep.clone();
+                for entry in self.bar.order.iter_mut().chain(&mut other.bar.order) {
+                    if entry.id == old {
+                        entry.id = keep.clone();
+                    }
+                }
+            }
+        }
+
+        let deleted = &self.deleted;
+        let alive = |key: &str, created: i64, edited: i64| {
+            deleted.get(key).is_none_or(|at| created.max(edited) > *at)
+        };
+        self.folders
+            .retain(|f| alive(&f.id, f.created_at, f.edited_at));
+        self.bookmarks
+            .retain(|b| alive(&bookmark_key(&b.url), b.created_at, b.edited_at));
+        let folders: HashSet<&str> = self.folders.iter().map(|f| f.id.as_str()).collect();
+        for b in &mut self.bookmarks {
+            if b.folder_id
+                .as_ref()
+                .is_some_and(|id| !folders.contains(id.as_str()))
+            {
+                b.folder_id = None;
+            }
+        }
+        if other.bar.at > self.bar.at {
+            self.bar = other.bar;
+        }
+    }
+
+    fn json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+/// Stands for a deleted bookmark without keeping its address.
+pub fn bookmark_key(url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(url.as_bytes()))
+}
+
+/// This device's bookmarks as they go to the cloud, before `merge_bookmarks`.
+pub fn bookmarks_json(conn: &Connection) -> Result<String> {
+    Ok(Bookmarks::load(conn)?.json())
+}
+
+/// What to upload: this device's copy with whatever is newer in the cloud.
+pub fn merge_bookmarks(local: &str, cloud: &str) -> String {
+    let mut merged = Bookmarks::parse(local);
+    merged.merge(
+        Bookmarks::parse(cloud),
+        chrono::Utc::now().timestamp_millis(),
+    );
+    merged.json()
+}
+
+pub fn apply_bookmarks(conn: &Connection, cloud: &str) -> Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let mut merged = Bookmarks::load(&tx)?;
+    let before = merged.json();
+    merged.merge(
+        Bookmarks::parse(cloud),
+        chrono::Utc::now().timestamp_millis(),
+    );
+    if merged.json() != before {
+        merged.save(&tx)?;
+    }
+    Ok(tx.commit()?)
+}
+
+pub fn save_bar_order(conn: &Connection, order: &[BarOrderRef]) -> Result<()> {
+    let last: i64 = settings_store::get(conn, BAR_TIME_KEY)?.unwrap_or(0);
+    settings_store::set(conn, BAR_KEY, &order)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    settings_store::set(conn, BAR_TIME_KEY, &now.max(last + 1))
+}
+
+/// Deletions and the bar order belong to one account. Without this, signing in to another one
+/// would delete its bookmarks and history too.
+pub fn use_account(conn: &Connection, uid: &str) -> Result<()> {
+    if settings_store::get::<String>(conn, ACCOUNT_KEY)?.as_deref() == Some(uid) {
+        return Ok(());
+    }
+    conn.execute_batch("DELETE FROM bookmark_deletions; DELETE FROM history_deletions;")?;
+    settings_store::delete(conn, BAR_TIME_KEY)?;
+    settings_store::set(conn, ACCOUNT_KEY, &uid)
+}
+
+/// A deletion is a span of time, from the first moment up to but not including the second. It says
+/// nothing about which pages were deleted.
+type Span = (i64, i64);
+
+#[derive(Default)]
+struct History {
+    entries: Vec<HistoryEntry>,
+    deleted: Vec<Span>,
+}
+
+impl History {
+    fn parse(json: &str) -> Self {
+        let v: Value = serde_json::from_str(json).unwrap_or_default();
+        let span = |line: &Value| Some((line["visited_at"].as_i64()?, line["until"].as_i64()?));
+        Self {
+            entries: list(&v),
+            deleted: v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(span)
+                .collect(),
+        }
+    }
+
+    fn json(&self) -> String {
+        let entries = self.entries.iter().map(|e| json!(e));
+        let deleted = self.deleted.iter().map(
+            |(from, until)| json!({"id": 0, "url": "", "title": "", "visited_at": from, "until": until}),
+        );
+        Value::from_iter(entries.chain(deleted)).to_string()
+    }
+
+    fn merge(&mut self, other: Self, now: i64) {
+        let theirs = other.deleted.into_iter();
+        // A clock that runs ahead must not delete what is visited later.
+        self.deleted
+            .extend(theirs.map(|(from, until)| (from, until.min(now + 1))));
+        self.deleted = join_spans(std::mem::take(&mut self.deleted));
+        let mut seen: HashSet<(String, i64)> = self
+            .entries
+            .iter()
+            .map(|e| (e.url.clone(), e.visited_at))
+            .collect();
+        self.entries.extend(
+            other
+                .entries
+                .into_iter()
+                .filter(|e| is_valid_url(&e.url) && seen.insert((e.url.clone(), e.visited_at))),
+        );
+        let deleted = &self.deleted;
+        self.entries.retain(|e| {
+            let gone = |(from, until): &Span| (*from..*until).contains(&e.visited_at);
+            !deleted.iter().any(gone)
+        });
+        self.entries
+            .sort_by_key(|e| std::cmp::Reverse(e.visited_at));
+    }
+}
+
+fn join_spans(mut spans: Vec<Span>) -> Vec<Span> {
+    spans.retain(|(from, until)| from < until);
+    spans.sort_unstable();
+    let mut joined: Vec<Span> = Vec::new();
+    for (from, until) in spans {
+        match joined.last_mut() {
+            Some(last) if from <= last.1 => last.1 = last.1.max(until),
+            _ => joined.push((from, until)),
+        }
+    }
+    // Lets go of the oldest single visits first. Whole days and "clear all" stay.
+    let mut extra = joined.len().saturating_sub(MAX_HISTORY_DELETIONS);
+    joined.retain(|(from, until)| {
+        let drop = extra > 0 && until - from == 1;
+        extra -= usize::from(drop);
+        !drop
+    });
+    joined
+}
+
+fn history_deletions(conn: &Connection) -> Result<Vec<Span>> {
+    let mut stmt = conn.prepare("SELECT start_ms, end_ms FROM history_deletions")?;
+    let spans = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(spans.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Remembers that the visits from `start` up to `end` were deleted here.
+pub fn note_history_deleted(conn: &Connection, start: i64, end: i64) -> Result<()> {
+    // "Today" ends at midnight, but later visits of today are not deleted.
+    let end = end.min(chrono::Utc::now().timestamp_millis() + 1);
+    if start < end {
+        conn.execute(
+            "INSERT OR IGNORE INTO history_deletions(start_ms, end_ms) VALUES(?1,?2)",
+            params![start, end],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn history_json(conn: &Connection) -> Result<String> {
+    let history = History {
+        entries: repositories::list_history(conn, UPLOADED_HISTORY)?,
+        deleted: join_spans(history_deletions(conn)?),
+    };
+    Ok(history.json())
+}
+
+pub fn merge_history(local: &str, cloud: &str) -> String {
+    let mut merged = History::parse(local);
+    merged.entries.retain(|e| !e.url.is_empty());
+    merged.merge(History::parse(cloud), chrono::Utc::now().timestamp_millis());
+    merged.entries.truncate(UPLOADED_HISTORY);
+    merged.json()
+}
+
+/// Returns the addresses whose visits another device deleted.
+pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
+    // All in one transaction: a commit per row froze the window for seconds.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let entries = repositories::list_history(&tx, HISTORY_LIMIT as usize)?;
+    let known: HashSet<(String, i64)> = entries
+        .iter()
+        .map(|e| (e.url.clone(), e.visited_at))
+        .collect();
+    let mut merged = History {
+        entries,
+        deleted: history_deletions(&tx)?,
+    };
+    merged.merge(History::parse(cloud), chrono::Utc::now().timestamp_millis());
+    let mut gone = Vec::new();
+    tx.execute("DELETE FROM history_deletions", [])?;
+    for (start, end) in &merged.deleted {
+        gone.extend(repositories::delete_history_range(&tx, *start, *end)?);
+        tx.execute(
+            "INSERT INTO history_deletions(start_ms, end_ms) VALUES(?1,?2)",
+            params![start, end],
+        )?;
+    }
+    let mut inserted = 0;
+    for e in merged.entries.iter().take(HISTORY_LIMIT as usize) {
+        if known.contains(&(e.url.clone(), e.visited_at)) {
+            continue;
+        }
+        inserted += tx.execute(
+            "INSERT INTO history(url, title, workspace_id, visited_at) VALUES(?1,?2,?3,?4)",
+            params![e.url, e.title, e.workspace_id, e.visited_at],
+        )?;
+    }
+    if inserted > 0 {
+        tx.execute(
+            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY visited_at DESC LIMIT ?1)",
+            [HISTORY_LIMIT],
+        )?;
+    }
+    tx.commit()?;
+    tracing::info!(target: "ventus::sync", inserted, deleted = gone.len(), "cloud history merged");
+    Ok(gone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use repositories::*;
+
+    /// Two devices and what is in the cloud.
+    struct Device(Connection);
+
+    impl Device {
+        fn new() -> Self {
+            let conn = crate::storage::database::in_memory().unwrap();
+            crate::storage::migrations::run(&conn).unwrap();
+            use_account(&conn, "me").unwrap();
+            Self(conn)
+        }
+        fn upload(&self, cloud: &mut (String, String)) {
+            cloud.0 = merge_bookmarks(&bookmarks_json(&self.0).unwrap(), &cloud.0);
+            cloud.1 = merge_history(&history_json(&self.0).unwrap(), &cloud.1);
+        }
+        /// What a launch does.
+        fn sync(&self, cloud: &mut (String, String)) {
+            apply_bookmarks(&self.0, &cloud.0).unwrap();
+            apply_history(&self.0, &cloud.1).unwrap();
+            self.upload(cloud);
+        }
+        fn add(&self, url: &str) -> String {
+            add_bookmark(&self.0, url, url, None, None).unwrap().id
+        }
+        fn titles(&self) -> Vec<(String, Option<String>)> {
+            let all = list_bookmarks(&self.0).unwrap().into_iter();
+            all.map(|b| (b.title, b.folder_id)).collect()
+        }
+        fn bar(&self) -> Vec<String> {
+            let order: Vec<BarOrderRef> = settings_store::get(&self.0, BAR_KEY).unwrap().unwrap();
+            order.into_iter().map(|e| e.id).collect()
+        }
+        fn visit(&self, url: &str, at: i64) {
+            self.0
+                .execute(
+                    "INSERT INTO history(url, title, visited_at) VALUES(?1, 't', ?2)",
+                    params![url, at],
+                )
+                .unwrap();
+        }
+        fn visits(&self) -> Vec<String> {
+            let all = list_history(&self.0, 100).unwrap().into_iter();
+            all.map(|e| e.url).collect()
+        }
+    }
+
+    fn cloud() -> (String, String) {
+        (String::new(), String::new())
+    }
+
+    fn entry(id: &str, folder: bool) -> BarOrderRef {
+        BarOrderRef {
+            id: id.into(),
+            folder,
+        }
+    }
+
+    fn wait() {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+
+    #[test]
+    fn renames_and_moves_reach_a_device_that_has_the_bookmark() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let (one, two) = (a.add("https://one.test/"), a.add("https://two.test/"));
+        a.sync(&mut c);
+        b.sync(&mut c);
+        // Both change something, and B uploads without having seen A's change.
+        rename_bookmark(&a.0, &one, "Renamed").unwrap();
+        let folder = add_bookmark_folder(&a.0, "Work").unwrap().id;
+        set_bookmark_folder(&a.0, &one, Some(&folder)).unwrap();
+        save_bar_order(&a.0, &[entry(&two, false), entry(&folder, true)]).unwrap();
+        a.upload(&mut c);
+        rename_bookmark(&b.0, &two, "Second").unwrap();
+        b.upload(&mut c);
+        for device in [&a, &b] {
+            device.sync(&mut c);
+            let mut titles = device.titles();
+            titles.sort();
+            assert_eq!(
+                titles,
+                [
+                    ("Renamed".into(), Some(folder.clone())),
+                    ("Second".into(), None)
+                ]
+            );
+            assert_eq!(device.bar(), [two.clone(), folder.clone()]);
+        }
+        wait();
+        rename_bookmark_folder(&b.0, &folder, "Home").unwrap();
+        b.upload(&mut c);
+        a.sync(&mut c);
+        assert_eq!(list_bookmark_folders(&a.0).unwrap()[0].name, "Home");
+    }
+
+    #[test]
+    fn deleted_items_stay_deleted() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let one = a.add("https://one.test/");
+        a.add("https://two.test/");
+        let folder = add_bookmark_folder(&a.0, "Work").unwrap().id;
+        set_bookmark_folder(&a.0, &one, Some(&folder)).unwrap();
+        a.sync(&mut c);
+        b.sync(&mut c);
+        wait();
+        delete_bookmark_folder(&a.0, &folder).unwrap();
+        remove_bookmark_by_url(&a.0, "https://two.test/").unwrap();
+        a.upload(&mut c);
+        assert!(
+            !c.0.contains("two.test"),
+            "the marker must not name the page"
+        );
+        // B still has everything, uploads first, and only then looks.
+        b.upload(&mut c);
+        for device in [&a, &b, &a] {
+            device.sync(&mut c);
+            assert_eq!(device.titles(), [("https://one.test/".into(), None)]);
+            assert!(list_bookmark_folders(&device.0).unwrap().is_empty());
+        }
+        // Bookmarked again: that is newer than the marker.
+        b.add("https://two.test/");
+        b.upload(&mut c);
+        a.sync(&mut c);
+        assert_eq!(a.titles().len(), 2);
+    }
+
+    #[test]
+    fn an_older_ventus_cannot_undo_deletes_or_renames() {
+        let (a, mut c) = (Device::new(), cloud());
+        let one = a.add("https://one.test/");
+        a.add("https://two.test/");
+        a.upload(&mut c);
+        // What the old version keeps of it: no edit times, no markers.
+        let mut old: Value = serde_json::from_str(&c.0).unwrap();
+        old.as_object_mut().unwrap().remove("deleted");
+        old.as_object_mut().unwrap().remove("bar");
+        for b in old["bookmarks"].as_array_mut().unwrap() {
+            b.as_object_mut().unwrap().remove("edited_at");
+        }
+        wait();
+        rename_bookmark(&a.0, &one, "Renamed").unwrap();
+        remove_bookmark_by_url(&a.0, "https://two.test/").unwrap();
+        c.0 = old.to_string();
+        a.sync(&mut c);
+        assert_eq!(a.titles(), [("Renamed".into(), None)]);
+    }
+
+    #[test]
+    fn a_page_bookmarked_on_both_devices_becomes_one() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let (x, y) = (a.add("https://one.test/"), b.add("https://one.test/"));
+        let two = b.add("https://two.test/");
+        save_bar_order(&b.0, &[entry(&two, false), entry(&y, false)]).unwrap();
+        a.sync(&mut c);
+        b.sync(&mut c);
+        a.sync(&mut c);
+        for device in [&a, &b] {
+            assert_eq!(device.titles().len(), 2);
+            assert_eq!(device.bar(), [two.clone(), x.clone().min(y.clone())]);
+        }
+    }
+
+    #[test]
+    fn removing_one_of_two_equal_bookmarks_keeps_the_other() {
+        let (a, mut c) = (Device::new(), cloud());
+        let first = a.add("https://one.test/");
+        a.add("https://one.test/");
+        a.sync(&mut c);
+        remove_bookmark(&a.0, &first).unwrap();
+        a.sync(&mut c);
+        assert_eq!(a.titles().len(), 1);
+    }
+
+    #[test]
+    fn deleted_history_stays_deleted_and_later_visits_stay() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let now = chrono::Utc::now().timestamp_millis();
+        a.visit("https://old.test/", now - 9000);
+        a.visit("https://one.test/", now - 5000);
+        a.visit("https://two.test/", now - 4000);
+        a.sync(&mut c);
+        b.sync(&mut c);
+        b.visit("https://b.test/", now - 1000);
+        let one = list_history(&a.0, 9).unwrap()[1].id;
+        assert_eq!(
+            delete_history_entry(&a.0, one).unwrap().as_deref(),
+            Some("https://one.test/")
+        );
+        a.upload(&mut c);
+        assert!(!c.1.contains("one.test"));
+        // B uploads its old copy first.
+        b.upload(&mut c);
+        for device in [&a, &b] {
+            device.sync(&mut c);
+            assert_eq!(
+                device.visits(),
+                ["https://b.test/", "https://two.test/", "https://old.test/"]
+            );
+        }
+        // "Today" runs until midnight. A page opened after deleting it is kept.
+        delete_history_range(&a.0, now - 4500, now + 80_000_000).unwrap();
+        note_history_deleted(&a.0, now - 4500, now + 80_000_000).unwrap();
+        a.upload(&mut c);
+        wait();
+        b.visit("https://later.test/", chrono::Utc::now().timestamp_millis());
+        b.sync(&mut c);
+        assert_eq!(b.visits(), ["https://later.test/", "https://old.test/"]);
+        clear_history(&b.0).unwrap();
+        wait();
+        a.visit("https://new.test/", chrono::Utc::now().timestamp_millis());
+        b.upload(&mut c);
+        a.sync(&mut c);
+        assert_eq!(a.visits(), ["https://new.test/"]);
+    }
+
+    #[test]
+    fn an_older_ventus_skips_the_history_markers() {
+        let a = Device::new();
+        a.visit("https://one.test/", 5);
+        clear_history(&a.0).unwrap();
+        let entries: Vec<HistoryEntry> =
+            serde_json::from_str(&history_json(&a.0).unwrap()).unwrap();
+        assert!(entries.len() == 1 && !is_valid_url(&entries[0].url));
+    }
+
+    #[test]
+    fn deletions_do_not_follow_into_another_account() {
+        let a = Device::new();
+        a.add("https://one.test/");
+        a.visit("https://one.test/", 5);
+        remove_bookmark_by_url(&a.0, "https://one.test/").unwrap();
+        clear_history(&a.0).unwrap();
+        use_account(&a.0, "me").unwrap();
+        assert_eq!(Bookmarks::load(&a.0).unwrap().deleted.len(), 1);
+        use_account(&a.0, "someone else").unwrap();
+        assert!(Bookmarks::load(&a.0).unwrap().deleted.is_empty());
+        assert!(history_deletions(&a.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn unsafe_addresses_from_the_cloud_are_left_out() {
+        let a = Device::new();
+        let bad = json!({"bookmarks": [
+            {"id":"1","url":"javascript:alert(1)","title":"x","position":0,"created_at":1},
+            {"id":"2","url":"https://ok.test/","title":"ok","favicon":"file:///c:/x","position":0,"created_at":1},
+            {"id":"3"}]});
+        apply_bookmarks(&a.0, &bad.to_string()).unwrap();
+        let all = list_bookmarks(&a.0).unwrap();
+        assert!(all.len() == 1 && all[0].favicon.is_none());
+        apply_bookmarks(&a.0, "not json").unwrap();
+        assert_eq!(a.titles().len(), 1);
+    }
+
+    #[test]
+    fn deleted_spans_are_joined_and_limited() {
+        assert_eq!(
+            join_spans(vec![(5, 9), (1, 3), (3, 4), (6, 7), (8, 8)]),
+            [(1, 4), (5, 9)]
+        );
+        let mut many: Vec<Span> = (0..600).map(|n| (1000 + n * 2, 1001 + n * 2)).collect();
+        many.push((0, 900));
+        let kept = join_spans(many);
+        assert_eq!(kept.len(), MAX_HISTORY_DELETIONS);
+        assert_eq!(kept[0], (0, 900));
+    }
+}

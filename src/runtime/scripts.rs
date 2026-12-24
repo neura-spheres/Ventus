@@ -1269,7 +1269,9 @@ const SIDEBAR_FROST_SCRIPT: &str = r#"async (show, px, tone) => {
   }
   el.raises = 0;
   el.px = px;
-  el.style.cssText = 'all:initial!important;display:block!important;position:fixed!important;inset:0 auto 0 0!important;'
+  // Some sites (Tokopedia) replace popovers with their own, which never reach the top layer. There
+  // the z-index keeps the strip above sticky headers; only a real modal dialog still covers it.
+  el.style.cssText = 'all:initial!important;display:block!important;position:fixed!important;inset:0 auto 0 0!important;z-index:2147483647!important;'
     + 'height:auto!important;pointer-events:none!important;'
     + 'backdrop-filter:blur(22px) saturate(160%) ' + tone + '!important';
   el.fit();

@@ -14,7 +14,7 @@ use crate::config::{
     clean_toolbar_buttons, valid_site_permission_key, valid_site_permission_value, AppSettings,
     SecureDnsMode, SecureDnsProvider, SitePermissions,
 };
-use crate::storage::{keychain, passwords, repositories, settings_store};
+use crate::storage::{cloud_merge, keychain, passwords, repositories, settings_store};
 use crate::ui::events::{AppEvent, ChromeCommand, PageTextEdit};
 
 const WEB_ERROR_UNKNOWN: i32 = 0;
@@ -723,7 +723,7 @@ impl AppState {
             },
         );
 
-        let _ = settings_store::set(&self.conn, "bookmark_bar_order", &order);
+        let _ = cloud_merge::save_bar_order(&self.conn, &order);
         self.bookmark_bar_order = order;
     }
 
@@ -2020,7 +2020,7 @@ pub fn handle_chrome_command(
             None
         }
         ChromeCommand::SetBarOrder { order } => {
-            let _ = settings_store::set(&state.conn, "bookmark_bar_order", &order);
+            let _ = cloud_merge::save_bar_order(&state.conn, &order);
             state.bookmark_bar_order = order;
             state.push_state_to_chrome(chrome);
             None
@@ -2033,9 +2033,7 @@ pub fn handle_chrome_command(
             None
         }
         ChromeCommand::BookmarkRemoveById { id } => {
-            let _ = state
-                .conn
-                .execute("DELETE FROM bookmarks WHERE id = ?1", [&id]);
+            let _ = repositories::remove_bookmark(&state.conn, &id);
             state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
             state.cached_bookmark_folders =
                 repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
@@ -3264,6 +3262,7 @@ fn delete_browsing_history_entry(state: &mut AppState, id: i64) {
 
 fn delete_browsing_history_range(state: &mut AppState, start: i64, end: i64) {
     let deleted = repositories::delete_history_range(&state.conn, start, end).unwrap_or_default();
+    let _ = cloud_merge::note_history_deleted(&state.conn, start, end);
     crate::browser::omnibox::prune_learned_urls(&state.conn, &deleted);
     if !deleted.is_empty() {
         let deleted_set: std::collections::HashSet<&str> =
@@ -6781,6 +6780,9 @@ pub fn handle_app_event_inner(
                 "auth applied"
             );
             state.persist_session(&session, &profile);
+            if let Err(error) = cloud_merge::use_account(&state.conn, &session.uid) {
+                tracing::warn!(target: "ventus::sync", %error, "sync account not saved");
+            }
             state.auth = Some(session);
             state.user_profile = Some(profile);
             state.push_account(chrome);
@@ -6820,10 +6822,17 @@ pub fn handle_app_event_inner(
                 "cloud sync pulled"
             );
             if let Some(b) = bookmarks {
-                merge_cloud_bookmarks(state, &b);
+                if let Err(error) = cloud_merge::apply_bookmarks(&state.conn, &b) {
+                    tracing::warn!(target: "ventus::sync", %error, "bookmarks not merged");
+                }
             }
             if let Some(h) = history {
-                merge_cloud_history(state, &h);
+                match cloud_merge::apply_history(&state.conn, &h) {
+                    Ok(gone) => crate::browser::omnibox::prune_learned_urls(&state.conn, &gone),
+                    Err(error) => {
+                        tracing::warn!(target: "ventus::sync", %error, "history not merged")
+                    }
+                }
             }
             let settings_applied = settings
                 .as_deref()
@@ -6831,6 +6840,10 @@ pub fn handle_app_event_inner(
             state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
             state.cached_bookmark_folders =
                 repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
+            state.bookmark_bar_order = settings_store::get(&state.conn, "bookmark_bar_order")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
             state.push_state_to_chrome(chrome);
             if settings_applied {
@@ -6841,123 +6854,6 @@ pub fn handle_app_event_inner(
         }
         _ => None,
     }
-}
-
-fn merge_cloud_bookmarks(state: &AppState, blob: &str) {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(blob) else {
-        return;
-    };
-    let have_folders: std::collections::HashSet<String> =
-        repositories::list_bookmark_folders(&state.conn)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|f| f.id)
-            .collect();
-    let have_urls: std::collections::HashSet<String> = repositories::list_bookmarks(&state.conn)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|b| b.url)
-        .collect();
-    // One transaction for the whole merge — same per-row-autocommit cost as history, just at a
-    // smaller scale.
-    let Ok(tx) = state.conn.unchecked_transaction() else {
-        return;
-    };
-    if let Some(folders) = v["folders"].as_array() {
-        for f in folders {
-            let id = f["id"].as_str().unwrap_or_default();
-            if id.is_empty() || have_folders.contains(id) {
-                continue;
-            }
-            let _ = tx.execute(
-                "INSERT OR IGNORE INTO bookmark_folders(id, name, parent_id, position, created_at) VALUES(?1,?2,?3,?4,?5)",
-                rusqlite::params![
-                    id,
-                    f["name"].as_str().unwrap_or("Folder"),
-                    f["parent_id"].as_str(),
-                    f["position"].as_i64().unwrap_or(0),
-                    f["created_at"].as_i64().unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
-                ],
-            );
-        }
-    }
-    if let Some(items) = v["bookmarks"].as_array() {
-        for b in items {
-            let url = b["url"].as_str().unwrap_or_default();
-            // Synced data is remote input: no javascript:, file: or neura: bookmarks.
-            if !crate::utils::url::is_valid_url(url) || have_urls.contains(url) {
-                continue;
-            }
-            let id = b["id"]
-                .as_str()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let favicon = b["favicon"]
-                .as_str()
-                .filter(|url| url.starts_with("http://") || url.starts_with("https://"));
-            let _ = tx.execute(
-                "INSERT OR IGNORE INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, icon_only) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                rusqlite::params![
-                    id,
-                    url,
-                    b["title"].as_str().unwrap_or(url),
-                    favicon,
-                    b["folder_id"].as_str(),
-                    b["position"].as_i64().unwrap_or(0),
-                    b["created_at"].as_i64().unwrap_or_else(|| chrono::Utc::now().timestamp_millis()),
-                    b["icon_only"].as_bool().unwrap_or(false),
-                ],
-            );
-        }
-    }
-    let _ = tx.commit();
-}
-
-fn merge_cloud_history(state: &AppState, blob: &str) {
-    let Ok(mut items) = serde_json::from_str::<Vec<repositories::HistoryEntry>>(blob) else {
-        return;
-    };
-    if items.is_empty() {
-        return;
-    }
-    // Local history is capped at HISTORY_LIMIT rows, so only the newest HISTORY_LIMIT cloud
-    // entries can ever survive the trim below. The cloud blob, however, can grow into the tens
-    // of thousands — feeding the whole thing in meant inserting ~24k rows and then immediately
-    // deleting them again on EVERY sync, as thousands of separate auto-committed INSERTs on the
-    // UI thread. That is the multi-second "everything is unresponsive after restore" stall.
-    // Keep only the newest HISTORY_LIMIT, dedup against the full local table, and apply the
-    // genuinely-missing rows in ONE transaction (≈100x fewer fsyncs; usually near-zero work
-    // once local and cloud agree).
-    items.sort_by(|a, b| b.visited_at.cmp(&a.visited_at));
-    items.truncate(repositories::HISTORY_LIMIT as usize);
-    let mut have: std::collections::HashSet<(String, i64)> =
-        repositories::list_history(&state.conn, repositories::HISTORY_LIMIT as usize)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| (e.url, e.visited_at))
-            .collect();
-    let Ok(tx) = state.conn.unchecked_transaction() else {
-        return;
-    };
-    let mut inserted = 0usize;
-    for e in items {
-        if !crate::utils::url::is_valid_url(&e.url) || !have.insert((e.url.clone(), e.visited_at)) {
-            continue;
-        }
-        let _ = tx.execute(
-            "INSERT INTO history(url, title, workspace_id, visited_at) VALUES(?1,?2,?3,?4)",
-            rusqlite::params![e.url, e.title, e.workspace_id, e.visited_at],
-        );
-        inserted += 1;
-    }
-    if inserted > 0 {
-        let _ = tx.execute(
-            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY visited_at DESC LIMIT ?1)",
-            rusqlite::params![repositories::HISTORY_LIMIT],
-        );
-    }
-    let _ = tx.commit();
-    tracing::info!(target: "ventus::sync", inserted, "merge_cloud_history applied");
 }
 
 fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {

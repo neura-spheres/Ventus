@@ -218,7 +218,7 @@ async fn connect() -> Result<Halves, String> {
             Err(_) => {
                 return Err(
                     "Could not reach Ventus. Check that it is open, that \"Let AI apps \
-                            control Ventus\" is on, and that this app has the current key."
+                            use Ventus\" is on, and that this app has the current key."
                         .into(),
                 )
             }

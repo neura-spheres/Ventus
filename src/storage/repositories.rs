@@ -1,3 +1,4 @@
+use super::cloud_merge::{bookmark_key, note_history_deleted};
 use crate::browser::{
     downloads::{Download, DownloadStatus},
     search_engine::SearchEngine,
@@ -393,7 +394,22 @@ pub struct Bookmark {
     pub folder_id: Option<String>,
     pub position: i32,
     pub created_at: i64,
+    #[serde(default)]
     pub icon_only: bool,
+    #[serde(default)]
+    pub edited_at: i64,
+}
+
+fn edit_time() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn note_bookmark_deleted(conn: &Connection, key: &str, last_change: i64) -> Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO bookmark_deletions(key, deleted_at) VALUES(?1,?2)",
+        params![key, edit_time().max(last_change)],
+    )?;
+    Ok(())
 }
 
 pub fn add_bookmark(
@@ -414,9 +430,18 @@ pub fn add_bookmark(
             |r| r.get(0),
         )
         .unwrap_or(0);
+    // Newer than its own deletion, even if that came from a device whose clock runs ahead.
+    let edited_at: i64 = conn
+        .query_row(
+            "SELECT deleted_at + 1 FROM bookmark_deletions WHERE key = ?1",
+            [bookmark_key(url)],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
     conn.execute(
-        "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![id, url, title, favicon, folder_id, position, now],
+        "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, edited_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        params![id, url, title, favicon, folder_id, position, now, edited_at],
     )?;
     Ok(Bookmark {
         id,
@@ -427,6 +452,7 @@ pub fn add_bookmark(
         position,
         created_at: now,
         icon_only: false,
+        edited_at,
     })
 }
 
@@ -447,22 +473,41 @@ pub fn set_bookmark_favicon_for_url(
 
 pub fn rename_bookmark(conn: &Connection, id: &str, title: &str) -> Result<()> {
     conn.execute(
-        "UPDATE bookmarks SET title = ?1 WHERE id = ?2",
-        params![title, id],
+        "UPDATE bookmarks SET title = ?1, edited_at = MAX(edited_at + 1, ?3) WHERE id = ?2",
+        params![title, id, edit_time()],
     )?;
     Ok(())
 }
 
 pub fn set_bookmark_icon_only(conn: &Connection, id: &str, icon_only: bool) -> Result<()> {
     conn.execute(
-        "UPDATE bookmarks SET icon_only = ?1 WHERE id = ?2",
-        params![icon_only, id],
+        "UPDATE bookmarks SET icon_only = ?1, edited_at = MAX(edited_at + 1, ?3) WHERE id = ?2",
+        params![icon_only, id, edit_time()],
     )?;
     Ok(())
 }
 
 pub fn remove_bookmark_by_url(conn: &Connection, url: &str) -> Result<()> {
-    conn.execute("DELETE FROM bookmarks WHERE url = ?1", [url])?;
+    let ids = conn
+        .prepare_cached("SELECT id FROM bookmarks WHERE url = ?1")?
+        .query_map([url], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    ids.iter().try_for_each(|id| remove_bookmark(conn, id))
+}
+
+pub fn remove_bookmark(conn: &Connection, id: &str) -> Result<()> {
+    let removed: Option<(String, i64)> = conn
+        .query_row(
+            "DELETE FROM bookmarks WHERE id = ?1 RETURNING url, MAX(created_at, edited_at)",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((url, last_change)) = removed {
+        if !is_bookmarked(conn, &url)? {
+            note_bookmark_deleted(conn, &bookmark_key(&url), last_change)?;
+        }
+    }
     Ok(())
 }
 
@@ -496,7 +541,7 @@ pub fn is_bookmarked(conn: &Connection, url: &str) -> Result<bool> {
 
 pub fn list_bookmarks(conn: &Connection) -> Result<Vec<Bookmark>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, url, title, favicon, folder_id, position, created_at, icon_only FROM bookmarks ORDER BY position ASC, created_at DESC",
+        "SELECT id, url, title, favicon, folder_id, position, created_at, icon_only, edited_at FROM bookmarks ORDER BY position ASC, created_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(Bookmark {
@@ -508,6 +553,7 @@ pub fn list_bookmarks(conn: &Connection) -> Result<Vec<Bookmark>> {
             position: row.get(5)?,
             created_at: row.get(6)?,
             icon_only: row.get(7)?,
+            edited_at: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -516,7 +562,7 @@ pub fn list_bookmarks(conn: &Connection) -> Result<Vec<Bookmark>> {
 pub fn search_bookmarks(conn: &Connection, q: &str) -> Result<Vec<Bookmark>> {
     let pattern = format!("%{}%", q);
     let mut stmt = conn.prepare(
-        "SELECT id, url, title, favicon, folder_id, position, created_at, icon_only FROM bookmarks WHERE title LIKE ?1 OR url LIKE ?1 ORDER BY position ASC, created_at DESC LIMIT 50"
+        "SELECT id, url, title, favicon, folder_id, position, created_at, icon_only, edited_at FROM bookmarks WHERE title LIKE ?1 OR url LIKE ?1 ORDER BY position ASC, created_at DESC LIMIT 50"
     )?;
     let rows = stmt.query_map([&pattern], |row| {
         Ok(Bookmark {
@@ -528,6 +574,7 @@ pub fn search_bookmarks(conn: &Connection, q: &str) -> Result<Vec<Bookmark>> {
             position: row.get(5)?,
             created_at: row.get(6)?,
             icon_only: row.get(7)?,
+            edited_at: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -540,6 +587,8 @@ pub struct BookmarkFolder {
     pub parent_id: Option<String>,
     pub position: i32,
     pub created_at: i64,
+    #[serde(default)]
+    pub edited_at: i64,
 }
 
 pub fn add_bookmark_folder(conn: &Connection, name: &str) -> Result<BookmarkFolder> {
@@ -562,12 +611,13 @@ pub fn add_bookmark_folder(conn: &Connection, name: &str) -> Result<BookmarkFold
         parent_id: None,
         position,
         created_at: now,
+        edited_at: 0,
     })
 }
 
 pub fn list_bookmark_folders(conn: &Connection) -> Result<Vec<BookmarkFolder>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, parent_id, position, created_at FROM bookmark_folders ORDER BY position ASC, created_at DESC",
+        "SELECT id, name, parent_id, position, created_at, edited_at FROM bookmark_folders ORDER BY position ASC, created_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(BookmarkFolder {
@@ -576,6 +626,7 @@ pub fn list_bookmark_folders(conn: &Connection) -> Result<Vec<BookmarkFolder>> {
             parent_id: row.get(2)?,
             position: row.get(3)?,
             created_at: row.get(4)?,
+            edited_at: row.get(5)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -587,8 +638,8 @@ pub fn set_bookmark_folder(
     folder_id: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE bookmarks SET folder_id = ?1 WHERE id = ?2",
-        params![folder_id, bookmark_id],
+        "UPDATE bookmarks SET folder_id = ?1, edited_at = MAX(edited_at + 1, ?3) WHERE id = ?2",
+        params![folder_id, bookmark_id, edit_time()],
     )?;
     Ok(())
 }
@@ -598,14 +649,20 @@ pub fn delete_bookmark_folder(conn: &Connection, id: &str) -> Result<()> {
         "UPDATE bookmarks SET folder_id = NULL WHERE folder_id = ?1",
         [id],
     )?;
-    conn.execute("DELETE FROM bookmark_folders WHERE id = ?1", [id])?;
-    Ok(())
+    let last_change: Option<i64> = conn
+        .query_row(
+            "DELETE FROM bookmark_folders WHERE id = ?1 RETURNING MAX(created_at, edited_at)",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    last_change.map_or(Ok(()), |at| note_bookmark_deleted(conn, id, at))
 }
 
 pub fn rename_bookmark_folder(conn: &Connection, id: &str, name: &str) -> Result<()> {
     conn.execute(
-        "UPDATE bookmark_folders SET name = ?1 WHERE id = ?2",
-        params![name, id],
+        "UPDATE bookmark_folders SET name = ?1, edited_at = MAX(edited_at + 1, ?3) WHERE id = ?2",
+        params![name, id, edit_time()],
     )?;
     Ok(())
 }
@@ -1083,17 +1140,22 @@ pub fn history_stats(conn: &Connection, url: &str) -> Result<Option<HistoryCandi
 
 pub fn clear_history(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM history", [])?;
-    Ok(())
+    note_history_deleted(conn, 0, i64::MAX)
 }
 
 pub fn delete_history_entry(conn: &Connection, id: i64) -> Result<Option<String>> {
-    Ok(conn
+    let deleted: Option<(String, i64)> = conn
         .query_row(
-            "DELETE FROM history WHERE id = ?1 RETURNING url",
+            "DELETE FROM history WHERE id = ?1 RETURNING url, visited_at",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
-        .optional()?)
+        .optional()?;
+    let Some((url, at)) = deleted else {
+        return Ok(None);
+    };
+    note_history_deleted(conn, at, at + 1)?;
+    Ok(Some(url))
 }
 
 fn download_status_to_str(status: &DownloadStatus) -> &'static str {

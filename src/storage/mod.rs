@@ -1,3 +1,4 @@
+pub mod cloud_merge;
 pub mod cookie_store;
 pub mod crypto;
 pub mod database;
