@@ -78,6 +78,8 @@ Sidebar width (`sidebar_css_w`, CSS px; expanded is capped at `win_w - min_conte
 
 `clip_sidebar_w` = `sidebar_w`, except auto-hide unpinned: the full expanded width from the first frame of the slide until it is gone, else `0`.
 
+Horizontal tabs + `SidebarMode::AutoHide` on a web page (`AppState::top_bar_auto_hides()`): `toolbar_h` is `0` and the whole top bar floats over the page; `clip_toolbar_h` is its full height while it is open, else `0`.
+
 Full content fullscreen returns a layout with no chrome at all.
 
 ---
@@ -117,6 +119,8 @@ Popovers that extend over web content must send `SuggestionOverlay` with their b
 ---
 
 ## Sidebar Auto-Hide System
+
+With horizontal tabs the same state, IPC and JS functions drive the top bar instead (top edge opens it, never pinned, no frost). `setLayout()` adds `.bar-auto-hide` while it floats. It unrolls with `clip-path` instead of sliding, because popups are placed by measuring its buttons.
 
 **Opening**: a native `edge-watch` thread (`spawn_edge_watch` / `sync_edge_watch` in `layout.rs`) watches the window's left edge and sends `AppEvent::WindowEdgePeek`; content pages also report `ContentEdgePeek`. This works even over pages that swallow mouse events (Meet, loading pages).
 

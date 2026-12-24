@@ -332,10 +332,10 @@ impl AppState {
         let ours = serde_json::to_value(&self.settings).unwrap_or_default();
         let merged = merge_setting_changes(&self.settings_saved, &ours, stored.clone());
         let before = ours;
-        let mode_before = std::mem::discriminant(&self.settings.appearance.sidebar_mode);
+        let sidebar_before = sidebar_kind(&self.settings);
         self.adopt_settings(merged);
         // The sidebar width follows its mode; keep it in step, as a cloud-sync import does.
-        if std::mem::discriminant(&self.settings.appearance.sidebar_mode) != mode_before {
+        if sidebar_kind(&self.settings) != sidebar_before {
             self.sidebar_collapsed = matches!(
                 self.settings.appearance.sidebar_mode,
                 crate::config::SidebarMode::Compact
@@ -650,6 +650,22 @@ impl AppState {
     pub fn clear_session(&self) {
         let _ = keychain::delete_api_key(crate::cloud::KEYCHAIN_REFRESH_KEY);
         let _ = settings_store::delete(&self.conn, crate::cloud::PROFILE_CACHE_KEY);
+    }
+
+    /// Horizontal tabs in auto-hide mode: the whole top bar floats over the page instead of
+    /// pushing it down. It stays put on Ventus pages, and next to a native view that would
+    /// cover it (app panel, Legacy Mode).
+    pub fn top_bar_auto_hides(&self) -> bool {
+        let appearance = &self.settings.appearance;
+        matches!(appearance.tab_layout, crate::config::TabLayout::Horizontal)
+            && matches!(
+                appearance.sidebar_mode,
+                crate::config::SidebarMode::AutoHide
+            )
+            && !self.app_sidebar_open
+            && self.tab_manager.active_tab().is_some_and(|tab| {
+                !tab.is_new_tab() && !tab.is_neura_page() && tab.legacy.is_none()
+            })
     }
 
     pub fn push_state_to_chrome(&self, chrome: &WebView) {
@@ -2658,7 +2674,8 @@ pub fn handle_chrome_command(
             if matches!(
                 state.settings.appearance.tab_layout,
                 crate::config::TabLayout::Horizontal
-            ) {
+            ) && !state.top_bar_auto_hides()
+            {
                 state.sidebar_auto_hide_open = false;
                 state.sidebar_pinned = false;
                 state.sidebar_clip_w_override = None;
@@ -2710,12 +2727,6 @@ pub fn handle_chrome_command(
             })
         }
         ChromeCommand::SidebarAutoClose => {
-            if matches!(
-                state.settings.appearance.tab_layout,
-                crate::config::TabLayout::Horizontal
-            ) {
-                return None;
-            }
             // Skip when pinned — pinned sidebar is solid and stays open
             if state.sidebar_auto_hide_open && !state.sidebar_pinned {
                 let _ = chrome.evaluate_script(
@@ -2728,9 +2739,6 @@ pub fn handle_chrome_command(
             let is_auto_hide = matches!(
                 state.settings.appearance.sidebar_mode,
                 crate::config::SidebarMode::AutoHide
-            ) && matches!(
-                state.settings.appearance.tab_layout,
-                crate::config::TabLayout::Vertical
             );
             // No `!sidebar_auto_hide_open` check: if that flag ever goes stale, the edge would
             // stop working for good. Opening an already-open sidebar does nothing in JS, and a
@@ -3076,7 +3084,8 @@ fn clear_transient_chrome(state: &mut AppState, chrome: &WebView) {
     state.chrome_overlay_open = false;
     state.spotlight_open = false;
     state.suggestion_overlay_rects.clear();
-    if !state.sidebar_pinned {
+    // The top bar holds Back and Reload, so it closes when the cursor leaves, not on each click.
+    if !state.sidebar_pinned && !state.top_bar_auto_hides() {
         state.sidebar_auto_hide_open = false;
         state.sidebar_clip_w_override = None;
     }
@@ -5229,7 +5238,11 @@ fn content_css_origin(state: &AppState) -> (f64, f64) {
     } else {
         SIDEBAR_EXPANDED_W
     };
-    let y = crate::ui::chrome::ChromeRows::for_state(state).total() as f64;
+    let y = if state.top_bar_auto_hides() {
+        0.0
+    } else {
+        crate::ui::chrome::ChromeRows::for_state(state).total() as f64
+    };
     (x, y)
 }
 
@@ -6917,6 +6930,14 @@ fn merge_cloud_history(state: &AppState, blob: &str) {
     tracing::info!(target: "ventus::sync", inserted, "merge_cloud_history applied");
 }
 
+/// The settings that decide what the auto-hide sidebar or top bar is. A change closes it.
+fn sidebar_kind(settings: &AppSettings) -> impl PartialEq {
+    (
+        std::mem::discriminant(&settings.appearance.sidebar_mode),
+        std::mem::discriminant(&settings.appearance.tab_layout),
+    )
+}
+
 fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
     let Ok(settings) = serde_json::from_str::<AppSettings>(blob) else {
         return false;
@@ -6924,17 +6945,11 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
     if state.settings.settings_rev > 0 && settings.settings_rev <= state.settings.settings_rev {
         return false;
     }
-    let sidebar = |s: &AppSettings| {
-        (
-            std::mem::discriminant(&s.appearance.sidebar_mode),
-            std::mem::discriminant(&s.appearance.tab_layout),
-        )
-    };
-    let sidebar_before = sidebar(&state.settings);
+    let sidebar_before = sidebar_kind(&state.settings);
     state.settings = with_local_security_settings(settings, &state.settings);
     state.trust.lock().unwrap().https_only = state.settings.privacy.https_only;
     // An open sidebar stays open unless its own settings changed. The UI goes by the same rule.
-    if sidebar(&state.settings) != sidebar_before {
+    if sidebar_kind(&state.settings) != sidebar_before {
         state.sidebar_collapsed = matches!(
             state.settings.appearance.sidebar_mode,
             crate::config::SidebarMode::Compact
@@ -8423,6 +8438,22 @@ mod held_content_tests {
             .lock()
             .unwrap()
             .intercept("tab", "http://example.test"));
+    }
+
+    #[test]
+    fn a_tab_layout_from_another_window_unpins_the_sidebar() {
+        let mut state = test_state();
+        state.save_settings();
+        (state.sidebar_auto_hide_open, state.sidebar_pinned) = (true, true);
+        let mut stored = state.settings.clone();
+        stored.tabs.compact_tabs = !stored.tabs.compact_tabs;
+        super::settings_store::set(&state.conn, "app_settings", &stored).unwrap();
+        assert!(state.reload_settings());
+        assert!(state.sidebar_pinned, "other settings leave it alone");
+        stored.appearance.tab_layout = crate::config::TabLayout::Horizontal;
+        super::settings_store::set(&state.conn, "app_settings", &stored).unwrap();
+        assert!(state.reload_settings());
+        assert!(!state.sidebar_auto_hide_open && !state.sidebar_pinned);
     }
 
     #[test]
