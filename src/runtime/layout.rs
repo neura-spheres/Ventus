@@ -15,6 +15,8 @@ struct AppLayout {
     window_h: u32,
     scale_factor: f64,
     clip_sidebar_w: u32,
+    /// Visible height of the top bar: `toolbar_h`, or its full height while it floats open.
+    clip_toolbar_h: u32,
     toolbar_h: u32,
     ai_w: u32,
     sidebar_css_w: f64,
@@ -53,6 +55,7 @@ impl AppLayout {
                 window_h: size.height.max(1),
                 scale_factor: scale,
                 clip_sidebar_w: 0,
+                clip_toolbar_h: 0,
                 toolbar_h: 0,
                 ai_w: 0,
                 sidebar_css_w: 0.0,
@@ -135,7 +138,15 @@ impl AppLayout {
         };
 
         let rows = ui::chrome::ChromeRows::for_state(state);
-        let toolbar_css_h = f64::from(rows.total()).min(logical_h.max(1.0));
+        let bar_css_h = f64::from(rows.total()).min(logical_h.max(1.0));
+        // A floating top bar takes no space, like the unpinned auto-hide sidebar.
+        let bar_floats = state.top_bar_auto_hides();
+        let toolbar_css_h = if bar_floats { 0.0 } else { bar_css_h };
+        let clip_toolbar_h = if bar_floats && !state.sidebar_auto_hide_open {
+            0
+        } else {
+            logical_to_physical(bar_css_h, scale)
+        };
         let sidebar_w = logical_to_physical(sidebar_css_w, scale);
 
         let clip_sidebar_w = if is_auto_hide && !state.sidebar_pinned {
@@ -225,6 +236,7 @@ impl AppLayout {
             window_h: size.height.max(1),
             scale_factor: scale,
             clip_sidebar_w,
+            clip_toolbar_h,
             toolbar_h,
             ai_w,
             sidebar_css_w,
@@ -1437,7 +1449,70 @@ mod layout_shortcut_tests {
         state.content_fullscreen = false;
 
         state.settings.appearance.tab_layout = config::TabLayout::Horizontal;
+        assert!(!armed(&state), "the new tab page keeps the top bar");
+        let tab_id = state.tab_manager.active_tab_id.clone().unwrap();
+        state
+            .tab_manager
+            .visit_tab(&tab_id, "https://example.com", "Example");
+        assert!(armed(&state), "the top edge opens the hidden top bar");
+        assert_eq!(watch.top.load(Ordering::Relaxed), 0);
+        assert_eq!(watch.bottom.load(Ordering::Relaxed), 8);
+        assert_eq!(watch.width.load(Ordering::Relaxed), i32::MAX);
+
+        state.settings.appearance.sidebar_mode = config::SidebarMode::Expanded;
         assert!(!armed(&state));
+    }
+
+    #[test]
+    fn auto_hide_top_bar_floats_over_a_full_height_page() {
+        let root = std::env::temp_dir().join(format!("ventus-bar-{}", uuid::Uuid::new_v4()));
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut state = AppState::new(
+            conn,
+            config::AppSettings::default(),
+            &root,
+            "test".into(),
+            "test".into(),
+        );
+        let config = LayoutConfig {
+            sidebar_expanded_w: 240,
+            sidebar_collapsed_w: 52,
+            ai_sidebar_w: 340,
+            min_content_w: 320,
+            min_ai_sidebar_w: 280,
+            app_sidebar_w: 380,
+            app_header_h: 46,
+        };
+        let layout =
+            |state: &AppState| AppLayout::calculate(PhysicalSize::new(1500, 900), 1.5, state, &config);
+        state.settings.appearance.tab_layout = config::TabLayout::Horizontal;
+        state.settings.appearance.sidebar_mode = config::SidebarMode::AutoHide;
+        assert_eq!(layout(&state).toolbar_h, 126, "the new tab page keeps the bar");
+
+        let tab_id = state.tab_manager.active_tab_id.clone().unwrap();
+        state
+            .tab_manager
+            .visit_tab(&tab_id, "https://example.com", "Example");
+        let bar_h = |state: &AppState| {
+            let l = layout(state);
+            assert_eq!((l.content.y, l.content.height), (0, 900), "peeking never moves the page");
+            l.clip_toolbar_h
+        };
+        assert_eq!(bar_h(&state), 0);
+        assert!(!chrome_needs_top(&state));
+        state.sidebar_auto_hide_open = true;
+        assert_eq!(bar_h(&state), 126);
+        assert!(chrome_needs_top(&state), "the open bar lies over the page");
+
+        state.app_sidebar_open = true;
+        let solid = layout(&state);
+        assert_eq!((solid.toolbar_h, solid.clip_toolbar_h), (126, 126));
+        state.app_sidebar_open = false;
+
+        state.settings.appearance.sidebar_mode = config::SidebarMode::Expanded;
+        assert_eq!(layout(&state).content.y, 126);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1484,6 +1559,7 @@ mod layout_shortcut_tests {
         }
         state.devtools_tabs.clear();
         state.settings.appearance.tab_layout = crate::config::TabLayout::Horizontal;
+        state.settings.appearance.sidebar_mode = crate::config::SidebarMode::Expanded;
         let closed = AppLayout::calculate(PhysicalSize::new(1000, 600), 1.0, &state, &config);
         assert!(closed.devtools.is_none());
         assert_eq!(closed.content.x, 0);
@@ -2644,7 +2720,7 @@ fn sync_chrome_clip(
             layout.window_w,
             layout.window_h,
             layout.clip_sidebar_w,
-            layout.toolbar_h,
+            layout.clip_toolbar_h,
             layout.ai_w,
             state.ai_sidebar_open,
             overlay_open,
@@ -2784,35 +2860,42 @@ fn sidebar_cut_w(state: &AppState, layout: AppLayout) -> u32 {
         .min(layout.content.width)
 }
 
-/// The auto-hide sidebar's left-edge hot zone, shared with the edge watch thread.
+/// The auto-hide hot zone, shared with the edge watch thread: the window's left edge for the
+/// sidebar, or its top edge for the top bar of horizontal tabs.
 #[derive(Default)]
 struct EdgeWatch {
     enabled: AtomicBool,
     /// Top of the zone (the content top), in physical pixels from the window's client top.
     top: AtomicI32,
+    /// Bottom of the zone, in the same pixels.
+    bottom: AtomicI32,
     /// Width of the zone, in physical pixels.
     width: AtomicI32,
+    /// The top bar is open over the page.
+    bar_open: AtomicBool,
     /// The watch thread, parked while the zone is off.
     thread: std::sync::OnceLock<std::thread::Thread>,
 }
 
 fn sync_edge_watch(watch: &EdgeWatch, state: &AppState, layout: AppLayout) {
+    let bar = state.top_bar_auto_hides();
+    let sidebar = matches!(
+        state.settings.appearance.sidebar_mode,
+        crate::config::SidebarMode::AutoHide
+    ) && matches!(
+        state.settings.appearance.tab_layout,
+        crate::config::TabLayout::Vertical
+    ) && layout.content.x <= 0;
     let enabled = !state.minimized
         && !state.content_fullscreen
         && !state.sidebar_pinned
-        && matches!(
-            state.settings.appearance.sidebar_mode,
-            crate::config::SidebarMode::AutoHide
-        )
-        && matches!(
-            state.settings.appearance.tab_layout,
-            crate::config::TabLayout::Vertical
-        )
-        && layout.content.x <= 0;
+        && (bar || sidebar);
+    let edge = (5.0 * layout.scale_factor).round() as i32;
+    let (width, bottom) = if bar { (i32::MAX, edge) } else { (edge, i32::MAX) };
     watch.top.store(layout.content.y, Ordering::Relaxed);
-    watch
-        .width
-        .store((5.0 * layout.scale_factor).round() as i32, Ordering::Relaxed);
+    watch.bottom.store(bottom, Ordering::Relaxed);
+    watch.width.store(width, Ordering::Relaxed);
+    watch.bar_open.store(bar && state.sidebar_auto_hide_open, Ordering::Relaxed);
     let was_enabled = watch.enabled.swap(enabled, Ordering::Relaxed);
     if enabled && !was_enabled {
         if let Some(thread) = watch.thread.get() {
@@ -2821,12 +2904,13 @@ fn sync_edge_watch(watch: &EdgeWatch, state: &AppState, layout: AppLayout) {
     }
 }
 
-/// Opens the auto-hide sidebar when the cursor reaches the window's left edge. Web pages run
+/// Opens the auto-hide sidebar or top bar when the cursor reaches its window edge. Web pages run
 /// in WebView2's own process, so no mouse message for them reaches this one, and a page
 /// script can't help while the page is blank, loading or crashed. So the cursor is polled.
 #[cfg(windows)]
 fn spawn_edge_watch(
     hwnd: isize,
+    chrome_hwnd: Option<isize>,
     watch: Arc<EdgeWatch>,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
 ) {
@@ -2836,6 +2920,7 @@ fn spawn_edge_watch(
             use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::GetForegroundWindow};
             let _ = watch.thread.set(std::thread::current());
             let mut inside = false;
+            let mut closed_at = std::time::Instant::now();
             loop {
                 if !watch.enabled.load(Ordering::Relaxed) {
                     // Off (other sidebar mode, pinned, fullscreen, minimized): sleep until
@@ -2850,6 +2935,14 @@ fn spawn_edge_watch(
                     return; // event loop is gone
                 }
                 inside = now_inside;
+                // Pages report the cursor too, but a PDF, an embedded frame or a hung page can't.
+                if watch.bar_open.load(Ordering::Relaxed)
+                    && closed_at.elapsed() >= Duration::from_millis(300)
+                    && chrome_hwnd.is_some_and(|chrome| cursor_on_page(hwnd, chrome))
+                {
+                    closed_at = std::time::Instant::now();
+                    let _ = proxy.send_event(AppEvent::Chrome(ChromeCommand::SidebarAutoClose));
+                }
                 // ponytail: cursor poll, a few syscalls per tick. A global mouse hook would be
                 // event-driven but routes every mouse move on the PC through Ventus. Behind
                 // other apps the edge still works on hover, just checked less often.
@@ -2859,6 +2952,30 @@ fn spawn_edge_watch(
         });
     if let Err(e) = spawned {
         tracing::error!("edge watch thread: {}", e);
+    }
+}
+
+/// Whether the cursor is on the page. The clip region of the UI counts, so its own parts do not.
+#[cfg(windows)]
+fn cursor_on_page(hwnd: isize, chrome: isize) -> bool {
+    use windows::Win32::{
+        Foundation::{HWND, POINT},
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+            WindowsAndMessaging::{GetAncestor, GetCursorPos, IsChild, WindowFromPoint, GA_ROOT},
+        },
+    };
+    let mut pt = POINT::default();
+    unsafe {
+        // A held button is a drag out of the bar.
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        let at = WindowFromPoint(pt);
+        GetAncestor(at, GA_ROOT) == HWND(hwnd)
+            && at != HWND(hwnd)
+            && at != HWND(chrome)
+            && !IsChild(HWND(chrome), at).as_bool()
     }
 }
 
@@ -2898,7 +3015,7 @@ fn cursor_in_edge_zone(hwnd: isize, watch: &EdgeWatch) -> bool {
         pt.x >= 0
             && pt.x < watch.width.load(Ordering::Relaxed)
             && pt.y >= watch.top.load(Ordering::Relaxed)
-            && pt.y < client.bottom
+            && pt.y < client.bottom.min(watch.bottom.load(Ordering::Relaxed))
     }
 }
 

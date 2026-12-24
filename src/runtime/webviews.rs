@@ -2354,6 +2354,21 @@ fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
         }
         let _ = settings_store::set(conn, "new_tab_background_default_migrated", &true);
     }
+    // Auto-hide is the default mode and used to do nothing with horizontal tabs. Whoever already
+    // uses them never chose to hide the bar, so it stays until they do.
+    if settings_store::get::<bool>(conn, "horizontal_auto_hide_migrated")
+        .unwrap_or(None)
+        .is_none()
+    {
+        let appearance = &mut settings.appearance;
+        if matches!(appearance.tab_layout, config::TabLayout::Horizontal)
+            && matches!(appearance.sidebar_mode, config::SidebarMode::AutoHide)
+        {
+            appearance.sidebar_mode = config::SidebarMode::Expanded;
+            dirty = true;
+        }
+        let _ = settings_store::set(conn, "horizontal_auto_hide_migrated", &true);
+    }
     let normalized_home = app::normalize_homepage(&settings.homepage);
     if settings.homepage != normalized_home {
         settings.homepage = normalized_home;
@@ -2363,6 +2378,26 @@ fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
         let _ = settings_store::set(conn, "app_settings", &settings);
     }
     settings
+}
+
+#[cfg(test)]
+mod load_settings_tests {
+    use super::*;
+
+    #[test]
+    fn updating_keeps_the_bar_of_horizontal_tabs_until_auto_hide_is_chosen() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let mut settings = config::AppSettings::default();
+        settings.appearance.tab_layout = config::TabLayout::Horizontal;
+        settings_store::set(&conn, "app_settings", &settings).unwrap();
+        let mode = || load_settings(&conn).appearance.sidebar_mode;
+        assert!(matches!(mode(), config::SidebarMode::Expanded));
+
+        // Chosen after the update.
+        settings_store::set(&conn, "app_settings", &settings).unwrap();
+        assert!(matches!(mode(), config::SidebarMode::AutoHide));
+    }
 }
 
 #[cfg(windows)]

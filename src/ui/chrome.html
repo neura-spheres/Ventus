@@ -945,7 +945,7 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .perm-prompt-btn.primary:hover{background:var(--primary-btn-bg-hover);border-color:var(--primary-btn-border)}
 #native-dialog{
   position:fixed;display:none;flex-direction:column;gap:14px;
-  top:calc(var(--top-chrome-h, 44px) + 10px);
+  top:calc(var(--top-chrome-h, 44px) + var(--bar-float-h, 0px) + 10px);
   width:min(468px,calc(100vw - 24px));
   left:clamp(12px,calc(var(--sidebar-w, 0px) + (100vw - var(--sidebar-w, 0px) - var(--ai-w, 0px) - var(--app-w, 0px) - min(468px,calc(100vw - 24px))) / 2),calc(100vw - min(468px,calc(100vw - 24px)) - 12px));
   background:var(--bg-elevated);
@@ -1825,8 +1825,6 @@ html:not(.workspace-glow) #sb-page .tab-item.active{background:var(--soft-btn-bg
 .tab-layout-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
 .tab-layout-title{font-size:12px;font-weight:650;color:inherit}
 .tab-layout-desc{font-size:10.5px;color:var(--text-dim);line-height:1.25}
-.settings-group.sidebar-disabled{opacity:.46}
-.settings-group.sidebar-disabled select{pointer-events:none}
 
 #ai-header{
   display:flex;align-items:center;justify-content:space-between;gap:8px;
@@ -3365,7 +3363,7 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 #newtab-placeholder.nt-theme-minimal .newtab-search:focus-within{border-color:var(--accent)!important;box-shadow:0 0 0 3px var(--accent-dim)!important}
 #newtab-placeholder.nt-theme-minimal #newtab-input{color:var(--text)}
 #newtab-placeholder.nt-theme-minimal #newtab-input::placeholder{color:var(--text-muted)}
-#newtab-placeholder.nt-theme-minimal .newtab-shortcuts{width:100%}
+#newtab-placeholder.nt-theme-minimal .newtab-shortcuts{width:100%;column-gap:10px} /* 8 in a row */
 #newtab-placeholder.nt-theme-minimal .newtab-shortcut{background:transparent!important;border:none!important;box-shadow:none!important}
 #newtab-placeholder.nt-theme-minimal .newtab-shortcut:hover{background:var(--nt-shortcut-hover-bg)!important;transform:translateY(-1px)}
 #newtab-placeholder.nt-theme-minimal .newtab-shortcut-label{color:var(--nt-hero-text)}
@@ -3378,7 +3376,6 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 #newtab-placeholder.nt-theme-focus #newtab-clock{font-size:clamp(84px,9vw,136px)}
 #newtab-placeholder.nt-theme-focus .newtab-greeting{font-size:16px;font-weight:400;opacity:1}
 #newtab-placeholder.nt-theme-focus .newtab-search-wrap{width:min(580px,100%)}
-#newtab-placeholder.nt-theme-focus .newtab-shortcuts{width:min(580px,100%)}
 /* ── Newtab theme: HORIZON (wallpaper, top bar, no feed) ──── */
 #newtab-placeholder.nt-theme-horizon .newtab-feed{display:none!important}
 [data-theme="light"] #newtab-placeholder:not(.nt-hide-background){
@@ -3552,7 +3549,7 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 
 #find-bar{
   position:fixed;
-  top:calc(var(--top-chrome-h) + 10px);
+  top:calc(var(--top-chrome-h) + var(--bar-float-h, 0px) + 10px);
   right:calc(var(--ai-w) + 12px);
   width:clamp(290px,calc(100vw - var(--sidebar-w) - var(--ai-w) - 34px),430px);
   height:42px;
@@ -4774,6 +4771,17 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
 }
 #app.sidebar-auto-hide.sidebar-pinned #sidebar-float-backdrop{display:none!important}
 
+/* Horizontal tabs + auto-hide: setLayout() adds the class while the bar floats over the page.
+   It unrolls in place instead of sliding: popups measure its buttons, also while it is hidden. */
+#app.bar-auto-hide #top-chrome{
+  position:fixed;top:0;left:0;right:0;height:auto;border-bottom:0;
+  clip-path:inset(0 0 100%);
+  transition:clip-path 0.2s cubic-bezier(0.4,0,0.2,1);
+}
+#app.bar-auto-hide.sidebar-floating-open #top-chrome{clip-path:inset(0)}
+#app.bar-auto-hide{--bar-float-h:calc(var(--horizontal-tabs-h) + var(--toolbar-h))}
+#app.bar-auto-hide.show-bookmarks-bar{--bar-float-h:calc(var(--horizontal-tabs-h) + var(--toolbar-h) + var(--bookmarks-bar-h))}
+
 /* compact tab style */
 #app.compact-tabs .tab-item{padding:4px 8px;min-height:26px}
 #app.compact-tabs:not(.tabs-horizontal) .tab-favicon{width:12px;height:12px}
@@ -5057,6 +5065,9 @@ html.transparent-glass .tb-btn:disabled{opacity:0.44}
 html.transparent-glass #top-chrome{
   background:transparent;
 }
+/* The page lies under a floating bar and would show through. Same tint as #sidebar-still. */
+html.transparent-glass #app.bar-auto-hide #top-chrome{background:rgb(30,32,38)}
+html.transparent-glass[data-theme="light"] #app.bar-auto-hide #top-chrome{background:rgb(232,233,237)}
 html.transparent-glass #horizontal-tabs{
   background:color-mix(in srgb,var(--ws-color) 12%,var(--horizontal-tabs-bg));
 }
@@ -6280,8 +6291,8 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
           </div>
           <div class="toggle-switch" id="toggle-compact-tabs" onclick="toggleSetting('compact_tabs')"></div>
         </div>
-        <div class="settings-group" id="sidebar-behavior-settings">
-          <label>Sidebar mode</label>
+        <div class="settings-group">
+          <label>Tab bar mode</label>
           <select class="settings-select" id="set-sidebar-mode" onchange="saveSetting('sidebar_mode',this.value)">
             <option value="expanded">Expanded</option>
             <option value="compact">Compact</option>
@@ -8845,6 +8856,14 @@ window.__neura = {
     root.style.setProperty('--horizontal-tabs-h', tabH + 'px');
     root.style.setProperty('--toolbar-h', toolbarH + 'px');
     root.style.setProperty('--top-chrome-h', topH + 'px');
+    // Rust reserves no height for the bar while it auto-hides.
+    const app = document.getElementById('app');
+    const barFloated = app.classList.contains('bar-auto-hide');
+    const barFloats = !topH && toolbarH > 0;
+    const barInUse = document.getElementById('top-chrome').matches(':hover') || topBarBusy();
+    app.classList.toggle('bar-auto-hide', barFloats);
+    if (barFloated && !barFloats) hideFloatingSidebar(true);
+    else if (!barFloated && barFloats && barInUse) showFloatingSidebar(false);
     root.style.setProperty('--ai-w', aiW + 'px');
     if (appW != null) root.style.setProperty('--app-w', appW + 'px');
     // The chrome grid spans the sidebar. Only the content WebView moves.
@@ -9166,7 +9185,8 @@ window.__neura = {
       spotlightOpen = false;
       tspExitAiMode();
     }
-    if (!sidebarPinned) {
+    // The top bar holds Back and Reload, so it closes when the cursor leaves, not on each click.
+    if (!sidebarPinned && !horizontalTabs()) {
       markSidebarClosed();
       _syncSidebarBtnState();
     }
@@ -11259,6 +11279,7 @@ function applySidebarMode() {
   const isAutoHide = !horizontal && mode === 'auto_hide';
   const isCompact = !horizontal && (mode === 'compact' || state.sidebar_collapsed);
   const app = document.getElementById('app');
+  const wasHorizontal = app.classList.contains('tabs-horizontal');
   app.classList.toggle('tabs-horizontal', horizontal);
   app.classList.toggle('sidebar-auto-hide', isAutoHide);
   app.classList.toggle('sidebar-collapsed', isCompact && !isAutoHide);
@@ -11266,16 +11287,14 @@ function applySidebarMode() {
   app.classList.toggle('compact-tabs', !!(s.tabs && s.tabs.compact_tabs));
   app.classList.toggle('show-bookmarks-bar', bookmarksBarVisible());
   scheduleBalanceToolbarUrl();
-  if ((!isAutoHide || horizontal) && sidebarPeeking) {
+  if (sidebarPeeking && (mode !== 'auto_hide' || horizontal !== wasHorizontal)) {
     markSidebarClosed();
   }
-  const sidebarGroup = document.getElementById('sidebar-behavior-settings');
   const sidebarSelect = document.getElementById('set-sidebar-mode');
   const sidebarHint = document.getElementById('sidebar-mode-hint');
-  if (sidebarGroup) sidebarGroup.classList.toggle('sidebar-disabled', horizontal);
-  if (sidebarSelect) sidebarSelect.disabled = horizontal;
+  if (sidebarSelect) sidebarSelect.querySelector('[value="compact"]').disabled = horizontal;
   if (sidebarHint) sidebarHint.textContent = horizontal
-    ? 'Switch to vertical tabs to change this'
+    ? 'Auto-hide hides the tabs and address bar until you point at the top edge'
     : 'Controls how vertical tabs behave';
   renderTabLayoutSettings();
   _syncSidebarBtnState();
@@ -12060,7 +12079,7 @@ function slideSidebarAway() {
 // pin=true: opened via button click — stays open until explicitly closed
 // pin=false: hover — never activates the button, never pins
 function showFloatingSidebar(pin) {
-  if (horizontalTabs()) return;
+  if (horizontalTabs() && !document.getElementById('app').classList.contains('bar-auto-hide')) return;
   cancelSidebarHide();
   if (!sidebarPeeking) {
     clearSidebarClipTimer();
@@ -12079,9 +12098,16 @@ function showFloatingSidebar(pin) {
   _syncSidebarBtnState();
 }
 
+// The top bar stays open while it has the keyboard, a tab is dragged, or one of its popups is up.
+function topBarBusy() {
+  return !!document.querySelector('#top-chrome :focus-visible, #horizontal-tab-list.tab-drag-active')
+    || [...GLASS_BLUR_OWNERS, 'password-save'].some(owner => (_chromeOverlayCache[owner] || '0') !== '0');
+}
+
 // Schedule a close with debounce — allows mouse to travel from trigger to sidebar
 function scheduledHide() {
   if (!sidebarPeeking || sidebarPinned || _sidebarLeaving) return;
+  if (horizontalTabs() && topBarBusy()) return;
   const pop = document.getElementById('sb-ws-popover');
   if (pop && pop.classList.contains('visible')) return;
   // Keep the auto-hide sidebar open while a context menu spawned from it is showing —
@@ -22518,15 +22544,26 @@ function balanceToolbarUrl() {
   // fire when cursor leaves the sidebar into the content zone. Detect it via
   // document-level mousemove: if cursor is past the sidebar's right edge, hide.
   const appEl = document.getElementById('app');
+  const bar = document.getElementById('top-chrome');
+  const barFloats = () => appEl.classList.contains('bar-auto-hide');
   let _sbMoveThrottle = 0;
   document.addEventListener('mousemove', function(e) {
-    if (!appEl.classList.contains('sidebar-auto-hide')) return;
     if (!appEl.classList.contains('sidebar-floating-open')) return;
     const now = performance.now();
     if (now - _sbMoveThrottle < 50) return;
     _sbMoveThrottle = now;
-    if (e.clientX > (sidebar.offsetWidth || 260) && !sidebarHideTimer) scheduledHide();
+    const outside = barFloats() ? e.clientY > bar.offsetHeight : e.clientX > (sidebar.offsetWidth || 260);
+    if (outside && !sidebarHideTimer) scheduledHide();
   }, {passive: true});
+
+  bar.addEventListener('mouseenter', () => { if (barFloats()) cancelSidebarHide(); });
+  bar.addEventListener('mouseleave', () => { if (barFloats()) scheduledHide(); });
+  // Ctrl+L and Tab reach the bar while it is hidden.
+  bar.addEventListener('focusin', () => { if (barFloats() && topBarBusy()) showFloatingSidebar(false); });
+  // A click on the page takes the focus of the whole view, and the hover state never hears of it.
+  bar.addEventListener('focusout', () => {
+    if (barFloats() && !(bar.matches(':hover') && document.hasFocus())) scheduledHide();
+  });
 })();
 
 // ============================================================
