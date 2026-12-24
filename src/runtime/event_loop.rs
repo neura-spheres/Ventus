@@ -756,7 +756,7 @@
                         .is_some_and(|tab| tab.id == tab_id && !tab.is_neura_page());
                     if !still_active_content {
                         if let Some(wv) = content_views.get(&tab_id) {
-                            let _ = wv.set_visible(false);
+                            set_content_visible_cached(wv, false);
                         }
                     }
                 }
