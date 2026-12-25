@@ -431,9 +431,8 @@ html:not(.workspace-glow) .horizontal-workspace-btn:is(:hover,.menu-open){backgr
 #horizontal-tab-list.narrow-tabs .tab-item:not(.pinned) .tab-audio-btn,
 #horizontal-tab-list.narrow-tabs .tab-item:not(.pinned) .tab-close{width:16px;height:16px}
 #horizontal-tab-list.narrow-tabs .tab-item:not(.active):not(:hover):not(.pinned) .tab-close{display:none}
-#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn, .tab-sleep-icon) .tab-info{display:none}
-#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn, .tab-sleep-icon) .tab-audio-btn,
-#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn, .tab-sleep-icon) .tab-sleep-icon{margin-left:auto}
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn) .tab-info{display:none}
+#horizontal-tab-list.narrow-tabs .tab-item:not(.pinned):has(.tab-audio-btn) .tab-audio-btn{margin-left:auto}
 #horizontal-tab-list .tab-item.pinned{
   width:34px;min-width:34px;max-width:34px;flex:0 0 34px;padding:0;justify-content:center;
 }
@@ -1191,12 +1190,8 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .tab-item.tab-muted .tab-audio-btn{opacity:1}
 .tab-item.tab-muted .tab-audio-btn{color:var(--text-dim)}
 .tab-audio-btn:hover{background:var(--accent-dim)}
-.tab-sleep-icon{
-  width:14px;height:14px;flex-shrink:0;
-  color:var(--text-dim);opacity:0.55;
-}
 .tab-item.sleeping .tab-info{opacity:0.55}
-.tab-item.sleeping .tab-favicon{opacity:0.45}
+.tab-item.sleeping .tab-favicon{opacity:0.45;filter:grayscale(1)}
 
 @media (max-width: 900px) {
   #toolbar{gap:2px;padding:0 4px}
@@ -6287,7 +6282,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Compact tab style</div>
-            <div class="toggle-desc">Use smaller sidebar tabs or shorter tab and address bars in horizontal layout</div>
+            <div class="toggle-desc" id="compact-tabs-desc">Use smaller sidebar tabs</div>
           </div>
           <div class="toggle-switch" id="toggle-compact-tabs" onclick="toggleSetting('compact_tabs')"></div>
         </div>
@@ -6295,7 +6290,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
           <label>Tab bar mode</label>
           <select class="settings-select" id="set-sidebar-mode" onchange="saveSetting('sidebar_mode',this.value)">
             <option value="expanded">Expanded</option>
-            <option value="compact">Compact</option>
+            <option value="compact">Icons only</option>
             <option value="auto_hide">Auto-hide (float on hover)</option>
           </select>
           <div class="hint" id="sidebar-mode-hint">Controls how vertical tabs behave</div>
@@ -7297,7 +7292,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <div class="ob-sidebar-chips">
           <button class="ob-sidebar-chip selected" id="ob-sb-auto_hide" onclick="obSelectSidebar('auto_hide')">Auto-hide</button>
           <button class="ob-sidebar-chip" id="ob-sb-expanded" onclick="obSelectSidebar('expanded')">Always visible</button>
-          <button class="ob-sidebar-chip" id="ob-sb-compact" onclick="obSelectSidebar('compact')">Compact</button>
+          <button class="ob-sidebar-chip" id="ob-sb-compact" onclick="obSelectSidebar('compact')">Icons only</button>
         </div>
         <div class="ob-actions">
           <button class="ob-btn-secondary" onclick="obPrev()">Back</button>
@@ -10026,16 +10021,13 @@ function tabRowHtml(tab, activeId, entering) {
   const audioBtn = showAudioBtn
     ? `<button class="tab-audio-btn" onclick="muteTab(event,'${tab.id}')" title="${audioTitle}">${audioSvg}</button>`
     : '';
-  const sleepIcon = tab.discarded
-    ? `<svg class="tab-sleep-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" title="Tab is sleeping, click to wake"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`
-    : '';
   return `<div class="tab-item ${active} ${loading} ${pinned} ${audioPlaying} ${tabMuted} ${sleeping} ${ent}" draggable="true" data-reorder-id="${escAttr(tab.id)}" data-nav-url="${escAttr(tab.url)}" onclick="switchTab('${tab.id}')" oncontextmenu="tabContextMenu(event,'${tab.id}')">
       ${faviconEl}
       <div class="tab-info">
         <div class="tab-title">${escHtml(formatTabTitle(tab))}</div>
         <div class="tab-url">${escHtml(formatDisplayUrl(tab.url))}</div>
       </div>
-      ${tab.discarded ? sleepIcon : audioBtn}
+      ${tab.discarded ? '' : audioBtn}
       <button class="tab-close" onclick="closeTab(event,'${tab.id}')" title="Close tab">
         ${xIcon(12)}
       </button>
@@ -11242,7 +11234,8 @@ function setTabLayout(value) {
 }
 
 function renderTabLayoutSettings() {
-  const current = horizontalTabs() ? 'horizontal' : 'vertical';
+  const horizontal = horizontalTabs();
+  const current = horizontal ? 'horizontal' : 'vertical';
   ['vertical', 'horizontal'].forEach(value => {
     const el = document.getElementById('tab-layout-' + value);
     if (!el) return;
@@ -11250,6 +11243,18 @@ function renderTabLayoutSettings() {
     el.classList.toggle('selected', selected);
     el.setAttribute('aria-pressed', selected ? 'true' : 'false');
   });
+  const mode = (state.settings && state.settings.appearance && state.settings.appearance.sidebar_mode) || 'expanded';
+  const modeSelect = document.getElementById('set-sidebar-mode');
+  const iconsOnly = modeSelect.querySelector('[value="compact"]');
+  iconsOnly.hidden = iconsOnly.disabled = horizontal;
+  // Icons only narrows the sidebar, so a saved one leaves the top bar expanded.
+  modeSelect.value = horizontal && mode === 'compact' ? 'expanded' : mode;
+  document.getElementById('sidebar-mode-hint').textContent = horizontal
+    ? 'Auto-hide hides the tabs and address bar until you point at the top edge'
+    : 'Controls how vertical tabs behave';
+  document.getElementById('compact-tabs-desc').textContent = horizontal
+    ? 'Use shorter tab and address bars'
+    : 'Use smaller sidebar tabs';
 }
 
 function bookmarksBarVisible(url) {
@@ -11290,12 +11295,6 @@ function applySidebarMode() {
   if (sidebarPeeking && (mode !== 'auto_hide' || horizontal !== wasHorizontal)) {
     markSidebarClosed();
   }
-  const sidebarSelect = document.getElementById('set-sidebar-mode');
-  const sidebarHint = document.getElementById('sidebar-mode-hint');
-  if (sidebarSelect) sidebarSelect.querySelector('[value="compact"]').disabled = horizontal;
-  if (sidebarHint) sidebarHint.textContent = horizontal
-    ? 'Auto-hide hides the tabs and address bar until you point at the top edge'
-    : 'Controls how vertical tabs behave';
   renderTabLayoutSettings();
   _syncSidebarBtnState();
   renderBookmarksBar();
@@ -12247,8 +12246,6 @@ function populateSettingsPanel() {
   setToggleEl('toggle-ask-download', dl.ask_where_to_save !== false);
   setToggleEl('toggle-media-download-button', dl.media_download_button !== false);
   updateGeneralSettingsReadout();
-  const modeMap = {expanded:'expanded', compact:'compact', auto_hide:'auto_hide'};
-  setSelectValue('set-sidebar-mode', modeMap[app.sidebar_mode] || 'expanded');
   renderTabLayoutSettings();
   const themeMap = {dark:'dark', light:'light', system:'system'};
   const themeKey = themeMap[(app.theme || '').toLowerCase()] || 'dark';

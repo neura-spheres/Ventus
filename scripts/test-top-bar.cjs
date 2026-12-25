@@ -75,3 +75,18 @@ test('a pinned sidebar does not leave the bar stuck when another window changes 
   s.applySidebarMode();
   assert.ok(!s.open() && !s.pinned());
 });
+
+test('"Icons only" is offered for vertical tabs and never shown for the top bar', () => {
+  const iconsOnly = {}, els = { 'set-sidebar-mode': { querySelector: () => iconsOnly } };
+  const document = { getElementById: (id) => (els[id] ??= { classList: { toggle() {} }, setAttribute() {} }) };
+  const show = (horizontal, sidebar_mode) => {
+    new Function('document', 'state', 'horizontalTabs', `
+      ${cut('function renderTabLayoutSettings', '\n}')}}
+      renderTabLayoutSettings();
+    `)(document, { settings: { appearance: { sidebar_mode } } }, () => horizontal);
+    return [els['set-sidebar-mode'].value, iconsOnly.hidden];
+  };
+  assert.deepEqual(show(false, 'compact'), ['compact', false]);
+  assert.deepEqual(show(true, 'compact'), ['expanded', true]);
+  assert.deepEqual(show(true, 'auto_hide'), ['auto_hide', true]);
+});
