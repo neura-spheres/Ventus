@@ -2279,13 +2279,13 @@
                     return;
                 }
                 let ubol_result = match &app_event {
-                    AppEvent::UbolSyncComplete { generation, incognito, ready } => Some((*generation, *incognito, *ready)),
-                    AppEvent::UbolSyncTimeout { generation, incognito } => Some((*generation, *incognito, false)),
+                    AppEvent::UbolSyncComplete { generation, incognito, ready } => Some((*generation, *incognito, *ready, true)),
+                    AppEvent::UbolSyncTimeout { generation, incognito, stuck } => Some((*generation, *incognito, false, *stuck)),
                     _ => None,
                 };
-                if let Some((generation, incognito, ready)) = ubol_result {
+                if let Some((generation, incognito, ready, done)) = ubol_result {
                     let gate = if incognito { &mut incognito_ubol } else { &mut normal_ubol };
-                    if let (true, Some(dir)) = (ubol_needs_reinstall(gate, generation, ready), ubol_dir.as_deref()) {
+                    if let (true, Some(dir)) = (done && ubol_needs_reinstall(gate, generation, ready), ubol_dir.as_deref()) {
                         tracing::warn!(target: "ventus::ubol", generation, "ubol: reused copy did not become ready; reinstalling");
                         gate.probe = None;
                         // Only the normal profile reuses a copy, and chrome shares that profile.
@@ -2293,9 +2293,10 @@
                         return;
                     }
                     let retried = gate.failed;
-                    if finish_ubol_sync(gate, generation, !ready) {
+                    let changed = if done { finish_ubol_sync(gate, generation, !ready) } else { release_late_ubol(gate, generation) };
+                    if changed {
                         if !ready && !retried {
-                            let _ = chrome.evaluate_script("window.__neura&&window.__neura.showError('Ad blocker startup was incomplete. It will retry on the next page load.')");
+                            let _ = chrome.evaluate_script("window.__neura&&window.__neura.showError('Ad blocker is not ready yet, so pages may show ads. Ventus will keep trying.')");
                         } else if ready && retried {
                             let _ = chrome.evaluate_script("window.__neura&&window.__neura.showSuccess('Ad blocker is ready. Reload the page to apply it.')");
                         }
@@ -4526,9 +4527,9 @@
                             );
                         }
                     }
-                    // A private session ends with its last page. The hidden count page must not
+                    // A private session ends with its last page. The hidden uBOL pages must not
                     // outlive it, or cookies and logins carry over to the next private tab.
-                    if incognito_ubol.counter.is_some()
+                    if (incognito_ubol.counter.is_some() || (incognito_ubol.failed && incognito_ubol.probe.is_some()))
                         && !content_views.keys().any(|id| state.tab_manager.tab_is_incognito(id))
                     {
                         incognito_ubol.close_pages();

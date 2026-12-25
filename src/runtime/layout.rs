@@ -35,9 +35,10 @@ struct AppLayout {
     devtools_divider: Option<Rect>,
 }
 
+// Held pages open unfiltered after this, but uBOL may keep starting.
 const UBOL_SYNC_TIMEOUT_MS: u64 = 15000;
-// A reused copy is normally ready in about a second; past this, reinstall it instead.
-const UBOL_REUSE_TIMEOUT_MS: u64 = 5000;
+// On a starved PC uBOL took up to 27 seconds. Past this it is stuck: reinstall it or give up.
+const UBOL_STUCK_TIMEOUT_MS: u64 = 60000;
 
 impl AppLayout {
     fn calculate(
@@ -392,7 +393,7 @@ fn webview_cookie_db_exists(data_dir: &std::path::Path) -> bool {
 struct UbolGate {
     generation: u64,
     running: bool,
-    // Startup failed: pages load unfiltered and retries run without holding them.
+    // Startup failed or is late: pages load unfiltered, and uBOL starts without holding them.
     failed: bool,
     enabled: Option<bool>,
     // Sites uBOL was told to leave alone. A sync without a tab uses the chrome WebView.
@@ -405,7 +406,7 @@ struct UbolGate {
     counter: Option<WebView>,
     // File recording the uBOL copy that last became ready. None (Incognito): always reinstall.
     stamp: Option<std::path::PathBuf>,
-    // Written to `stamp` once the reinstall now running reports ready.
+    // Written to `stamp` once the reinstall or late start now running reports ready.
     pending_stamp: Option<String>,
     // This start uses the copy WebView2 already has, without reinstalling it.
     reused: bool,
@@ -710,7 +711,7 @@ mod ubol_update_tests {
     #[test]
     fn switching_the_blocker_off_forces_a_reinstall() {
         // A disabled extension never finishes starting again, so sync_ubol replaces it. Planned as
-        // a reuse, that reinstall would only get the short timeout.
+        // a reuse, that reinstall would not be recorded.
         let setup = Setup::new();
         setup.start("159", true);
         let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
@@ -754,6 +755,35 @@ mod ubol_update_tests {
         // Even if the record could not be deleted, the retry reinstalls and cannot loop.
         assert!(plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
         assert!(!ubol_needs_reinstall(&gate, 5, false));
+    }
+
+    #[test]
+    fn late_reused_copy_is_trusted_again_only_once_it_is_ready() {
+        let setup = Setup::new();
+        setup.start("159", true);
+        let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        let path = ubol_stamp_path(&setup.data);
+        let late = || {
+            let mut gate = UbolGate {
+                generation: 1,
+                running: true,
+                stamp: Some(path.clone()),
+                ..Default::default()
+            };
+            assert!(!plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
+            assert!(release_late_ubol(&mut gate, 1));
+            // Closing Ventus now must not leave a record that vouches for a stuck copy.
+            assert!(!path.exists());
+            gate
+        };
+
+        assert!(finish_ubol_sync(&mut late(), 1, false));
+        assert!(!setup.start("159", true));
+
+        // Never ready: the last limit still reinstalls it.
+        let mut gate = late();
+        assert!(ubol_needs_reinstall(&gate, 1, false));
+        assert!(plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
     }
 }
 
@@ -827,11 +857,6 @@ fn start_ubol_sync(
         .ok()
         .and_then(|version| ubol_stamp(dir, &version));
     let refresh = plan_ubol_sync(gate, stamp);
-    let timeout = if gate.reused {
-        UBOL_REUSE_TIMEOUT_MS
-    } else {
-        UBOL_SYNC_TIMEOUT_MS
-    };
     gate.sites = sites;
     gate.owner = owner.map(str::to_owned);
     gate.generation = gate.generation.wrapping_add(1).max(1);
@@ -848,11 +873,15 @@ fn start_ubol_sync(
     });
     let proxy_timeout = proxy.clone();
     rt.spawn(async move {
-        tokio::time::sleep(Duration::from_millis(timeout)).await;
-        let _ = proxy_timeout.send_event(AppEvent::UbolSyncTimeout {
-            generation,
-            incognito,
-        });
+        let more = UBOL_STUCK_TIMEOUT_MS - UBOL_SYNC_TIMEOUT_MS;
+        for (wait, stuck) in [(UBOL_SYNC_TIMEOUT_MS, false), (more, true)] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let _ = proxy_timeout.send_event(AppEvent::UbolSyncTimeout {
+                generation,
+                incognito,
+                stuck,
+            });
+        }
     });
 }
 
@@ -1021,6 +1050,28 @@ fn finish_ubol_sync(gate: &mut UbolGate, generation: u64, timeout: bool) -> bool
     true
 }
 
+/// uBOL is still starting after the first limit: stop holding pages, but let it finish.
+/// False if this start is over or holds no pages.
+fn release_late_ubol(gate: &mut UbolGate, generation: u64) -> bool {
+    if !gate.running || gate.generation != generation || gate.failed {
+        return false;
+    }
+    gate.failed = true;
+    // If Ventus closes before uBOL is ready, the next start must not trust this copy.
+    if let (true, Some(path)) = (gate.reused, &gate.stamp) {
+        gate.pending_stamp = std::fs::read_to_string(path).ok();
+        let _ = std::fs::remove_file(path);
+    }
+    tracing::warn!(target: "ventus::ubol", generation, "ubol: still starting; pages load without it");
+    true
+}
+
+/// `checking`: uBOL is installed and only its readiness answer is missing. Before that, or
+/// during another disable, switching it off would race the change WebView2 is making.
+fn ubol_can_switch_off(gate: &UbolGate, checking: bool) -> bool {
+    gate.enabled != Some(false) && (!gate.running || (gate.failed && checking))
+}
+
 /// Identifies the uBOL copy in `dir` and the WebView2 version it runs on.
 fn ubol_stamp(dir: &std::path::Path, webview: &str) -> Option<String> {
     let manifest = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
@@ -1116,6 +1167,44 @@ mod ubol_startup_tests {
         assert_eq!(ubol_start_mode(&gate, &[], true), None);
         assert!(finish_ubol_sync(&mut gate, 1, false));
         assert!(!gate.failed);
+    }
+
+    #[test]
+    fn late_start_releases_pages_once_and_can_still_finish() {
+        let mut gate = UbolGate {
+            generation: 2,
+            running: true,
+            ..Default::default()
+        };
+        assert!(!release_late_ubol(&mut gate, 1));
+        assert!(!gate.failed);
+        assert!(release_late_ubol(&mut gate, 2));
+        assert!(!release_late_ubol(&mut gate, 2));
+        // Pages load unfiltered, and nothing starts a second sync beside this one.
+        assert!(gate.failed && gate.running);
+        assert_eq!(ubol_start_mode(&gate, &[], true), None);
+
+        assert!(finish_ubol_sync(&mut gate, 2, false));
+        assert!(ubol_ready(&gate, &[]));
+        assert!(!gate.failed);
+        assert!(!release_late_ubol(&mut gate, 2));
+    }
+
+    #[test]
+    fn switching_off_does_not_wait_for_a_late_start() {
+        let gate = |running, failed, enabled| UbolGate {
+            running,
+            failed,
+            enabled,
+            ..Default::default()
+        };
+        assert!(ubol_can_switch_off(&gate(true, true, None), true));
+        // Installing or disabling: a second change would race it.
+        assert!(!ubol_can_switch_off(&gate(true, true, None), false));
+        // Pages are held: only the running sync releases them.
+        assert!(!ubol_can_switch_off(&gate(true, false, None), true));
+        assert!(ubol_can_switch_off(&gate(false, false, Some(true)), false));
+        assert!(!ubol_can_switch_off(&gate(false, false, Some(false)), false));
     }
 
     #[test]
@@ -1378,7 +1467,7 @@ fn sync_active_ubol(
         normal_gate
     };
     if !state.settings.privacy.ad_blocker_enabled {
-        if !gate.running && gate.enabled != Some(false) {
+        if ubol_can_switch_off(gate, gate.probe.is_some()) {
             // Track the disable like a sync. Turning the blocker back on then waits for it;
             // before, the enable raced it and a late disable could switch uBOL off again
             // while Settings said it was on.
@@ -1386,7 +1475,7 @@ fn sync_active_ubol(
             let generation = gate.generation;
             gate.running = true;
             gate.owner = Some(id.clone());
-            gate.counter = None;
+            gate.close_pages();
             tracing::info!(target: "ventus::ubol", generation, incognito, "ubol: disabling");
             let proxy_done = proxy.clone();
             browser::extensions::sync_ubol(wv, dir, false, false, move |_| {
