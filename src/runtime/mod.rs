@@ -162,7 +162,7 @@ fn event_label(ev: &Event<AppEvent>) -> &'static str {
         Event::RedrawRequested(_) => "redraw",
         Event::RedrawEventsCleared => "redraw_cleared",
         Event::LoopDestroyed => "loop_destroyed",
-        Event::UserEvent(AppEvent::Chrome(cmd)) => cmd.report_name().unwrap_or("chrome_cmd"),
+        Event::UserEvent(AppEvent::Chrome(cmd)) => cmd.perf_label(),
         Event::UserEvent(ev) => ev.label(),
         Event::WindowEvent { event, .. } => match event {
             W::CloseRequested => "win:close",

@@ -1267,6 +1267,8 @@
                 exit_now();
             }
 
+            Event::UserEvent(AppEvent::WakeFlush) => {}
+
             Event::UserEvent(AppEvent::ContentProcessFailed { tab_id, fatal }) => {
                 if tab_id == "__chrome__" {
                     tracing::error!(
@@ -2658,7 +2660,7 @@
                     }
                     queue_cloud_sync(&rt, &proxy_main, &mut sync_queued);
                 }
-                clear_stale_cover(&mut state, &chrome);
+                clear_stale_cover(&mut state, &chrome, pending_wake_build.as_ref());
                 let cover_cleared = cover_before && !state.content_cover_open;
                 if let Some(tab_id) = load_end_tab_id {
                     let still_loading = state
@@ -4583,9 +4585,14 @@
                             &mut load_watches,
                             &mut load_watch_next,
                         );
+                        // WebView2 controller creation pumps Win32 messages inside
+                        // MainEventsCleared, which can leave arriving UserEvents in tao's
+                        // internal event_buffer once we return to ControlFlow::Wait.
+                        // Posting a no-op UserEvent wakes tao immediately so it drains them.
+                        let _ = proxy_main.send_event(AppEvent::WakeFlush);
                     }
                 }
-                if clear_stale_cover(&mut state, &chrome) {
+                if clear_stale_cover(&mut state, &chrome, pending_wake_build.as_ref()) {
                     apply_layout(
                         &chrome,
                         chrome_hwnd,

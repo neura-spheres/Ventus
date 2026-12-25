@@ -8829,6 +8829,7 @@ window.__neura = {
       try { nextOrigin = new URL(state.active_url).origin; } catch (_) {}
       if (!nextOrigin || prevOrigin !== nextOrigin) cancelNativeDialog();
     }
+    reconcilePendingTabSwitch(wsChanged);
     render();
     if (tabChanged || urlChanged) scheduleChromeBlurPreWarm();
     const tabSearchModal = document.getElementById('tab-search-modal');
@@ -10108,7 +10109,8 @@ function renderTabs() {
   }
   const sigRows = tabs.map(tab => tabRowHtml(tab, '', false));
   const html = sigRows.join('');
-  if (html === lastTabsHtml && lastActiveTabId === state.active_tab_id) return;
+  const activeTabId = activeTabForUi();
+  if (html === lastTabsHtml && lastActiveTabId === activeTabId) return;
 
   const structural = tabDropPending || !sameWorkspace || !tabIdsEqual(nextIds, lastRenderedIds);
   if (!structural) {
@@ -10118,7 +10120,7 @@ function renderTabs() {
       : null;
     for (let i = 0; i < tabs.length; i++) {
       const id = tabs[i].id;
-      const isActive = id === state.active_tab_id;
+      const isActive = id === activeTabId;
       const changed = sigRows[i] !== lastRowSig[id];
       if (changed) lastRowSig[id] = sigRows[i];
       const vEl = vMap.get(id);
@@ -10131,7 +10133,7 @@ function renderTabs() {
       }
     }
     lastTabsHtml = html;
-    lastActiveTabId = state.active_tab_id || null;
+    lastActiveTabId = activeTabId || null;
     if (horizontalScroll) horizontalScroll.scrollLeft = horizontalLeft;
     requestAnimationFrame(() => {
       sizeHorizontalTabs();
@@ -10141,9 +10143,9 @@ function renderTabs() {
   }
 
   const prevRowSig = lastRowSig;
-  const activeRows = tabs.map(tab => tabRowHtml(tab, state.active_tab_id, enteringIds.has(tab.id)));
+  const activeRows = tabs.map(tab => tabRowHtml(tab, activeTabId, enteringIds.has(tab.id)));
   lastTabsHtml = html;
-  lastActiveTabId = state.active_tab_id || null;
+  lastActiveTabId = activeTabId || null;
   lastRenderedIds = nextIds.slice();
   lastRowSig = {};
   for (let i = 0; i < tabs.length; i++) lastRowSig[tabs[i].id] = sigRows[i];
@@ -10162,7 +10164,7 @@ function renderTabs() {
       let cursor = horizontalList.firstElementChild;
       for (let i = 0; i < tabs.length; i++) {
         const tab = tabs[i];
-        const isActive = tab.id === state.active_tab_id;
+        const isActive = tab.id === activeTabId;
         let el = existing.get(tab.id);
         if (el) {
           if (sigRows[i] !== prevRowSig[tab.id]) patchTabEl(el, sigRows[i], isActive);
@@ -11585,8 +11587,21 @@ function clearToolbarDropMarks() {
 // ============================================================
 // ACTIONS
 // ============================================================
+let pendingTabSwitches = [];
+function activeTabForUi() {
+  return pendingTabSwitches.at(-1) ?? state.active_tab_id;
+}
+// Rust answers clicks in order: drop those for closed tabs, then those that already landed.
+function reconcilePendingTabSwitch(wsChanged) {
+  const live = new Set(wsChanged ? [] : (state.tabs || [])
+    .filter(t => t.workspace_id === state.active_workspace_id).map(t => t.id));
+  const pending = pendingTabSwitches.filter(id => live.has(id));
+  const next = pending.findIndex(id => id !== state.active_tab_id);
+  pendingTabSwitches = next < 0 ? [] : pending.slice(next);
+}
 function switchTab(id) {
-  if (id === state.active_tab_id) return;
+  if (id === activeTabForUi() || !state.tabs.some(t => t.id === id)) return;
+  pendingTabSwitches.push(id);
   document.querySelectorAll('#sb-page .tab-item, #horizontal-tab-list .tab-item').forEach(el => {
     el.classList.toggle('active', el.dataset.reorderId === id);
   });
@@ -11795,7 +11810,7 @@ function openIncognitoWorkspace() {
 // or silently create one named "Incognito" if none exists yet.
 function switchToTabIndex(i) {
   const tab = (state.tabs || [])[i];
-  if (tab) send('SwitchTab', {id: tab.id});
+  if (tab) switchTab(tab.id);
 }
 function openWorkspaceModal(wsId = null) {
   renderWsIconGrid();
@@ -19344,7 +19359,8 @@ function isSelectableAiTarget(target) {
 function closeChromePopovers(target) {
   const inside = selector => target && target.closest && target.closest(selector);
   const tab = inside('.tab-item[data-reorder-id]');
-  const switchingTabs = tab && tab.dataset.reorderId !== state.active_tab_id;
+  // While a click waits for Rust, the prompt still belongs to the old tab.
+  const switchingTabs = tab && (pendingTabSwitches.length || tab.dataset.reorderId !== state.active_tab_id);
   if (permActive && !switchingTabs && !inside('#perm-prompt')) decidePermission('dismiss');
   if (inside('.vsel-menu') || inside('.vcal-menu')) return;
   const ctx = document.getElementById('context-menu');
@@ -21594,7 +21610,7 @@ function tabContextMenu(ev, tabId) {
       label: 'Reload',
       action: () => {
         // Switch first so the Reload command acts on the right tab
-        if (tabId !== state.active_tab_id) send('SwitchTab', {id: tabId});
+        switchTab(tabId);
         send('Reload');
       }
     },
@@ -22039,7 +22055,7 @@ document.addEventListener('keydown', e => {
   else if (ctrl && !e.shiftKey && /^[1-9]$/.test(e.key)) { e.preventDefault(); switchToTabIndex(parseInt(e.key, 10) - 1); }
   else if (ctrl && key === 'tab') { e.preventDefault(); send('SwitchTabOffset', {delta: e.shiftKey ? -1 : 1}); }
   else if (ctrl && key === 't') { e.preventDefault(); openNewTabSpotlight(); }
-  else if (ctrl && e.key === 'w') { e.preventDefault(); if (state.active_tab_id) send('CloseTab', {id: state.active_tab_id}); }
+  else if (ctrl && e.key === 'w') { e.preventDefault(); const id = activeTabForUi(); if (id) send('CloseTab', {id}); }
   else if (ctrl && key === 'l') { e.preventDefault(); focusUrl(); }
   else if (ctrl && key === 'k') { e.preventDefault(); openTabSearch(); }
   else if (ctrl && key === 'f') { e.preventDefault(); openFindBar(); }

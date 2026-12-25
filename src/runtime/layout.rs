@@ -933,6 +933,16 @@ mod ubol_startup_tests {
         assert_eq!(private.enabled, None);
         assert!(private.running);
     }
+
+    #[test]
+    fn stale_cover_stays_open_while_active_tab_waits_for_deferred_wake_build() {
+        let wake = ("tab-b".to_string(), "https://example.com".to_string());
+        assert!(!should_clear_stale_cover(true, Some("tab-b"), false, Some(&wake)));
+        assert!(should_clear_stale_cover(true, Some("tab-c"), false, Some(&wake)));
+        assert!(should_clear_stale_cover(true, Some("tab-b"), false, None));
+        assert!(!should_clear_stale_cover(true, Some("tab-b"), true, None));
+        assert!(!should_clear_stale_cover(false, Some("tab-b"), false, None));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1280,8 +1290,28 @@ fn active_tab_loading(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
-fn clear_stale_cover(state: &mut AppState, chrome: &WebView) -> bool {
-    if !state.content_cover_open || active_tab_loading(state) {
+fn should_clear_stale_cover(
+    cover_open: bool,
+    active_tab_id: Option<&str>,
+    active_loading: bool,
+    pending_wake_build: Option<&(String, String)>,
+) -> bool {
+    let wake_pending = pending_wake_build
+        .is_some_and(|(id, _)| active_tab_id == Some(id.as_str()));
+    cover_open && !active_loading && !wake_pending
+}
+
+fn clear_stale_cover(
+    state: &mut AppState,
+    chrome: &WebView,
+    pending_wake_build: Option<&(String, String)>,
+) -> bool {
+    if !should_clear_stale_cover(
+        state.content_cover_open,
+        state.tab_manager.active_tab_id.as_deref(),
+        active_tab_loading(state),
+        pending_wake_build,
+    ) {
         return false;
     }
     state.set_content_cover(chrome, false);
