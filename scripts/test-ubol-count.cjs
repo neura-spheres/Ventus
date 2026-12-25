@@ -64,3 +64,16 @@ test('the toolbar reads a few times per page, and not on paused or internal page
   assert.equal(timers.size, 0);
   assert.equal(run('blockedKey'), '');
 });
+
+test('a page whose uBOL was reloaded asks to be replaced, any other failure is an unknown count', async () => {
+  const answer = async id => {
+    let sent;
+    const chrome = {runtime: {id}, tabs: {query: async () => { throw new Error('Extension context invalidated.'); }}};
+    const window = {ipc: {postMessage: message => { sent = JSON.parse(message); }}};
+    vm.runInNewContext(source, {window, chrome});
+    await window.countBlocked('t1', 'https://a.test/');
+    return sent;
+  };
+  assert.deepEqual(await answer(undefined), {gone: true});
+  assert.deepEqual(await answer('nbdogepdfndabfhfhifgmlkkjjffnimb'), {tab_id: 't1', count: null});
+});

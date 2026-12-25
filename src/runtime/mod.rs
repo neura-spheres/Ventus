@@ -162,7 +162,7 @@ fn event_label(ev: &Event<AppEvent>) -> &'static str {
         Event::RedrawRequested(_) => "redraw",
         Event::RedrawEventsCleared => "redraw_cleared",
         Event::LoopDestroyed => "loop_destroyed",
-        Event::UserEvent(AppEvent::Chrome(cmd)) => cmd.report_name().unwrap_or("chrome_cmd"),
+        Event::UserEvent(AppEvent::Chrome(cmd)) => cmd.perf_label(),
         Event::UserEvent(ev) => ev.label(),
         Event::WindowEvent { event, .. } => match event {
             W::CloseRequested => "win:close",
@@ -980,7 +980,10 @@ pub fn run() {
     let mut sync_queued = false;
     let mut sync_dirty = [false; 5];
     let mut sync_engine: Option<cloud::engine::Engine> = None;
-    let mut normal_ubol = UbolGate::default();
+    let mut normal_ubol = UbolGate {
+        stamp: Some(ubol_stamp_path(&data_dir)),
+        ..Default::default()
+    };
     if new_window {
         // The main window already loaded uBOL into the shared browser process. Re-adding it here
         // would reload it under the main window's open tabs.

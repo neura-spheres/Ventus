@@ -864,6 +864,34 @@ impl ChromeCommand {
             ChromeCommand::SendReport { .. } => Some("send_report"),
         }
     }
+
+    /// Detailed command name for slow-handler / freeze diagnostics (`MainEventTimer`).
+    /// Keeps `report_name()` unchanged so high-frequency internal UI messages are not
+    /// promoted into feature-usage reports.
+    pub fn perf_label(&self) -> &'static str {
+        self.report_name().unwrap_or_else(|| match self {
+            ChromeCommand::GetHistory { .. } => "get_history",
+            ChromeCommand::OmniboxSuggest { .. } => "omnibox_suggest",
+            ChromeCommand::FetchSearchSuggestions { .. } => "fetch_search_suggestions",
+            ChromeCommand::GetFileIcons { .. } => "get_file_icons",
+            ChromeCommand::SearchTabs { .. } => "search_tabs",
+            ChromeCommand::FindInPage { .. } => "find_in_page",
+            ChromeCommand::SidebarPeek { .. } => "sidebar_peek",
+            ChromeCommand::SidebarAutoClose => "sidebar_auto_close",
+            ChromeCommand::SidebarClipWidth { .. } => "sidebar_clip_width",
+            ChromeCommand::SidebarFrost { .. } => "sidebar_frost",
+            ChromeCommand::SuggestionOverlay { .. } => "suggestion_overlay",
+            ChromeCommand::MediaButtonHover { .. } => "media_button_hover",
+            ChromeCommand::ChromeReady => "chrome_ready",
+            ChromeCommand::ContentPointerDown => "content_pointer_down",
+            ChromeCommand::CloseContextMenu => "close_context_menu",
+            ChromeCommand::GetBlockedCount => "get_blocked_count",
+            ChromeCommand::NewtabPainted { .. } => "newtab_painted",
+            ChromeCommand::ResizeDevtools { .. } => "resize_devtools",
+            ChromeCommand::WebShortcut { .. } => "check_web_shortcut",
+            _ => "chrome_cmd",
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -939,6 +967,9 @@ pub enum AppEvent {
     NewtabHoldTimeout {
         id: u64,
     },
+    /// Posted right after a deferred WebView2 build inside `MainEventsCleared` so tao
+    /// wakes immediately and drains any events buffered during the nested message pump.
+    WakeFlush,
     Shortcut {
         code: u32,
     },
@@ -1012,7 +1043,6 @@ pub enum AppEvent {
     },
     BlockedCount {
         tab_id: String,
-        incognito: bool,
         count: Option<u32>,
     },
     /// Turning the ad blocker off finished (or gave up waiting).
@@ -1593,6 +1623,7 @@ impl AppEvent {
             AppEvent::MediaSessionUpdate(_) => "media_session_update",
             AppEvent::MediaArtworkReady { .. } => "media_artwork_ready",
             AppEvent::MediaKeyAction { .. } => "media_key_action",
+            AppEvent::WakeFlush => "wake_flush",
         }
     }
 }
@@ -1620,6 +1651,36 @@ mod tests {
         current.fetch_add(1, Ordering::SeqCst);
         assert!(sent.from_current_run().is_none());
         assert!(AppEvent::CurrencyRatesFailed.from_current_run().is_some());
+    }
+
+    #[test]
+    fn perf_label_names_high_frequency_commands_without_changing_report_name() {
+        use super::{ChromeCommand, WebShortcutAction};
+        assert_eq!(ChromeCommand::GetBlockedCount.report_name(), None);
+        assert_eq!(
+            ChromeCommand::GetBlockedCount.perf_label(),
+            "get_blocked_count"
+        );
+        assert_eq!(
+            ChromeCommand::SidebarPeek {
+                visible: true,
+                pinned: false
+            }
+            .perf_label(),
+            "sidebar_peek"
+        );
+        assert_eq!(
+            ChromeCommand::WebShortcut {
+                tab_id: "t1".into(),
+                action: WebShortcutAction::Check,
+            }
+            .perf_label(),
+            "check_web_shortcut"
+        );
+        assert_eq!(
+            ChromeCommand::SwitchTab { id: "t1".into() }.perf_label(),
+            "switch_tab"
+        );
     }
 
     #[test]

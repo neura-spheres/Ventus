@@ -123,7 +123,7 @@ if ( $hasRegexes$ ) {
 
 // Execute scriptlets
 if ( todo.size && todo.has(0) === false ) {
-    const arglists = /* 15 */ ["","1,0,1","8,2,3","8,4,5","8,6,7","8,8,9","8,10,3","13,11,12","8,13,5","6,14,15,16","9,17","9,18","5,19,20","1,0,21","1,0,22"];
+    const arglists = /* 15 */ ["","1,0,1","8,2,3","8,4,5","8,6,7","8,8,9","8,10,3","13,11,12","8,13,5","7,14,15,16","9,17","9,18","5,19,20","1,0,21","1,0,22"];
     const args = /* 23 */ ["script","/run[\\s\\S]*?data[\\s\\S]*?OnClick[\\s\\S]*?ad\\d_/","daily_ad_closed","true","ad_popup_hide_36","1","hideMainBottomSheet","Y","popup_view","disable","hideFrontPagePopup","type_ad","#shortcutArea","adv","#cmtFormTable textarea","cols","50","gaejuki_ad","find_ab","/adblock_detected/","$remove$","/background:[\\s\\S]+setTimeout\\( *\\( *\\) *=> *[A-Za-z0-9]+\\.remove\\( *\\)[\\s\\S]+Math\\.random\\( *\\) *< *percent *\\/ *100/","/finally *{\\n* *document.documentElement.removeChild\\( *[A-Za-z0-9]+ *\\) *;\\n* *}([ \\n]|.)+_ad\"]\\);/"];
     const { functionRefs } = scriptletGlobals;
     for ( const ref of todo ) {
@@ -139,6 +139,6 @@ if ( todo.size && todo.has(0) === false ) {
 /******************************************************************************/
 
 // End of local scope
-})("94d728e6-923f-488b-8f11-a622f68460bc");
+})("e0f2eae4-d8e3-4584-98d4-c8cbed04882a");
 
 void 0;

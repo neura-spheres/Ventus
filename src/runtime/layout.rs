@@ -36,6 +36,8 @@ struct AppLayout {
 }
 
 const UBOL_SYNC_TIMEOUT_MS: u64 = 15000;
+// A reused copy is normally ready in about a second; past this, reinstall it instead.
+const UBOL_REUSE_TIMEOUT_MS: u64 = 5000;
 
 impl AppLayout {
     fn calculate(
@@ -398,16 +400,21 @@ struct UbolGate {
     owner: Option<String>,
     reloads: HashMap<String, String>,
     probe: Option<WebView>,
-    // Hidden uBOL page that reads the blocked count, and since when it owes an answer.
+    // Hidden uBOL page that reads the blocked count. Kept alive until uBOL is
+    // reloaded/disabled, the extension renderer exits, or scripting it fails.
     counter: Option<WebView>,
-    count_asked: Option<Instant>,
+    // File recording the uBOL copy that last became ready. None (Incognito): always reinstall.
+    stamp: Option<std::path::PathBuf>,
+    // Written to `stamp` once the reinstall now running reports ready.
+    pending_stamp: Option<String>,
+    // This start uses the copy WebView2 already has, without reinstalling it.
+    reused: bool,
 }
 
 impl UbolGate {
     fn close_pages(&mut self) {
         self.probe = None;
         self.counter = None;
-        self.count_asked = None;
     }
 
     fn holds_navigation(&self, tab_id: &str, url: &str) -> bool {
@@ -451,10 +458,23 @@ fn runtime_ubol_dir(
     data_dir: &std::path::Path,
     source: &std::path::Path,
 ) -> anyhow::Result<std::path::PathBuf> {
-    let dest = data_dir.join("extensions").join("ubol");
-    if ubol_manifests_match(source, &dest) {
-        return Ok(dest);
+    // Not "ubol": profiles from before v1.0.45 still list an extension with a path-based ID
+    // there, and WebView2 loads neither extension while two IDs share one folder.
+    let dest = data_dir.join("extensions").join("ubol-v2");
+    let old = data_dir.join("extensions").join("ubol");
+    let current = ubol_manifests_match(source, &dest);
+    // The old folder is back when an older Ventus ran, which registered uBOL from there again.
+    if !current || old.exists() {
+        let _ = std::fs::remove_file(ubol_stamp_path(data_dir));
     }
+    if !current {
+        replace_ubol_copy(source, &dest)?;
+    }
+    let _ = std::fs::remove_dir_all(old);
+    Ok(dest)
+}
+
+fn replace_ubol_copy(source: &std::path::Path, dest: &std::path::Path) -> anyhow::Result<()> {
     let parent = dest
         .parent()
         .ok_or_else(|| anyhow::anyhow!("missing extension parent"))?;
@@ -462,19 +482,23 @@ fn runtime_ubol_dir(
     let tmp = parent.join("ubol_tmp");
     let _ = std::fs::remove_dir_all(&tmp);
     copy_dir(source, &tmp)?;
-    let _ = std::fs::remove_dir_all(&dest);
-    match std::fs::rename(&tmp, &dest) {
-        Ok(()) => Ok(dest),
+    let _ = std::fs::remove_dir_all(dest);
+    match std::fs::rename(&tmp, dest) {
+        Ok(()) => Ok(()),
         Err(err) => {
-            let _ = std::fs::remove_dir_all(&dest);
-            copy_dir(&tmp, &dest)?;
+            let _ = std::fs::remove_dir_all(dest);
+            copy_dir(&tmp, dest)?;
             let _ = std::fs::remove_dir_all(&tmp);
             if !dest.join("manifest.json").exists() {
                 return Err(err.into());
             }
-            Ok(dest)
+            Ok(())
         }
     }
+}
+
+fn ubol_stamp_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("extensions").join("ubol-ready.txt")
 }
 
 fn ubol_manifests_match(source: &std::path::Path, dest: &std::path::Path) -> bool {
@@ -539,6 +563,197 @@ mod ubol_update_tests {
         std::fs::create_dir(dest.join("manifest.json")).unwrap();
         assert!(!ubol_manifests_match(&source, &dest));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    struct Setup {
+        root: std::path::PathBuf,
+        source: std::path::PathBuf,
+        data: std::path::PathBuf,
+    }
+
+    impl Setup {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("ventus-ubol-{}", uuid::Uuid::new_v4()));
+            let (source, data) = (root.join("bundle"), root.join("data"));
+            std::fs::create_dir_all(&source).unwrap();
+            std::fs::write(source.join("manifest.json"), r#"{"version":"1"}"#).unwrap();
+            std::fs::write(source.join("background.js"), "old code").unwrap();
+            Self { root, source, data }
+        }
+
+        /// One app start: refresh the copy, plan the sync, report `ready`. True = reinstalled.
+        fn start(&self, webview: &str, ready: bool) -> bool {
+            let dir = runtime_ubol_dir(&self.data, &self.source).unwrap();
+            let mut gate = UbolGate {
+                generation: 1,
+                running: true,
+                stamp: Some(ubol_stamp_path(&self.data)),
+                ..Default::default()
+            };
+            let reinstall = plan_ubol_sync(&mut gate, ubol_stamp(&dir, webview));
+            assert!(finish_ubol_sync(&mut gate, 1, !ready));
+            reinstall
+        }
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn copy_leaves_the_folder_that_old_extension_ids_point_to() {
+        let setup = Setup::new();
+        let old = setup.data.join("extensions").join("ubol");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("manifest.json"), r#"{"version":"1"}"#).unwrap();
+
+        let dest = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        assert_ne!(dest, old);
+        assert!(dest.join("background.js").exists());
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn unchanged_extension_is_reinstalled_only_once() {
+        let setup = Setup::new();
+        assert!(setup.start("159", true));
+        assert!(!setup.start("159", true));
+        assert!(!setup.start("159", true));
+    }
+
+    #[test]
+    fn changed_extension_is_reinstalled() {
+        let setup = Setup::new();
+        setup.start("159", true);
+        std::fs::write(setup.source.join("manifest.json"), r#"{"version":"2"}"#).unwrap();
+        std::fs::write(setup.source.join("background.js"), "new code").unwrap();
+        assert!(setup.start("159", true));
+        assert!(!setup.start("159", true));
+    }
+
+    #[test]
+    fn leftover_record_does_not_vouch_for_a_changed_extension() {
+        let setup = Setup::new();
+        setup.start("159", true);
+        let path = ubol_stamp_path(&setup.data);
+        let old = std::fs::read(&path).unwrap();
+        std::fs::write(setup.source.join("manifest.json"), r#"{"version":"2"}"#).unwrap();
+        let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        // As if the record was locked and could not be deleted.
+        std::fs::write(&path, old).unwrap();
+        let mut gate = UbolGate {
+            stamp: Some(path),
+            ..Default::default()
+        };
+        assert!(plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
+    }
+
+    #[test]
+    fn code_copied_again_under_the_same_manifest_is_reinstalled() {
+        let setup = Setup::new();
+        setup.start("159", true);
+        std::fs::write(setup.source.join("background.js"), "new code").unwrap();
+        let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        std::fs::remove_file(dir.join("manifest.json")).unwrap();
+        assert!(setup.start("159", true));
+    }
+
+    #[test]
+    fn new_webview2_version_reinstalls() {
+        let setup = Setup::new();
+        setup.start("159", true);
+        assert!(!setup.start("159", true));
+        assert!(setup.start("160", true));
+    }
+
+    #[test]
+    fn start_that_never_got_ready_is_not_trusted_next_time() {
+        let setup = Setup::new();
+        assert!(setup.start("159", false));
+        assert!(setup.start("159", true));
+        assert!(!setup.start("159", true));
+    }
+
+    #[test]
+    fn older_ventus_running_in_between_forces_a_reinstall() {
+        // It registers uBOL from its own folder again, so WebView2 may run that code.
+        let setup = Setup::new();
+        setup.start("159", true);
+        assert!(!setup.start("159", true));
+        std::fs::create_dir_all(setup.data.join("extensions").join("ubol")).unwrap();
+        assert!(setup.start("159", true));
+    }
+
+    #[test]
+    fn only_a_reinstall_is_recorded_as_ready() {
+        let setup = Setup::new();
+        let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        let path = ubol_stamp_path(&setup.data);
+        // A site change, or a second window, syncs a copy it did not install.
+        let mut gate = UbolGate {
+            generation: 1,
+            running: true,
+            enabled: Some(true),
+            stamp: Some(path.clone()),
+            ..Default::default()
+        };
+        assert!(!plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
+        assert!(!gate.reused);
+        assert!(finish_ubol_sync(&mut gate, 1, false));
+        assert!(!path.exists());
+        assert!(setup.start("159", true));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn switching_the_blocker_off_forces_a_reinstall() {
+        // A disabled extension never finishes starting again, so sync_ubol replaces it. Planned as
+        // a reuse, that reinstall would only get the short timeout.
+        let setup = Setup::new();
+        setup.start("159", true);
+        let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        let mut gate = UbolGate {
+            generation: 2,
+            running: true,
+            enabled: Some(true),
+            stamp: Some(ubol_stamp_path(&setup.data)),
+            ..Default::default()
+        };
+        assert!(finish_ubol_disable(&mut gate, 2));
+        assert!(plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
+        assert!(!gate.reused);
+    }
+
+    #[test]
+    fn incognito_always_reinstalls() {
+        let setup = Setup::new();
+        setup.start("159", true);
+        let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        let mut gate = UbolGate::default();
+        assert!(plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
+    }
+
+    #[test]
+    fn reused_copy_that_never_gets_ready_is_reinstalled_once() {
+        let setup = Setup::new();
+        setup.start("159", true);
+        let dir = runtime_ubol_dir(&setup.data, &setup.source).unwrap();
+        let mut gate = UbolGate {
+            generation: 5,
+            running: true,
+            stamp: Some(ubol_stamp_path(&setup.data)),
+            ..Default::default()
+        };
+        assert!(!plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
+        assert!(!ubol_needs_reinstall(&gate, 5, true));
+        assert!(!ubol_needs_reinstall(&gate, 4, false));
+        assert!(ubol_needs_reinstall(&gate, 5, false));
+
+        // Even if the record could not be deleted, the retry reinstalls and cannot loop.
+        assert!(plan_ubol_sync(&mut gate, ubol_stamp(&dir, "159")));
+        assert!(!ubol_needs_reinstall(&gate, 5, false));
     }
 }
 
@@ -605,17 +820,24 @@ fn start_ubol_sync(
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
     rt: &tokio::runtime::Runtime,
 ) {
-    // A site change needs no extension reload.
-    let refresh = gate.enabled != Some(true);
-    if refresh {
+    if gate.enabled != Some(true) {
         gate.counter = None;
     }
+    let stamp = wry::webview_version()
+        .ok()
+        .and_then(|version| ubol_stamp(dir, &version));
+    let refresh = plan_ubol_sync(gate, stamp);
+    let timeout = if gate.reused {
+        UBOL_REUSE_TIMEOUT_MS
+    } else {
+        UBOL_SYNC_TIMEOUT_MS
+    };
     gate.sites = sites;
     gate.owner = owner.map(str::to_owned);
     gate.generation = gate.generation.wrapping_add(1).max(1);
     let generation = gate.generation;
     gate.running = true;
-    tracing::info!(target: "ventus::ubol", generation, incognito, tab = ?owner, "ubol: initialization started");
+    tracing::info!(target: "ventus::ubol", generation, incognito, tab = ?owner, reused = gate.reused, "ubol: initialization started");
     let proxy_done = proxy.clone();
     browser::extensions::sync_ubol(view, dir, true, refresh, move |extension_id| {
         let _ = proxy_done.send_event(AppEvent::UbolExtensionEnabled {
@@ -626,7 +848,7 @@ fn start_ubol_sync(
     });
     let proxy_timeout = proxy.clone();
     rt.spawn(async move {
-        tokio::time::sleep(Duration::from_millis(UBOL_SYNC_TIMEOUT_MS)).await;
+        tokio::time::sleep(Duration::from_millis(timeout)).await;
         let _ = proxy_timeout.send_event(AppEvent::UbolSyncTimeout {
             generation,
             incognito,
@@ -669,8 +891,31 @@ fn build_ubol_probe(
     })
 }
 
+const UBOL_COUNTER_NORMAL_ID: &str = "__ubol_counter__";
+const UBOL_COUNTER_INCOGNITO_ID: &str = "__ubol_counter_incognito__";
+
+/// Drops the cached counter WebView only when its extension renderer actually exited.
+/// Transient unresponsiveness (`fatal == false`) under heavy CPU load leaves it intact
+/// so we never trigger a synchronous WebView rebuild loop while the system is busy.
+fn handle_ubol_counter_process_failed(
+    tab_id: &str,
+    fatal: bool,
+    normal: &mut UbolGate,
+    incognito: &mut UbolGate,
+) -> bool {
+    let gate = match tab_id {
+        UBOL_COUNTER_NORMAL_ID => normal,
+        UBOL_COUNTER_INCOGNITO_ID => incognito,
+        _ => return false,
+    };
+    if fatal {
+        gate.counter = None;
+    }
+    true
+}
+
 /// Asks uBOL for its own per-tab count, so nothing runs in the web page and nothing is logged.
-/// The page is kept: building a WebView blocks the UI for about 0.1s, asking it does not.
+/// The page is kept: building a WebView blocks the UI, asking an existing one does not.
 #[allow(clippy::too_many_arguments)]
 fn ask_blocked_count(
     gate: &mut UbolGate,
@@ -687,26 +932,29 @@ fn ask_blocked_count(
         serde_json::to_string(tab_id)?,
         serde_json::to_string(tab_url)?
     );
-    // It answers within milliseconds; silence means uBOL was reloaded under it.
-    if gate.count_asked.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
-        gate.counter = None;
-        gate.count_asked = None;
-    }
-    gate.count_asked.get_or_insert_with(Instant::now);
     if let Some(counter) = &gate.counter {
-        counter.evaluate_script(&ask)?;
-        return Ok(());
+        if counter.evaluate_script(&ask).is_ok() {
+            return Ok(());
+        }
     }
     let script = format!("{}\n{ask}", include_str!("../ui/ubol-count.js"));
-    let proxy = proxy.clone();
+    let proxy_msg = proxy.clone();
     let page = "web_accessible_resources/noop.html";
-    gate.counter = Some(build_ubol_page(window, context, extension_id, page, &script, move |value| {
-        let _ = proxy.send_event(AppEvent::BlockedCount {
-            tab_id: value["tab_id"].as_str().unwrap_or_default().to_owned(),
-            incognito,
-            count: value["count"].as_u64().and_then(|n| n.try_into().ok()),
+    let id = if incognito { UBOL_COUNTER_INCOGNITO_ID } else { UBOL_COUNTER_NORMAL_ID };
+    let counter = build_ubol_page(window, context, extension_id, page, &script, move |value| {
+        let _ = proxy_msg.send_event(if value["gone"] == true {
+            // As useless as a crashed page: drop it, and the next read builds a new one.
+            AppEvent::ContentProcessFailed { tab_id: id.to_owned(), fatal: true }
+        } else {
+            AppEvent::BlockedCount {
+                tab_id: value["tab_id"].as_str().unwrap_or_default().to_owned(),
+                count: value["count"].as_u64().and_then(|n| n.try_into().ok()),
+            }
         });
-    })?);
+    })?;
+    #[cfg(windows)]
+    attach_process_failed_handler(&counter, proxy.clone(), id.to_owned(), incognito);
+    gate.counter = Some(counter);
     Ok(())
 }
 
@@ -755,6 +1003,12 @@ fn finish_ubol_sync(gate: &mut UbolGate, generation: u64, timeout: bool) -> bool
     }
     gate.running = false;
     gate.probe = None;
+    let stamp = gate.pending_stamp.take().filter(|_| !timeout);
+    if let (Some(path), Some(stamp)) = (&gate.stamp, stamp) {
+        if let Err(err) = std::fs::write(path, stamp) {
+            tracing::warn!(target: "ventus::ubol", %err, "ubol: could not record the ready copy");
+        }
+    }
     if timeout {
         gate.enabled = None;
         gate.failed = true;
@@ -767,6 +1021,37 @@ fn finish_ubol_sync(gate: &mut UbolGate, generation: u64, timeout: bool) -> bool
     true
 }
 
+/// Identifies the uBOL copy in `dir` and the WebView2 version it runs on.
+fn ubol_stamp(dir: &std::path::Path, webview: &str) -> Option<String> {
+    let manifest = std::fs::read_to_string(dir.join("manifest.json")).ok()?;
+    Some(format!("{webview}\n{manifest}"))
+}
+
+/// Decides whether this sync reinstalls uBOL (`true`) or uses the copy WebView2 already has.
+/// Reuse needs proof that nothing changed since that copy was installed and became ready: after
+/// a file change WebView2 keeps running the old code, and the readiness check still passes.
+fn plan_ubol_sync(gate: &mut UbolGate, now: Option<String>) -> bool {
+    // A site change needs no extension reload.
+    let start = gate.enabled != Some(true);
+    let recorded = gate
+        .stamp
+        .as_ref()
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    let retry = gate.reused;
+    gate.reused = start && now.is_some() && recorded == now && !retry;
+    let reinstall = start && !gate.reused;
+    if let (true, Some(path)) = (reinstall, &gate.stamp) {
+        let _ = std::fs::remove_file(path);
+    }
+    gate.pending_stamp = now.filter(|_| reinstall);
+    reinstall
+}
+
+/// A reused copy did not become ready. Reinstall it before giving up on this start.
+fn ubol_needs_reinstall(gate: &UbolGate, generation: u64, ready: bool) -> bool {
+    !ready && gate.reused && gate.running && gate.generation == generation
+}
+
 /// The disable for `generation` finished (or timed out). Stale reports are ignored.
 fn finish_ubol_disable(gate: &mut UbolGate, generation: u64) -> bool {
     if !gate.running || gate.generation != generation {
@@ -775,6 +1060,10 @@ fn finish_ubol_disable(gate: &mut UbolGate, generation: u64) -> bool {
     gate.running = false;
     gate.probe = None;
     gate.enabled = Some(false);
+    // Switching it back on reinstalls uBOL, so there is no copy left to reuse.
+    if let Some(path) = &gate.stamp {
+        let _ = std::fs::remove_file(path);
+    }
     true
 }
 
@@ -932,6 +1221,36 @@ mod ubol_startup_tests {
         assert_eq!(normal.enabled, Some(true));
         assert_eq!(private.enabled, None);
         assert!(private.running);
+    }
+
+    #[test]
+    fn counter_process_failed_only_handles_counter_sentinels() {
+        let mut normal = UbolGate::default();
+        let mut private = UbolGate::default();
+        assert!(!handle_ubol_counter_process_failed("tab-1", true, &mut normal, &mut private));
+        assert!(!handle_ubol_counter_process_failed("__chrome__", true, &mut normal, &mut private));
+        assert!(handle_ubol_counter_process_failed(
+            UBOL_COUNTER_NORMAL_ID,
+            false,
+            &mut normal,
+            &mut private
+        ));
+        assert!(handle_ubol_counter_process_failed(
+            UBOL_COUNTER_INCOGNITO_ID,
+            true,
+            &mut normal,
+            &mut private
+        ));
+    }
+
+    #[test]
+    fn stale_cover_stays_open_while_active_tab_waits_for_deferred_wake_build() {
+        let wake = ("tab-b".to_string(), "https://example.com".to_string());
+        assert!(!should_clear_stale_cover(true, Some("tab-b"), false, Some(&wake)));
+        assert!(should_clear_stale_cover(true, Some("tab-c"), false, Some(&wake)));
+        assert!(should_clear_stale_cover(true, Some("tab-b"), false, None));
+        assert!(!should_clear_stale_cover(true, Some("tab-b"), true, None));
+        assert!(!should_clear_stale_cover(false, Some("tab-b"), false, None));
     }
 }
 
@@ -1280,8 +1599,28 @@ fn active_tab_loading(state: &AppState) -> bool {
         .unwrap_or(false)
 }
 
-fn clear_stale_cover(state: &mut AppState, chrome: &WebView) -> bool {
-    if !state.content_cover_open || active_tab_loading(state) {
+fn should_clear_stale_cover(
+    cover_open: bool,
+    active_tab_id: Option<&str>,
+    active_loading: bool,
+    pending_wake_build: Option<&(String, String)>,
+) -> bool {
+    let wake_pending = pending_wake_build
+        .is_some_and(|(id, _)| active_tab_id == Some(id.as_str()));
+    cover_open && !active_loading && !wake_pending
+}
+
+fn clear_stale_cover(
+    state: &mut AppState,
+    chrome: &WebView,
+    pending_wake_build: Option<&(String, String)>,
+) -> bool {
+    if !should_clear_stale_cover(
+        state.content_cover_open,
+        state.tab_manager.active_tab_id.as_deref(),
+        active_tab_loading(state),
+        pending_wake_build,
+    ) {
         return false;
     }
     state.set_content_cover(chrome, false);

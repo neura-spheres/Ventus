@@ -36,6 +36,17 @@ This patch is local. The already-published GitHub v1.0.39 artifacts have not bee
 
 - Bundled uBOL is now the official `uBOLite_2026.1122.1948.chromium.zip` (SHA-256 `7cd72ae78fe6fa007193de633d2dec085a0da50f53283e821918a77978d105fb`).
 - Site exceptions are written to uBOL's no-filtering list. The extension is disabled only by the global setting.
-- The bundle has one local change: `declarativeNetRequestFeedback` in `manifest.json`, so the shield can show the blocked count. Re-add it after every uBOL update; a Rust test checks it.
+- The bundle has three local changes. Re-apply them after every uBOL update; tests check them: the pinned `key` in `manifest.json`, `declarativeNetRequestFeedback` in its permissions, so the shield can show the blocked count, and the `!== -1` fix in `js/scripting/prevent-popup.js`.
 - A disabled extension is removed and reinstalled when turned back on, because its worker otherwise never answers.
 - After a failed start, pages load immediately and retries run in the background. Finished pages are not stopped or reloaded.
+
+## Follow-up, 2026-12-25
+
+- Bundled uBOL is now the official `uBOLite_2026.1223.54.chromium.zip` (SHA-256 `23786d6edc047dbb0705bfa23b1abaea564e0569baa8868599f858c35450ebb5`). It needs WebView2 128 or newer.
+- Every start reinstalled uBOL, which held the first page about a second longer. Startup now reuses the copy WebView2 already has, and reinstalls only when something changed.
+- `extensions/ubol-ready.txt` in the data folder records the manifest and WebView2 version of the last reinstall that became ready. Copying the bundle or switching the blocker off deletes it. A missing or different record means reinstall. This has to be checked up front: after a file change WebView2 keeps running the old code, and the readiness check still passes.
+- A reused copy that is not ready within 5 seconds is reinstalled once, with the normal 15-second limit.
+- Incognito still installs every time, because its profile is new. A second window does not install at startup. Switching the blocker off and on there does, and then it writes the record.
+- The runtime copy moved from `extensions/ubol` to `extensions/ubol-v2`. Profiles from before v1.0.45 still list an extension with a path-based ID in the old folder. While both IDs shared that folder, WebView2 loaded neither, so uBOL looked missing at every start. The old entry stays in the profile but is harmless.
+- The old folder is deleted. If it is back, an older Ventus ran in between, so uBOL is reinstalled.
+- Reloading uBOL from another window leaves the hidden page that reads the blocked count with a dead extension context. It used to answer "unknown" forever; now it reports this and is replaced on the next read.
