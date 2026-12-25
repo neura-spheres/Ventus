@@ -1270,6 +1270,14 @@
             Event::UserEvent(AppEvent::WakeFlush) => {}
 
             Event::UserEvent(AppEvent::ContentProcessFailed { tab_id, fatal }) => {
+                if handle_ubol_counter_process_failed(
+                    &tab_id,
+                    fatal,
+                    &mut normal_ubol,
+                    &mut incognito_ubol,
+                ) {
+                    return;
+                }
                 if tab_id == "__chrome__" {
                     tracing::error!(
                         target: "ventus::content",
@@ -2208,6 +2216,13 @@
                 };
                 if let Some((generation, incognito, ready)) = ubol_result {
                     let gate = if incognito { &mut incognito_ubol } else { &mut normal_ubol };
+                    if let (true, Some(dir)) = (ubol_needs_reinstall(gate, generation, ready), ubol_dir.as_deref()) {
+                        tracing::warn!(target: "ventus::ubol", generation, "ubol: reused copy did not become ready; reinstalling");
+                        gate.probe = None;
+                        // Only the normal profile reuses a copy, and chrome shares that profile.
+                        start_ubol_sync(gate, incognito, ubol_sites(&state, incognito), &chrome, None, dir, &proxy_main, &rt);
+                        return;
+                    }
                     let retried = gate.failed;
                     if finish_ubol_sync(gate, generation, !ready) {
                         if !ready && !retried {
@@ -2246,9 +2261,7 @@
                     }
                     return;
                 }
-                if let AppEvent::BlockedCount { tab_id, incognito, count } = &app_event {
-                    let gate = if *incognito { &mut incognito_ubol } else { &mut normal_ubol };
-                    gate.count_asked = None;
+                if let AppEvent::BlockedCount { tab_id, count } = &app_event {
                     let _ = chrome.evaluate_script(&format!(
                         "window.__neura&&window.__neura.setBlockedCount({},{})",
                         serde_json::json!(tab_id),
@@ -4985,8 +4998,15 @@
                 let zoom_before = state.settings.appearance.zoom_level;
                 let theme_before = std::mem::discriminant(&state.settings.appearance.theme);
                 let glass_before = state.settings.appearance.transparent_glass;
+                let ad_blocker_before = state.settings.privacy.ad_blocker_enabled;
                 let generation = state.trust.lock().unwrap().clear_generation;
                 if state.reload_settings() {
+                    if ad_blocker_before != state.settings.privacy.ad_blocker_enabled {
+                        // Another window toggled uBOL in the shared browser process, so drop
+                        // any cached counter WebView tied to the old extension instance.
+                        normal_ubol.counter = None;
+                        incognito_ubol.counter = None;
+                    }
                     sync_media_setting(state.settings.downloads.media_download_button, &content_views, &mut media_probe);
                     #[cfg(windows)]
                     if generation != state.trust.lock().unwrap().clear_generation {

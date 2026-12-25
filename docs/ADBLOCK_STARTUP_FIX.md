@@ -39,3 +39,13 @@ This patch is local. The already-published GitHub v1.0.39 artifacts have not bee
 - The bundle has one local change: `declarativeNetRequestFeedback` in `manifest.json`, so the shield can show the blocked count. Re-add it after every uBOL update; a Rust test checks it.
 - A disabled extension is removed and reinstalled when turned back on, because its worker otherwise never answers.
 - After a failed start, pages load immediately and retries run in the background. Finished pages are not stopped or reloaded.
+
+## Follow-up, 2026-12-25
+
+- Every start reinstalled uBOL, which held the first page about a second longer. Startup now reuses the copy WebView2 already has, and reinstalls only when something changed.
+- `extensions/ubol-ready.txt` in the data folder records the manifest and WebView2 version of the last reinstall that became ready. Copying the bundle or switching the blocker off deletes it. A missing or different record means reinstall. This has to be checked up front: after a file change WebView2 keeps running the old code, and the readiness check still passes.
+- A reused copy that is not ready within 5 seconds is reinstalled once, with the normal 15-second limit.
+- Incognito still installs every time, because its profile is new. A second window does not install at startup. Switching the blocker off and on there does, and then it writes the record.
+- The runtime copy moved from `extensions/ubol` to `extensions/ubol-v2`. Profiles from before v1.0.45 still list an extension with a path-based ID in the old folder. While both IDs shared that folder, WebView2 loaded neither, so uBOL looked missing at every start. The old entry stays in the profile but is harmless.
+- The old folder is deleted. If it is back, an older Ventus ran in between, so uBOL is reinstalled.
+- Reloading uBOL from another window leaves the hidden page that reads the blocked count with a dead extension context. It used to answer "unknown" forever; now it reports this and is replaced on the next read.

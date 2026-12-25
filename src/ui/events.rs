@@ -1043,7 +1043,6 @@ pub enum AppEvent {
     },
     BlockedCount {
         tab_id: String,
-        incognito: bool,
         count: Option<u32>,
     },
     /// Turning the ad blocker off finished (or gave up waiting).

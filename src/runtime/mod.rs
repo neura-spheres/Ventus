@@ -980,7 +980,10 @@ pub fn run() {
     let mut sync_queued = false;
     let mut sync_dirty = [false; 5];
     let mut sync_engine: Option<cloud::engine::Engine> = None;
-    let mut normal_ubol = UbolGate::default();
+    let mut normal_ubol = UbolGate {
+        stamp: Some(ubol_stamp_path(&data_dir)),
+        ..Default::default()
+    };
     if new_window {
         // The main window already loaded uBOL into the shared browser process. Re-adding it here
         // would reload it under the main window's open tabs.
