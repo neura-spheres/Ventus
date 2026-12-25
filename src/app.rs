@@ -455,10 +455,7 @@ impl AppState {
         let cached_bookmarks = repositories::list_bookmarks(&conn).unwrap_or_default();
         let cached_bookmark_folders =
             repositories::list_bookmark_folders(&conn).unwrap_or_default();
-        let bookmark_bar_order = settings_store::get(&conn, "bookmark_bar_order")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let bookmark_bar_order = cloud_merge::saved_bar_order(&conn).unwrap_or_default();
         let cached_history = repositories::list_history(&conn, 30).unwrap_or_default();
         let omnibox = crate::browser::omnibox::load(&conn);
         let existing_seed = settings_store::get::<String>(&conn, "fingerprint_seed")
@@ -713,57 +710,24 @@ impl AppState {
         ));
     }
 
+    /// Reads the bookmarks, their folders and the order of the bar again.
+    pub(crate) fn reload_bookmarks(&mut self) {
+        self.cached_bookmarks = repositories::list_bookmarks(&self.conn).unwrap_or_default();
+        self.cached_bookmark_folders =
+            repositories::list_bookmark_folders(&self.conn).unwrap_or_default();
+        self.bookmark_bar_order = cloud_merge::saved_bar_order(&self.conn).unwrap_or_default();
+    }
+
     /// Insert a new bar entry (`id`/`is_folder`) ahead of `before_id`, persisting the full bar
-    /// order. Mirrors the JS `computeBarEntries()` fallback so existing items keep their visible
-    /// order even when `bookmark_bar_order` was previously empty or partial.
+    /// order, even when `bookmark_bar_order` was previously empty or partial.
     fn insert_bar_entry(&mut self, id: &str, is_folder: bool, before_id: Option<&str>) {
         use crate::ui::events::BarOrderRef;
-        let folder_ids: std::collections::HashSet<&str> = self
-            .cached_bookmark_folders
-            .iter()
-            .map(|f| f.id.as_str())
-            .collect();
-        let bookmark_ids: std::collections::HashSet<&str> = self
-            .cached_bookmarks
-            .iter()
-            .filter(|b| b.folder_id.is_none())
-            .map(|b| b.id.as_str())
-            .collect();
-
-        let mut order: Vec<BarOrderRef> = Vec::new();
-        let mut seen: std::collections::HashSet<(String, bool)> = std::collections::HashSet::new();
-        let push = |order: &mut Vec<BarOrderRef>,
-                    seen: &mut std::collections::HashSet<(String, bool)>,
-                    rid: &str,
-                    folder: bool| {
-            if rid == id {
-                return;
-            }
-            if seen.insert((rid.to_string(), folder)) {
-                order.push(BarOrderRef {
-                    id: rid.to_string(),
-                    folder,
-                });
-            }
-        };
-        for r in &self.bookmark_bar_order {
-            let valid = if r.folder {
-                folder_ids.contains(r.id.as_str())
-            } else {
-                bookmark_ids.contains(r.id.as_str())
-            };
-            if valid {
-                push(&mut order, &mut seen, &r.id.clone(), r.folder);
-            }
-        }
-        for f in &self.cached_bookmark_folders {
-            push(&mut order, &mut seen, &f.id.clone(), true);
-        }
-        for b in &self.cached_bookmarks {
-            if b.folder_id.is_none() {
-                push(&mut order, &mut seen, &b.id.clone(), false);
-            }
-        }
+        let mut order = cloud_merge::bar_order(
+            &self.bookmark_bar_order,
+            &self.cached_bookmark_folders,
+            &self.cached_bookmarks,
+        );
+        order.retain(|entry| entry.id != id);
 
         let idx = before_id
             .and_then(|bid| order.iter().position(|r| r.id == bid))
@@ -2088,9 +2052,7 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::BookmarkRemoveById { id } => {
             let _ = repositories::remove_bookmark(&state.conn, &id);
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            state.cached_bookmark_folders =
-                repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
+            state.reload_bookmarks();
             if state
                 .tab_manager
                 .active_tab()
@@ -2138,10 +2100,7 @@ pub fn handle_chrome_command(
                         &bookmark_id_b,
                         Some(&folder.id),
                     );
-                    state.cached_bookmarks =
-                        repositories::list_bookmarks(&state.conn).unwrap_or_default();
-                    state.cached_bookmark_folders =
-                        repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
+                    state.reload_bookmarks();
                     state.push_state_to_chrome(chrome);
                     let _ = chrome.evaluate_script(
                         "window.__neura && window.__neura.showSuccess('Folder created')",
@@ -2175,9 +2134,7 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::BookmarkFolderDelete { folder_id } => {
             let _ = repositories::delete_bookmark_folder(&state.conn, &folder_id);
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            state.cached_bookmark_folders =
-                repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
+            state.reload_bookmarks();
             state.push_state_to_chrome(chrome);
             None
         }
@@ -3123,7 +3080,11 @@ pub fn handle_chrome_command(
             );
             None
         }
-        ChromeCommand::ChatGptAccount { .. } | ChromeCommand::GetOllamaModels => None,
+        ChromeCommand::ChatGptAccount { .. }
+        | ChromeCommand::GetOllamaModels
+        | ChromeCommand::BookmarkImportSources
+        | ChromeCommand::BookmarkImport { .. }
+        | ChromeCommand::BookmarkExport => None,
         ChromeCommand::GetAccountState => {
             state.push_account(chrome);
             state.push_devices(chrome);
@@ -5214,6 +5175,99 @@ pub fn reveal_password(state: &AppState, chrome: &WebView, id: &str) {
     ));
 }
 
+fn import_bookmarks(
+    state: &mut AppState,
+    chrome: &WebView,
+    name: &str,
+    found: Result<Option<crate::browser::bookmark_import::Found>, String>,
+) {
+    // The import window waits for this, whatever the answer is.
+    let answer = |kind: &str, message: &str, added: usize| {
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura && window.__neura.bookmarksImported({}, {}, {added})",
+            serde_json::to_string(kind).unwrap_or_default(),
+            serde_json::to_string(message).unwrap_or_default()
+        ));
+    };
+    let found = match found {
+        Ok(Some(found)) => found,
+        Ok(None) => return answer("cancelled", "", 0),
+        Err(message) => return answer("error", &message, 0),
+    };
+    let syncs = state.auth.is_some() && state.settings.sync.bookmarks;
+    let most_bytes = if syncs {
+        cloud_merge::MOST_BOOKMARK_BYTES
+    } else {
+        usize::MAX
+    };
+    let added = match repositories::import_bookmarks(&state.conn, &found.items, most_bytes) {
+        Ok(Some(added)) => added,
+        Ok(None) => {
+            tracing::warn!(
+                read = found.items.len(),
+                "bookmark import too large to sync"
+            );
+            return answer(
+                "error",
+                "Your account can't hold that many bookmarks, so nothing was imported. To keep them on this computer only, turn off bookmark sync in Settings, Account, and import again.",
+                0,
+            );
+        }
+        Err(error) => {
+            tracing::warn!(%error, "bookmark import failed");
+            return answer(
+                "error",
+                "The bookmarks couldn't be saved. Nothing was changed.",
+                0,
+            );
+        }
+    };
+    tracing::info!(
+        added,
+        read = found.items.len(),
+        skipped = found.skipped,
+        "bookmarks imported"
+    );
+    state.reload_bookmarks();
+    state.push_state_to_chrome(chrome);
+    let bookmarked = state
+        .tab_manager
+        .active_tab()
+        .is_some_and(|tab| state.cached_bookmarks.iter().any(|b| b.url == tab.url));
+    let _ = chrome.evaluate_script(&format!(
+        "window.__neura && window.__neura.setBookmarked({bookmarked})"
+    ));
+    answer(
+        "success",
+        &import_message(name, added, &found, syncs),
+        added,
+    );
+}
+
+fn import_message(
+    name: &str,
+    added: usize,
+    found: &crate::browser::bookmark_import::Found,
+    syncs: bool,
+) -> String {
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let mut message = match added {
+        0 => format!("You already have every bookmark from {name}."),
+        _ => format!("Imported {} from {name}.", count(added, "bookmark")),
+    };
+    let known = found.items.len() - added;
+    if added > 0 && known > 0 {
+        message += &format!(" Skipped {}.", count(known, "duplicate"));
+    }
+    if found.skipped > 0 {
+        message += &format!(" Left out {} that can't open as a web page.", found.skipped);
+    }
+    if syncs && added > 0 {
+        message += " Syncing to your account.";
+    }
+    message
+}
+
 fn import_passwords_csv(state: &AppState, chrome: &WebView) {
     const MAX_CSV_BYTES: u64 = 20 * 1024 * 1024;
     let notify = |kind: &str, message: &str| {
@@ -5431,7 +5485,12 @@ pub fn handle_app_event_inner(
         }
         AppEvent::SaveSession { .. }
         | AppEvent::ChatGptAccountState(..)
-        | AppEvent::OllamaModels(_) => None,
+        | AppEvent::OllamaModels(_)
+        | AppEvent::BookmarkSources(_) => None,
+        AppEvent::BookmarksRead { name, found } => {
+            import_bookmarks(state, chrome, &name, found);
+            None
+        }
         AppEvent::AppPanelSleep { .. } => None,
         AppEvent::PwdRevealVerified { id, error } => {
             match error {
@@ -6978,6 +7037,13 @@ fn apply_synced(
             return None;
         }
         News::UpToDate => return None,
+        News::TooManyBookmarks => {
+            tracing::warn!(target: "ventus::sync", "too many bookmarks for the account");
+            let _ = chrome.evaluate_script(
+                "window.__neura?.mediaNotice('Too many bookmarks to sync. They stay on this computer until you remove some.', 'error')",
+            );
+            return None;
+        }
     };
     tracing::debug!(target: "ventus::sync", ?kind, size = data.len(), "heard from the account");
     match kind {
@@ -6985,13 +7051,7 @@ fn apply_synced(
             if let Err(error) = cloud_merge::apply_bookmarks(&state.conn, &data) {
                 tracing::warn!(target: "ventus::sync", %error, "bookmarks not merged");
             }
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            state.cached_bookmark_folders =
-                repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
-            state.bookmark_bar_order = settings_store::get(&state.conn, "bookmark_bar_order")
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+            state.reload_bookmarks();
         }
         Kind::History => apply_synced_history(state, &data),
         Kind::Settings => {

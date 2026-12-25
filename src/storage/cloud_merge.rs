@@ -26,6 +26,8 @@ const ACCOUNT_KEY: &str = "sync_account";
 const KEEP_DELETIONS_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 /// A record in the cloud holds 1 MiB at most, so long addresses count too.
 const MOST_HISTORY_BYTES: usize = 600_000;
+/// Bookmarks have no limit of their own. Past this many bytes the account refuses the record.
+pub const MOST_BOOKMARK_BYTES: usize = 1_040_000;
 /// Visits that travel with the open tabs until this many are waiting. Then the whole history goes up.
 pub const LIVE_VISITS: usize = 40;
 const DEVICE_KEY: &str = "sync_device";
@@ -84,7 +86,7 @@ impl Bookmarks {
             folders: repositories::list_bookmark_folders(conn)?,
             deleted: deleted.collect::<rusqlite::Result<_>>()?,
             bar: Bar {
-                order: settings_store::get(conn, BAR_KEY)?.unwrap_or_default(),
+                order: saved_bar_order(conn)?,
                 at: settings_store::get(conn, BAR_TIME_KEY)?.unwrap_or(0),
             },
         })
@@ -139,6 +141,8 @@ impl Bookmarks {
                     if reordered {
                         mine.position = theirs.position;
                     }
+                    // Added again after a deletion, or on two devices apart: all settle on one time.
+                    mine.created_at = mine.created_at.max(theirs.created_at);
                     if theirs.edited_at > mine.edited_at {
                         mine.name = theirs.name;
                         mine.edited_at = theirs.edited_at;
@@ -168,6 +172,7 @@ impl Bookmarks {
             if reordered {
                 mine.position = theirs.position;
             }
+            mine.created_at = mine.created_at.max(theirs.created_at);
             if theirs.edited_at > mine.edited_at {
                 mine.title = theirs.title;
                 mine.folder_id = theirs.folder_id;
@@ -259,6 +264,37 @@ pub fn apply_bookmarks(conn: &Connection, cloud: &str) -> Result<()> {
         merged.save(&tx)?;
     }
     Ok(tx.commit()?)
+}
+
+/// Everything on the bookmarks bar from left to right: the saved order, then what it does not list
+/// yet. `computeBarEntries()` in chrome.html shows the same.
+pub fn bar_order(
+    saved: &[BarOrderRef],
+    folders: &[BookmarkFolder],
+    bookmarks: &[Bookmark],
+) -> Vec<BarOrderRef> {
+    let loose = bookmarks.iter().filter(|b| b.folder_id.is_none());
+    let on_bar: Vec<(&str, bool)> = folders
+        .iter()
+        .map(|f| (f.id.as_str(), true))
+        .chain(loose.map(|b| (b.id.as_str(), false)))
+        .collect();
+    let known: HashSet<(&str, bool)> = on_bar.iter().copied().collect();
+    let saved = saved.iter().map(|entry| (entry.id.as_str(), entry.folder));
+    let mut seen = HashSet::new();
+    saved
+        .filter(|entry| known.contains(entry))
+        .chain(on_bar.iter().copied())
+        .filter(|entry| seen.insert(*entry))
+        .map(|(id, folder)| BarOrderRef {
+            id: id.to_string(),
+            folder,
+        })
+        .collect()
+}
+
+pub fn saved_bar_order(conn: &Connection) -> Result<Vec<BarOrderRef>> {
+    Ok(settings_store::get(conn, BAR_KEY)?.unwrap_or_default())
 }
 
 pub fn save_bar_order(conn: &Connection, order: &[BarOrderRef]) -> Result<()> {
@@ -775,6 +811,154 @@ mod tests {
         b.upload(&mut c);
         a.sync(&mut c);
         assert_eq!(list_bookmark_folders(&a.0).unwrap()[0].name, "Home");
+    }
+
+    use crate::browser::bookmark_import::Item;
+
+    fn found(folder: Option<&str>, title: &str, url: &str) -> Item {
+        Item {
+            folder: folder.map(String::from),
+            title: title.into(),
+            url: url.into(),
+        }
+    }
+
+    #[test]
+    fn imported_bookmarks_reach_the_other_devices_in_the_same_order() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        a.add("https://mine.test/");
+        let removed = a.add("https://back.test/");
+        a.sync(&mut c);
+        b.sync(&mut c);
+        remove_bookmark(&a.0, &removed).unwrap();
+        let folder = add_bookmark_folder(&a.0, "Work").unwrap().id;
+        a.sync(&mut c);
+
+        let items = [
+            found(None, "", "https://icon.test/"),
+            found(Some("Food"), "Pie", "https://pie.test/"),
+            found(Some("Work"), "Job", "https://job.test/"),
+            found(Some("Food"), "Eat", "https://eat.test/"),
+            found(None, "Mine again", "https://mine.test/"),
+            found(None, "Back", "https://back.test/"),
+            found(None, "Twice", "https://pie.test/"),
+        ];
+        assert_eq!(import_bookmarks(&a.0, &items, usize::MAX).unwrap(), Some(5));
+        // A second import of the same browser changes nothing, not even the time of the order.
+        let before = bookmarks_json(&a.0).unwrap();
+        assert_eq!(import_bookmarks(&a.0, &items, usize::MAX).unwrap(), Some(0));
+        assert_eq!(bookmarks_json(&a.0).unwrap(), before);
+
+        a.upload(&mut c);
+        b.sync(&mut c);
+        for device in [&a, &b] {
+            let folders = list_bookmark_folders(&device.0).unwrap();
+            let name = |id: &str| folders.iter().find(|f| f.id == id).map(|f| f.name.clone());
+            assert_eq!(folders.len(), 2);
+            let all = list_bookmarks(&device.0).unwrap();
+            let shown: Vec<_> = all
+                .iter()
+                .map(|b| (b.title.as_str(), b.folder_id.as_deref().and_then(name)))
+                .collect();
+            let (food, work) = (Some("Food".to_string()), Some("Work".to_string()));
+            assert_eq!(
+                shown,
+                [
+                    ("https://mine.test/", None),
+                    ("https://icon.test/", None),
+                    ("Pie", food.clone()),
+                    ("Job", work),
+                    ("Eat", food),
+                    ("Back", None),
+                ]
+            );
+            assert!(all[1].icon_only);
+            let id = |url: &str| all.iter().find(|b| b.url == url).unwrap().id.clone();
+            let food = folders
+                .iter()
+                .find(|f| f.name == "Food")
+                .unwrap()
+                .id
+                .clone();
+            assert_eq!(
+                device.bar(),
+                [
+                    folder.clone(),
+                    id("https://mine.test/"),
+                    id("https://icon.test/"),
+                    food,
+                    id("https://back.test/"),
+                ]
+            );
+        }
+        // Both sides agree, so nothing goes back and forth.
+        assert_eq!(merge_bookmarks(&bookmarks_json(&b.0).unwrap(), &c.0), None);
+    }
+
+    #[test]
+    fn thousands_of_bookmarks_fit_into_the_account() {
+        let device = Device::new();
+        let items: Vec<_> = (0..3000)
+            .map(|n| {
+                found(
+                    Some(&format!("Folder {}", n / 40)),
+                    &format!("A page title of the usual length, number {n}"),
+                    &format!("https://www.example{n}.com/articles/2026/some-page-title-{n}"),
+                )
+            })
+            .collect();
+        let import = |most| import_bookmarks(&device.0, &items, most).unwrap();
+        // Too many: nothing is kept, or the bookmarks already here could not sync either.
+        let before = bookmarks_json(&device.0).unwrap();
+        assert_eq!(import(100_000), None);
+        assert_eq!(bookmarks_json(&device.0).unwrap(), before);
+        assert_eq!(import(MOST_BOOKMARK_BYTES), Some(3000));
+    }
+
+    #[test]
+    fn two_devices_that_import_the_same_browser_share_its_folders() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let items = [
+            found(Some("Food"), "Pie", "https://pie.test/"),
+            found(Some("Work"), "Job", "https://job.test/"),
+        ];
+        let import = |device: &Device| import_bookmarks(&device.0, &items, usize::MAX).unwrap();
+        import(&a);
+        import(&b);
+        a.sync(&mut c);
+        b.sync(&mut c);
+        a.sync(&mut c);
+        for device in [&a, &b] {
+            // Both agree, so neither saves the whole record again at its next start.
+            assert_eq!(
+                merge_bookmarks(&bookmarks_json(&device.0).unwrap(), &c.0),
+                None
+            );
+            let folders = list_bookmark_folders(&device.0).unwrap();
+            let names: Vec<_> = folders.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, ["Food", "Work"]);
+            assert_eq!(list_bookmarks(&device.0).unwrap().len(), 2);
+        }
+        // A folder that was deleted comes back with a new import, and one that got a new name stays.
+        let id = |name| {
+            let folders = list_bookmark_folders(&a.0).unwrap();
+            folders.into_iter().find(|f| f.name == name).unwrap().id
+        };
+        delete_bookmark_folder(&a.0, &id("Food")).unwrap();
+        rename_bookmark_folder(&a.0, &id("Work"), "Job hunt").unwrap();
+        for url in ["https://pie.test/", "https://job.test/"] {
+            remove_bookmark_by_url(&a.0, url).unwrap();
+        }
+        assert_eq!(import(&a), Some(2));
+        a.upload(&mut c);
+        b.sync(&mut c);
+        for device in [&a, &b] {
+            let folders = list_bookmark_folders(&device.0).unwrap();
+            let mut names: Vec<_> = folders.iter().map(|f| f.name.as_str()).collect();
+            names.sort();
+            assert_eq!(names, ["Food", "Job hunt", "Work"]);
+            assert_eq!(list_bookmarks(&device.0).unwrap().len(), 2);
+        }
     }
 
     #[test]

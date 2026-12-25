@@ -6,6 +6,11 @@ This project uses simple version sections. Dates use `YYYY-MM-DD`.
 
 ## Unreleased
 
+- Added bookmark import, under Settings, Bookmarks. Ventus finds Chrome, Edge, Brave, Vivaldi, Opera, Firefox, Zen and other browsers on this computer, and reads the HTML file that any browser can export. If you are signed in, imported bookmarks sync to your other devices right away. The welcome screen offers it too.
+- Added bookmark export, next to Import. It saves an HTML file that Chrome, Edge, Firefox and other browsers can import.
+- Ventus now says so when there are more bookmarks than an account can hold, instead of failing to sync without a word.
+- Fixed the eighth quick link on the new tab page moving to a second line.
+- Fixed bookmarks after the 20th on the bookmarks bar being hidden. They are in the menu at the end of the bar now.
 - Rebuilt account sync. A change on one device now shows on the others within seconds, instead of the next time Ventus starts. Existing accounts need nothing: everything already on this computer is saved the first time the new version opens.
 - Added open tabs from other devices to the History menu.
 - Added password sync, off until you set it up. Passwords are locked with your own passphrase before they leave the computer. You can change it, start over, or remove the passwords from your account, which asks first.

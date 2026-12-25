@@ -322,6 +322,17 @@ pub enum ChromeCommand {
         folder_id: String,
     },
     BookmarkNewFolder,
+    /// List the browsers on this computer that have bookmarks.
+    BookmarkImportSources,
+    /// Import from a profile folder that `BookmarkImportSources` listed. Without one, ask for an
+    /// exported HTML file. `name` is what to call it in messages.
+    BookmarkImport {
+        #[serde(default)]
+        path: Option<std::path::PathBuf>,
+        name: String,
+    },
+    /// Save all bookmarks to an HTML file that other browsers can import.
+    BookmarkExport,
     OpenSettings,
     CloseSettings,
     CaptureBlurBackdrop,
@@ -754,6 +765,9 @@ impl ChromeCommand {
             ChromeCommand::BookmarkFolderRename { .. } => Some("bookmark_folder_rename"),
             ChromeCommand::BookmarkFolderDelete { .. } => Some("bookmark_folder_delete"),
             ChromeCommand::BookmarkNewFolder => Some("bookmark_new_folder"),
+            ChromeCommand::BookmarkImportSources => Some("bookmark_import_sources"),
+            ChromeCommand::BookmarkImport { .. } => Some("bookmark_import"),
+            ChromeCommand::BookmarkExport => Some("bookmark_export"),
             ChromeCommand::OpenSettings => Some("open_settings"),
             ChromeCommand::CloseSettings => Some("close_settings"),
             ChromeCommand::CaptureBlurBackdrop => Some("capture_blur_backdrop"),
@@ -946,6 +960,13 @@ pub enum AppEvent {
     },
     ChatGptAccountState(u64, crate::ai::chatgpt::AccountState),
     OllamaModels(Vec<String>),
+    BookmarkSources(Vec<crate::browser::bookmark_import::Source>),
+    BookmarksExported(Result<String, String>),
+    /// Bookmarks read for `BookmarkImport`. None: the user closed the file window.
+    BookmarksRead {
+        name: String,
+        found: Result<Option<crate::browser::bookmark_import::Found>, String>,
+    },
     SaveSession {
         id: u64,
     },
@@ -1512,6 +1533,9 @@ impl AppEvent {
             AppEvent::SaveSession { .. } => "save_session",
             AppEvent::ChatGptAccountState(..) => "chatgpt_account_state",
             AppEvent::OllamaModels(_) => "ollama_models",
+            AppEvent::BookmarkSources(_) => "bookmark_sources",
+            AppEvent::BookmarksExported(_) => "bookmarks_exported",
+            AppEvent::BookmarksRead { .. } => "bookmarks_read",
             AppEvent::AppPanelSleep { .. } => "app_panel_sleep",
             AppEvent::CoverWatchdog { .. } => "cover_watchdog",
             AppEvent::NewtabHoldTimeout { .. } => "newtab_hold_timeout",

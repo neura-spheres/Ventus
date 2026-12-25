@@ -48,6 +48,7 @@ The most critical architectural concept. Two kinds of WebViews co-exist as Win32
 | `src/ui/chrome.html` | Entire browser UI (HTML/CSS/JS, ~19k lines) compiled into the app |
 | `src/ui/events.rs` | `ChromeCommand` (JS→Rust IPC), `AppEvent` (Rust events) |
 | `src/browser/` | Tabs, workspaces, omnibox, navigation, search engines, downloads, split view, extensions |
+| `src/browser/bookmark_import.rs` | Finds and reads bookmarks of other browsers and exported HTML files; `repositories::import_bookmarks` saves them |
 | `src/storage/` | SQLite migrations + repositories, settings, keychain, passwords |
 | `src/ai/` | Providers (OpenAI/OpenRouter, Anthropic, Gemini, Ollama) + browser tools |
 | `src/cloud/` | Account auth, sync, crash/error reports |

@@ -38,7 +38,7 @@ The free plan allows 50,000 reads and 20,000 writes a day for everyone together.
 - A busy ten-hour day comes to fewer than 700 saves for one device. A test in `engine.rs` keeps it there.
 - 20,000 writes a day is therefore enough for about 28 devices that are that busy at once, and for many more at normal use. Past the limit, saving stops until the next day and then catches up. More people than that need the pay-as-you-go plan.
 
-A record holds at most 1 MiB. Bookmarks have no limit of their own, so an account with several thousand of them can't save them any more. The other records are not affected.
+A record holds at most 1 MiB. Bookmarks have no limit of their own, so an account with more than about 3,000 of them (fewer with long addresses) can't save them any more. An import that would go past the limit is refused while bookmark sync is on. In every other case the engine keeps the bookmarks on the device, says so once, and tries again after the next edit. The other records are not affected.
 
 ## Passwords
 

@@ -326,6 +326,75 @@
                     ));
                 }
             }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::BookmarkImportSources)) => {
+                let proxy = proxy_main.clone();
+                rt.spawn_blocking(move || {
+                    let sources = browser::bookmark_import::sources();
+                    let _ = proxy.send_event(AppEvent::BookmarkSources(sources));
+                });
+            }
+            Event::UserEvent(AppEvent::BookmarkSources(sources)) => {
+                if let Ok(list) = serde_json::to_string(&sources) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.setBookmarkSources({list})"
+                    ));
+                }
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::BookmarkImport { path, name })) => {
+                use browser::bookmark_import;
+                let proxy = proxy_main.clone();
+                let picker = rfd::FileDialog::new()
+                    .set_parent(&window)
+                    .set_title("Import bookmarks")
+                    .add_filter("Bookmarks file", &["html", "htm"]);
+                rt.spawn_blocking(move || {
+                    let found = path
+                        .or_else(|| picker.pick_file())
+                        .map(|path| bookmark_import::read(&path))
+                        .transpose()
+                        .map_err(|error| {
+                            tracing::warn!(error = format!("{error:#}"), "bookmarks not read");
+                            error.to_string()
+                        });
+                    let _ = proxy.send_event(AppEvent::BookmarksRead { name, found });
+                });
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::BookmarkExport)) => {
+                // Another window may have added some.
+                state.reload_bookmarks();
+                let count = state.cached_bookmarks.len();
+                let html = browser::bookmark_import::to_html(
+                    &state.bookmark_bar_order,
+                    &state.cached_bookmark_folders,
+                    &state.cached_bookmarks,
+                );
+                let day = chrono::Local::now().format("%Y-%m-%d");
+                let picker = rfd::FileDialog::new()
+                    .set_parent(&window)
+                    .set_title("Export bookmarks")
+                    .set_file_name(format!("ventus-bookmarks-{day}.html"))
+                    .add_filter("Bookmarks file", &["html"]);
+                let proxy = proxy_main.clone();
+                rt.spawn_blocking(move || {
+                    let Some(path) = picker.save_file() else {
+                        return;
+                    };
+                    let saved = std::fs::write(path, html).map_err(|error| {
+                        tracing::warn!(%error, "bookmarks not exported");
+                        "The file couldn't be saved there. Choose another folder.".to_string()
+                    });
+                    let plural = if count == 1 { "" } else { "s" };
+                    let saved = saved.map(|()| format!("Exported {count} bookmark{plural}."));
+                    let _ = proxy.send_event(AppEvent::BookmarksExported(saved));
+                });
+            }
+            Event::UserEvent(AppEvent::BookmarksExported(saved)) => {
+                let kind = if saved.is_ok() { "success" } else { "error" };
+                let message = serde_json::Value::String(saved.unwrap_or_else(|error| error));
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura&&window.__neura.mediaNotice({message},'{kind}')"
+                ));
+            }
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::ChatGptAccount { action, profile })) => {
                 if action == ai::chatgpt::AccountAction::Cancel {
                     if let Some(task) = chatgpt_account_task.take() {

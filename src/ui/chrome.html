@@ -2502,6 +2502,8 @@ html:not([data-theme="light"]) .aia-segments label:has(:checked){background:#454
   border-bottom:1px solid transparent;
   transition:border-color 0.15s ease;
 }
+.settings-section-head:has(>.vbtn){display:flex;align-items:center;gap:8px}
+.settings-section-head>div:first-child:has(~.vbtn){flex:1}
 .settings-content.scrolled .settings-section-head{border-bottom-color:var(--modal-border)}
 .settings-section h2{font-size:18px;font-weight:700;margin-bottom:4px;color:var(--text);letter-spacing:-0.3px}
 .settings-section .subtitle{color:var(--text-muted);font-size:12px;margin-bottom:0;line-height:1.5}
@@ -2920,9 +2922,9 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 #onboarding-overlay.open{display:flex}
 #onboarding-modal{
   background:var(--modal-bg);border:1px solid var(--modal-border);
-  border-radius:26px;width:min(440px,calc(100vw - 32px));
+  border-radius:26px;width:min(440px,calc(100vw - 32px));max-height:calc(100vh - 24px);
   box-shadow:var(--modal-shadow);
-  position:relative;overflow:hidden;
+  position:relative;overflow:hidden auto;scrollbar-width:none;
   animation:ventus-scale-in 0.3s cubic-bezier(0.16,1,0.3,1);
 }
 .ob-inner{padding:38px 34px 24px}
@@ -3146,6 +3148,84 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 .pwd-row-btn.danger{color:var(--danger)}
 .pwd-row-btn.danger:hover{background:var(--danger-dim)}
 .pwd-empty{padding:24px;text-align:center;color:var(--text-muted);font-size:13px}
+/* Import bookmarks: the window in Settings and the step of the welcome screen share the list. */
+.bmi-window{
+  position:relative;width:min(440px,calc(100vw - 32px));max-height:calc(100vh - 48px);overflow-y:auto;
+  padding:28px 28px 24px;background:var(--modal-bg);border:1px solid var(--modal-border);
+  border-radius:22px;box-shadow:var(--modal-shadow);transition:transform .38s cubic-bezier(.16,1,.3,1);
+}
+#bm-import-overlay{transition:opacity .2s ease,display .2s allow-discrete}
+#bm-import-overlay[style*="none"]{opacity:0;pointer-events:none}
+#bm-import-overlay[style*="none"] .bmi-window{transform:translateY(6px) scale(.985)}
+@starting-style{
+  #bm-import-overlay{opacity:0}
+  .bmi-window{transform:translateY(14px) scale(.97)}
+}
+.bmi-window .pwd-manager-close{position:absolute;top:18px;right:18px;border-radius:8px}
+.bmi-title{margin:0 36px 5px 0;font-size:20px;font-weight:600;letter-spacing:-.02em;line-height:1.2;color:var(--text)}
+.bmi-sub{margin:0 0 20px;font-size:13px;line-height:1.5;color:var(--text-muted)}
+.bmi-group{border:1px solid var(--modal-border);border-radius:16px;background:var(--modal-bg-2);overflow:hidden}
+.bmi-browsers{max-height:292px;overflow-y:auto}
+/* In a low window the list gives way, cut through a row to show that it goes on. */
+#ob-step-import .bmi-browsers{max-height:clamp(105px,calc(100vh - 470px),292px)}
+.bmi-group+.bmi-group{margin-top:10px}
+.bmi-row{
+  position:relative;display:flex;align-items:center;gap:14px;width:100%;min-height:58px;padding:9px 14px;
+  border:none;background:none;color:var(--text);font-family:var(--font);text-align:left;cursor:pointer;
+  transition:background .15s ease;
+}
+/* The line starts under the name, so the logos read as one column. */
+.bmi-row+.bmi-row::before{content:'';position:absolute;top:0;left:62px;right:0;height:1px;background:var(--modal-border)}
+.bmi-row:not([aria-disabled=true]):hover{background:var(--bg-hover)}
+.bmi-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:15px}
+.bmi-row[aria-disabled=true]{cursor:default}
+.bmi-logo{width:34px;height:34px;flex-shrink:0}
+.bmi-logo img{display:block;width:34px;height:34px;object-fit:contain}
+.bmi-tile{
+  display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;
+  background:var(--accent-dim);color:var(--accent);font-size:15px;font-weight:600;
+}
+.bmi-text{flex:1;min-width:0}
+.bmi-name,.bmi-detail{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bmi-name{font-size:14px;font-weight:600;letter-spacing:-.01em;line-height:1.35}
+.bmi-detail{font-size:12px;line-height:1.4;color:var(--text-muted);font-variant-numeric:tabular-nums}
+.bmi-say{display:inline-block;animation:bmi-say .4s cubic-bezier(.16,1,.3,1)}
+@keyframes bmi-say{from{opacity:0;transform:translateY(5px)}}
+/* One movement: the button closes into a ring, the ring closes, fills from the middle, and the check is cut out of it. */
+.bmi-action{
+  position:relative;display:grid;place-items:center;flex-shrink:0;box-sizing:border-box;
+  interpolate-size:allow-keywords;width:auto;height:30px;padding:0 13px;border-radius:999px;overflow:hidden;
+  font-size:12.5px;font-weight:600;white-space:nowrap;background:var(--bg-active);color:var(--text);
+  transition:width .38s cubic-bezier(.65,0,.35,1),padding .38s cubic-bezier(.65,0,.35,1),background .2s ease,color .15s ease;
+}
+.bmi-row[data-state=""]:not([aria-disabled=true]):hover .bmi-action{background:var(--primary-btn-bg);color:var(--primary-btn-text)}
+.bmi-row:is([data-state=busy],[data-state=done]) .bmi-action{width:30px;padding:0;background:transparent;color:transparent}
+.bmi-ring{
+  position:absolute;inset:0;margin:auto;width:26px;height:26px;overflow:visible;opacity:0;
+  fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;transition:opacity .25s ease;
+}
+.bmi-row:is([data-state=busy],[data-state=done]) .bmi-ring{opacity:1;transition-delay:.12s}
+.bmi-arc{
+  stroke:var(--accent);stroke-dasharray:.24 1;transform-box:fill-box;transform-origin:center;
+  transition:stroke-dasharray .5s cubic-bezier(.65,0,.35,1),stroke .5s ease;
+}
+.bmi-row[data-state=busy] .bmi-arc{animation:spin .85s linear infinite}
+.bmi-disc{fill:var(--success);transform:scale(0);transform-box:fill-box;transform-origin:center}
+.bmi-tick{stroke:var(--modal-bg-2);stroke-width:2.3;stroke-dasharray:1 1;stroke-dashoffset:1;opacity:0}
+.bmi-row[data-state=done] .bmi-arc{stroke:var(--success);stroke-dasharray:1 1}
+.bmi-row[data-state=done] .bmi-disc{transform:none;transition:transform .42s cubic-bezier(.16,1,.3,1) .32s}
+.bmi-row[data-state=done] .bmi-tick{
+  stroke-dashoffset:0;opacity:1;transition:stroke-dashoffset .4s cubic-bezier(.65,0,.35,1) .46s,opacity .01s linear .46s;
+}
+/* Shown only when the search takes long enough to notice. */
+.bmi-browsers[aria-busy=true]>*{animation:tspIn .2s ease .15s both}
+.bmi-blank{background:var(--bg-active);border-radius:6px;height:10px;width:120px}
+.bmi-blank+.bmi-blank{width:72px;margin-top:8px;opacity:.6}
+.bmi-empty{padding:20px 22px;font-size:13px;line-height:1.5;text-align:center;color:var(--text-muted)}
+.bmi-note{box-sizing:border-box;margin:0 2px;padding-top:14px;overflow:hidden;font-size:12.5px;line-height:1.5;color:var(--text-muted)}
+.bmi-note:empty{padding-top:0}
+.bmi-note.error{color:var(--danger)}
+@media (prefers-reduced-motion:reduce){#bm-import-overlay,#bm-import-overlay *,#ob-step-import *{animation:none!important;transition:none!important}}
 
 #newtab-placeholder{
   position:absolute;top:0;right:0;bottom:0;
@@ -3266,11 +3346,12 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 }
 .newtab-greeting{font-size:15px;line-height:1.3;font-weight:500;color:var(--nt-hero-soft);text-align:center;letter-spacing:0;max-width:calc(100% - 48px);text-shadow:none;overflow-wrap:anywhere}
 .newtab-sub{display:none}
-.newtab-shortcuts{display:flex;flex-wrap:wrap;justify-content:center;gap:12px;width:min(650px,100%);margin:2px auto 0}
+/* Always one row: in a narrow page the columns shrink instead of moving the last ones down. */
+.newtab-shortcuts{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,68px);justify-content:center;gap:12px;width:min(650px,100%);margin:2px auto 0}
 .newtab-shortcut{
   display:flex;flex-direction:column;align-items:center;gap:7px;
   padding:8px 6px 9px;border-radius:18px;background:transparent;
-  border:none;cursor:pointer;width:68px;box-sizing:border-box;
+  border:none;cursor:pointer;min-width:0;box-sizing:border-box;
   color:#fff;font-family:var(--font);
   transition:transform var(--transition),background var(--transition);text-decoration:none;
   box-shadow:none;
@@ -3330,9 +3411,9 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 #newtab-placeholder.nt-feed-compact .news-card{border-radius:18px}
 #newtab-placeholder.nt-feed-compact .news-card-title{font-size:14px;line-height:1.22;-webkit-line-clamp:2}
 #newtab-placeholder.nt-feed-compact .news-card-summary{display:none}
-@media(max-width:1220px){.newtab-feed-main{grid-template-columns:repeat(3,minmax(0,1fr))}.newtab-shortcuts{grid-template-columns:repeat(4,minmax(72px,1fr))}}
-@media(max-width:820px){.newtab-feed-main{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:170px}.news-card.featured,.news-card.wide{grid-column:span 2}.newtab-shortcuts{grid-template-columns:repeat(4,minmax(72px,1fr))}}
-@media(max-width:720px){#newtab-placeholder{padding:18px 14px 26px}.newtab-top{align-items:flex-start}.newtab-date{display:none}.newtab-hero{padding-top:clamp(16px,6vh,44px)}.newtab-greeting{font-size:14px}.newtab-shortcuts{grid-template-columns:repeat(3,minmax(64px,1fr))}.newtab-feed-main{grid-template-columns:1fr;grid-auto-rows:250px}.news-card.featured,.news-card.wide{grid-column:span 1}.news-card.tall,.news-card.featured{grid-row:span 1}.newtab-feed{gap:14px}}
+@media(max-width:1220px){.newtab-feed-main{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:820px){.newtab-feed-main{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:170px}.news-card.featured,.news-card.wide{grid-column:span 2}}
+@media(max-width:720px){#newtab-placeholder{padding:18px 14px 26px}.newtab-top{align-items:flex-start}.newtab-date{display:none}.newtab-hero{padding-top:clamp(16px,6vh,44px)}.newtab-greeting{font-size:14px}.newtab-shortcuts{gap:4px}.newtab-shortcut{padding-inline:0}.newtab-feed-main{grid-template-columns:1fr;grid-auto-rows:250px}.news-card.featured,.news-card.wide{grid-column:span 1}.news-card.tall,.news-card.featured{grid-row:span 1}.newtab-feed{gap:14px}}
 
 /* ── Newtab clock ──────────────────────────────────────────â”€ */
 #newtab-clock{
@@ -3359,7 +3440,6 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 #newtab-placeholder.nt-theme-minimal .newtab-search:focus-within{border-color:var(--accent)!important;box-shadow:0 0 0 3px var(--accent-dim)!important}
 #newtab-placeholder.nt-theme-minimal #newtab-input{color:var(--text)}
 #newtab-placeholder.nt-theme-minimal #newtab-input::placeholder{color:var(--text-muted)}
-#newtab-placeholder.nt-theme-minimal .newtab-shortcuts{width:100%;column-gap:10px} /* 8 in a row */
 #newtab-placeholder.nt-theme-minimal .newtab-shortcut{background:transparent!important;border:none!important;box-shadow:none!important}
 #newtab-placeholder.nt-theme-minimal .newtab-shortcut:hover{background:var(--nt-shortcut-hover-bg)!important;transform:translateY(-1px)}
 #newtab-placeholder.nt-theme-minimal .newtab-shortcut-label{color:var(--nt-hero-text)}
@@ -4265,6 +4345,8 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .bm-bar-fallback.hidden{display:none}
 .bm-bar-text{overflow:hidden;text-overflow:ellipsis}
 .bm-bar-empty{font-size:12px;color:var(--text-muted);padding:0 8px}
+.bm-import-link{padding:0;border:none;background:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
+.bm-import-link:hover{text-decoration:underline}
 /* Bookmarks bar overflow button + panel */
 .bm-bar-overflow-btn{display:none;align-items:center;gap:4px;padding:0 10px;height:100%;border:none;border-left:1px solid var(--border-subtle);background:transparent;color:var(--text);font-size:12px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background var(--transition),color var(--transition)}
 .bm-bar-overflow-btn:hover{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--text)}
@@ -6561,11 +6643,15 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
 
       <div class="settings-section" id="section-bookmarks">
         <div class="settings-section-head">
-          <h2>Bookmarks</h2>
-          <p class="subtitle">Your saved pages</p>
+          <div>
+            <h2>Bookmarks</h2>
+            <p class="subtitle">Your saved pages</p>
+          </div>
+          <button class="vbtn vbtn-sm" onclick="openBookmarkImport()">Import</button>
+          <button class="vbtn vbtn-sm" onclick="send('BookmarkExport')" title="Save your bookmarks to a file that other browsers can import">Export</button>
         </div>
         <div id="bookmarks-list">
-          <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px 0">No bookmarks yet. Tap the bookmark icon to save a page.</div>
+          <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px 0">No bookmarks yet. Tap the bookmark icon to save a page, or import them from another browser.</div>
           <button class="bm-add-folder-row" onclick="newBookmarkFolder()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New folder</button>
         </div>
       </div>
@@ -7313,6 +7399,17 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         </div>
       </div>
 
+      <div class="ob-step" id="ob-step-import">
+        <h2 class="ob-title">Bring your bookmarks</h2>
+        <p class="ob-sub">Choose the browser you use now. Your bookmarks are copied, and nothing changes over there.</p>
+        <div class="bmi-list"></div>
+        <p class="bmi-note" role="status"></p>
+        <div class="ob-actions">
+          <button class="ob-btn-secondary" onclick="obPrev()">Back</button>
+          <button class="ob-btn-primary" onclick="obNext()">Continue</button>
+        </div>
+      </div>
+
       <div class="ob-step" id="ob-step-2">
         <h2 class="ob-title">Your Region</h2>
         <p class="ob-sub">Sets unit and currency suggestions in Spotlight to your local standards.</p>
@@ -7564,6 +7661,17 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
   </div>
 </div>
 
+<!-- IMPORT BOOKMARKS -->
+<div id="bm-import-overlay" class="pwd-manager-overlay" style="display:none" onclick="if(event.target===this)closeBookmarkImport()">
+  <div class="bmi-window" role="dialog" aria-modal="true" aria-labelledby="bm-import-title">
+    <button class="pwd-manager-close" onclick="closeBookmarkImport()" title="Close" aria-label="Close"><svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
+    <h2 class="bmi-title" id="bm-import-title">Import bookmarks</h2>
+    <p class="bmi-sub">Choose a browser. Duplicates are skipped.</p>
+    <div class="bmi-list"></div>
+    <p class="bmi-note" role="status"></p>
+  </div>
+</div>
+
 <!-- BOOKMARKS BAR OVERFLOW PANEL -->
 <div id="bm-bar-overflow-panel"></div>
 
@@ -7637,7 +7745,7 @@ let bookmarkDropPending = false;
 let bookmarkDropFallbackTimer = 0;
 let bookmarkRenderPending = false;
 let obStep = 0;
-const OB_STEPS = 8;
+const OB_STEPS = 9;
 let obTheme = 'dark';
 let obEngine = 'google';
 let obSidebarMode = 'auto_hide';
@@ -8721,6 +8829,8 @@ window.__neura = {
     divider.setAttribute('aria-valuenow', Math.round(layout.bottom - layout.dividerY));
     syncPopupBlurStage();
   },
+  setBookmarkSources(sources) { bmImport.sources = sources; renderBookmarkImport(); },
+  bookmarksImported,
   setOllamaModels(models) {
     PROVIDER_MODELS.ollama = models.map(name => ({id:name, name}));
     ollamaModelsFetched = true;
@@ -9172,6 +9282,8 @@ window.__neura = {
     closeSiteInfo();
     closeContextMenu();
     if (findOpen) closeFindBar(true);
+    closeBookmarkImport();
+    closePasswordManager();
     const updateModal = document.getElementById('update-modal');
     if (updateModal && updateModal.classList.contains('open')) closeUpdateModal(false);
     ['settings-overlay','tab-search-modal','workspace-modal','ws-switcher-modal','workspace-delete-modal','history-clear-confirm','adblock-modal','adblock-backdrop','translate-modal','translate-backdrop','zoom-modal','zoom-backdrop','download-panel','history-panel','model-modal','tab-spotlight-overlay','update-modal','folder-modal','bm-edit-backdrop','bm-edit-modal','site-info-popover'].forEach(id => {
@@ -18923,7 +19035,7 @@ function renderBookmarks() {
   const newFolderRow = '<button class="bm-add-folder-row" onclick="newBookmarkFolder()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New folder</button>';
   const entries = computeBarEntries();
   if (!entries.length) {
-    list.innerHTML = '<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px 0">No bookmarks yet. Tap the bookmark icon to save a page.</div>' + newFolderRow;
+    list.innerHTML = '<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px 0">No bookmarks yet. Tap the bookmark icon to save a page, or import them from another browser.</div>' + newFolderRow;
     return;
   }
   const fMap = new Map(folders.map(f => [f.id, f]));
@@ -20264,7 +20376,7 @@ function renderBookmarksBar(force) {
   if (!hasUnfiled && !folders.length) {
     if (_lastBookmarksBarSig !== '__empty__') {
       _lastBookmarksBarSig = '__empty__';
-      bar.innerHTML = '<span class="bm-bar-empty">No bookmarks yet - save pages with Ctrl+D</span>';
+      bar.innerHTML = '<span class="bm-bar-empty">No bookmarks yet. Save pages with Ctrl+D, or <button class="bm-import-link" onclick="openSettings(\'bookmarks\');openBookmarkImport()">import bookmarks</button> from another browser.</span>';
     }
     return;
   }
@@ -20301,15 +20413,19 @@ function renderBookmarksBar(force) {
       ${img}${fallback}${text}
     </div>`;
   };
-  // Folders are unlimited; unfiled bookmarks are capped at 20 chips on the bar.
-  let bmShown = 0;
-  bar.innerHTML = entries.map(e => {
+  const chips = list => list.map(e => {
     if (e.folder) { const f = fMap.get(e.id); return f ? folderChip(f) : ''; }
-    if (++bmShown > 20) return '';
     const b = bMap.get(e.id); return b ? bmChip(b) : '';
   }).join('');
+  bar.innerHTML = chips(entries.slice(0, BM_BAR_MOST));
+  // The rest goes straight to the overflow menu. A template loads no icons.
+  const rest = document.createElement('template');
+  rest.innerHTML = chips(entries.slice(BM_BAR_MOST));
+  _bmBarRest = Array.from(rest.content.children);
   setupBookmarkFolderDrop(bar);
-  requestAnimationFrame(() => {
+  // Once for each drawing: a second run would only see what the first one left on the bar.
+  cancelAnimationFrame(_bmBarFrame);
+  _bmBarFrame = requestAnimationFrame(() => {
     finishBookmarkSettle('bookmarks-bar');
     updateBmBarOverflow();
   });
@@ -20333,6 +20449,10 @@ function reorderBarItem(id, isFolder, beforeId) {
 // ============================================================
 // BOOKMARKS BAR OVERFLOW
 // ============================================================
+// More than fit on the widest screens.
+const BM_BAR_MOST = 100;
+let _bmBarRest = [];
+let _bmBarFrame = 0;
 let _bmOverflowData = [];
 let _bmOverflowOpen = false;
 
@@ -20350,12 +20470,12 @@ function updateBmBarOverflow() {
   if (!items.length) return;
 
   // No overflow at all — done
-  if (bar.scrollWidth <= bar.clientWidth) return;
+  if (!_bmBarRest.length && bar.scrollWidth <= bar.clientWidth) return;
 
   // Reserve ~42px for the overflow button and find items to pull out
   const BTN_W = 42;
   const availW = bar.clientWidth - BTN_W;
-  const toRemove = items.filter(item => item.offsetLeft + item.offsetWidth > availW);
+  const toRemove = items.filter(item => item.offsetLeft + item.offsetWidth > availW).concat(_bmBarRest);
   if (!toRemove.length) return;
 
   // Capture data before removing from DOM
@@ -20395,7 +20515,7 @@ function openBmOverflowPanel(btn) {
         <span class="bm-overflow-label">${escHtml(d.label)}</span>
       </div>`;
     }
-    const img = d.icon ? `<img class="bm-overflow-icon" src="${escAttr(d.icon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="bm-overflow-fallback" style="display:none">${escHtml(d.initial)}</span>` : `<span class="bm-overflow-fallback">${escHtml(d.initial)}</span>`;
+    const img = d.icon ? `<img class="bm-overflow-icon" loading="lazy" src="${escAttr(d.icon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="bm-overflow-fallback" style="display:none">${escHtml(d.initial)}</span>` : `<span class="bm-overflow-fallback">${escHtml(d.initial)}</span>`;
     return `<div class="bm-overflow-item" onclick="closeBmOverflowPanel();navigateToUrl(${jsArg(d.url)})">
       ${img}
       <span class="bm-overflow-label">${escHtml(d.label)}</span>
@@ -20627,6 +20747,160 @@ function bmFolderContextMenu(ev, el) {
 let _activeFolderId = null;
 let _fmOrigName = '';
 let _activeFolderAnchor = null;
+
+// Logos of the browsers to import from, used only to name them. Sources: assets/licenses/browser-logos.txt.
+// Shown as pictures, because their gradients share ids.
+const BROWSER_LOGOS = {
+  'Google Chrome': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 276 276"><linearGradient id="a" x1="145" x2="34" y1="253" y2="61" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1e8e3e"/><stop offset="1" stop-color="#34a853"/></linearGradient><linearGradient id="b" x1="111" x2="222" y1="254" y2="62" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fcc934"/><stop offset="1" stop-color="#fbbc04"/></linearGradient><linearGradient id="c" x1="17" x2="239" y1="80" y2="80" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#d93025"/><stop offset="1" stop-color="#ea4335"/></linearGradient><circle cx="128" cy="128" r="64" fill="#fff"/><path fill="url(#a)" d="M96 183.4A63.7 63.7 0 0 1 72.6 160L17.2 64A128 128 0 0 0 128 256l55.4-96A64 64 0 0 1 96 183.4Z"/><path fill="url(#b)" d="M192 128a63.7 63.7 0 0 1-8.6 32L128 256A128 128 0 0 0 238.9 64h-111a64 64 0 0 1 64 64Z"/><circle cx="128" cy="128" r="52" fill="#1a73e8"/><path fill="url(#c)" d="M96 72.6a63.7 63.7 0 0 1 32-8.6h110.8a128 128 0 0 0-221.7 0l55.5 96A64 64 0 0 1 96 72.6Z"/></svg>',
+  'Google Chrome Beta': '<svg xmlns="http://www.w3.org/2000/svg" fill="#fff" viewBox="-190 -190 5180 5180"><linearGradient id="a" x1="2149" x2="4207" y1="4638" y2="1076" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fcc934"/><stop offset="1" stop-color="#fbbc04"/></linearGradient><linearGradient id="b" x1="2823" x2="-214" y1="4031" y2="2278" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1e8e3e"/><stop offset="1" stop-color="#34a853"/></linearGradient><linearGradient id="c" x1="371" x2="4429" y1="1501" y2="1501" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#d93025"/><stop offset="1" stop-color="#ea4335"/></linearGradient><path fill="#202124" d="M4400 3676c-45 80-93 157-145 228l541-228z"/><path d="M2399 3600a1200 1200 0 1 0-1 0z"/><path fill="url(#a)" d="M3440 3001 2402 4800a2394 2394 0 0 0 2398-2400c0-421-112-835-323-1200H2400l-2 1a1198 1198 0 0 1 1041 1800z"/><path fill="url(#b)" d="M1360 3001 322 1202a2398 2398 0 0 0 2078 3598l1038-1799v-1a1199 1199 0 0 1-2078 2z"/><path fill="#1a73e8" d="M2399 3351a950 950 0 1 0 0-1900 950 950 0 0 0 0 1900z"/><path fill="url(#c)" d="M2399 1200h2076a2396 2396 0 0 0-4153 2l1038 1800h2a1200 1200 0 0 1 1037-1802z"/><path fill="#3c4043" d="M1575 2250c0-40 33-74 75-74h3149v1500H1649a75 75 0 0 1-74-75z"/><path d="M2442 2883a199 199 0 0 0 115-185c1-44-10-87-34-124a244 244 0 0 0-94-86c-38-20-81-30-125-30h-317v880h334c46 1 90-10 131-32a250 250 0 0 0 135-220 216 216 0 0 0-145-203zm-40 325c-23 14-50 22-76 21h-226v-286h222c28 0 55 6 79 20a146 146 0 0 1 70 123c0 24-6 47-17 68-13 22-30 41-53 54zm25-444a140 140 0 0 1-124 70h-203v-267h209c25 0 50 7 71 20a140 140 0 0 1 65 113c0 22-6 44-18 63zm733-40a296 296 0 0 0-160-42 292 292 0 0 0-264 171 389 389 0 0 0 3 340 300 300 0 0 0 270 164 300 300 0 0 0 276-167l3-5-96-48-3 5c-40 72-100 110-176 110a192 192 0 0 1-168-95 240 240 0 0 1-32-112h481l1-4a377 377 0 0 0-32-200 277 277 0 0 0-103-117zm-160 64c35-1 70 8 100 26 25 15 45 37 59 64 10 22 18 45 20 70h-360c10-44 31-84 63-114s74-47 118-46zm657 462a76 76 0 0 1-62-25c-12-15-18-40-18-73v-340h150v-105h-150v-175h-114v175h-108v105h108v364c0 27 3 53 12 78a160 160 0 0 0 94 90c23 10 47 14 71 13 17 0 33 0 50-3 12-3 25-7 37-13l4-1v-115l-9 5c-20 13-42 20-65 20zm656-500a283 283 0 0 0-200-68c-50 0-100 10-144 33-40 20-76 51-101 90l-3 4 86 66 3-5c17-26 40-47 67-61 28-15 60-22 92-22 43-2 85 13 118 40a142 142 0 0 1 46 108v29a418 418 0 0 0-170-36c-75 0-139 19-189 56s-75 92-75 160a205 205 0 0 0 114 186 268 268 0 0 0 245-5c30-17 56-41 76-70v83h108v-401c0-78-25-141-73-186zm-224 504c-34 2-67-10-94-30a96 96 0 0 1-36-79 108 108 0 0 1 40-88c28-22 70-34 124-34a315 315 0 0 1 155 42 198 198 0 0 1-95 164c-28 17-60 26-94 25z"/></svg>',
+  'Google Chrome Dev': '<svg xmlns="http://www.w3.org/2000/svg" fill="#fff" viewBox="-190 -190 5180 5180"><linearGradient id="a" x1="2149" x2="4207" y1="4638" y2="1076" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fcc934"/><stop offset="1" stop-color="#fbbc04"/></linearGradient><linearGradient id="b" x1="2823" x2="-214" y1="4031" y2="2278" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1e8e3e"/><stop offset="1" stop-color="#34a853"/></linearGradient><linearGradient id="c" x1="371" x2="4429" y1="1501" y2="1501" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#d93025"/><stop offset="1" stop-color="#ea4335"/></linearGradient><path fill="#202124" d="M4400 3676c-45 80-93 157-145 228l541-228z"/><path d="M2399 3600a1200 1200 0 1 0-1 0z"/><path fill="url(#a)" d="M3440 3001 2402 4800a2394 2394 0 0 0 2398-2400c0-421-112-835-323-1200H2400l-2 1a1198 1198 0 0 1 1041 1800z"/><path fill="url(#b)" d="M1360 3001 322 1202a2398 2398 0 0 0 2078 3598l1038-1799v-1a1199 1199 0 0 1-2078 2z"/><path fill="#1a73e8" d="M2399 3351a950 950 0 1 0 0-1900 950 950 0 0 0 0 1900z"/><path fill="url(#c)" d="M2399 1200h2076a2396 2396 0 0 0-4153 2l1038 1800h2a1200 1200 0 0 1 1037-1802z"/><path fill="#3c4043" d="M1987 2326c0-70 0-106 22-128s57-22 128-22h2662v1500H2137c-70 0-106 0-128-22s-22-57-22-128z"/><path d="M2865 2532a480 480 0 0 0-236-56h-267v881h267a480 480 0 0 0 236-56c66-36 120-90 155-155 37-70 56-150 54-229 2-80-17-158-54-229-35-65-90-120-155-156zm-390 54h154c102 0 182 30 240 87 60 58 90 140 90 244s-30 186-90 244a330 330 0 0 1-240 87h-154zm1153 157a295 295 0 0 0-158-42c-57 0-112 16-160 47-45 30-81 73-105 123-25 53-38 110-37 170 0 60 13 118 40 172a302 302 0 0 0 270 163 300 300 0 0 0 276-167l2-6-96-47-2 4c-41 73-100 110-176 110a193 193 0 0 1-168-95c-20-34-30-72-33-112h482v-4c4-10 5-22 5-33a380 380 0 0 0-36-168c-23-48-60-87-104-115zm-160 64c36-2 70 7 101 26 25 15 45 37 58 64 11 22 18 45 21 70h-360c10-44 30-84 62-115 32-30 75-46 118-45zm837-87-190 496-187-493-1-3h-122l251 634 2 4h110l256-638z"/></svg>',
+  'Google Chrome Canary': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 276 276"><circle cx="128" cy="128" r="64" fill="#fff"/><path fill="#fbbc04" d="M96 183.4A63.7 63.7 0 0 1 72.6 160L17.2 64A128 128 0 0 0 128 256l55.4-96A64 64 0 0 1 96 183.4Z"/><path fill="#fdd663" d="M192 128a63.7 63.7 0 0 1-8.6 32L128 256A128 128 0 0 0 238.9 64h-111a64 64 0 0 1 64 64Z"/><circle cx="128" cy="128" r="52" fill="#fbbc04"/><path fill="#f29900" d="M96 72.6a63.7 63.7 0 0 1 32-8.6h110.8a128 128 0 0 0-221.7 0l55.5 96A64 64 0 0 1 96 72.6Z"/></svg>',
+  'Chromium': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10 -10 276 276"><circle cx="128" cy="128" r="64" fill="#fff"/><path fill="#669df6" d="M96 183.4A63.7 63.7 0 0 1 72.6 160L17.2 64A128 128 0 0 0 128 256l55.4-96A64 64 0 0 1 96 183.4Z"/><path fill="#aecbfa" d="M192 128a63.7 63.7 0 0 1-8.6 32L128 256A128 128 0 0 0 238.9 64h-111a64 64 0 0 1 64 64Z"/><circle cx="128" cy="128" r="52" fill="#1a73e8"/><path fill="#1967d2" d="M96 72.6a63.7 63.7 0 0 1 32-8.6h110.8a128 128 0 0 0-221.7 0l55.5 96A64 64 0 0 1 96 72.6Z"/></svg>',
+  'Microsoft Edge': '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink" viewBox="0 0 27600 27600"><linearGradient id="a" gradientUnits="userSpaceOnUse"/><linearGradient id="b" x1="6870" x2="24704" y1="18705" y2="18705" x:href="#a"><stop offset="0" stop-color="#0c59a4"/><stop offset="1" stop-color="#114a8b"/></linearGradient><linearGradient id="c" x1="16272" x2="5133" y1="10968" y2="23102" x:href="#a"><stop offset="0" stop-color="#1b9de2"/><stop offset=".16" stop-color="#1595df"/><stop offset=".67" stop-color="#0680d7"/><stop offset="1" stop-color="#0078d4"/></linearGradient><radialGradient id="d" cx="16720" cy="18747" r="9538" x:href="#a"><stop offset=".72" stop-opacity="0"/><stop offset=".95" stop-opacity=".53"/><stop offset="1"/></radialGradient><radialGradient id="e" cx="7130" cy="19866" r="14324" gradientTransform="matrix(.14843 -.98892 .79688 .1196 -8759 25542)" x:href="#a"><stop offset=".76" stop-opacity="0"/><stop offset=".95" stop-opacity=".5"/><stop offset="1"/></radialGradient><radialGradient id="f" cx="2523" cy="4680" r="20243" gradientTransform="matrix(-.03715 .99931 -2.12836 -.07913 13579 3530)" x:href="#a"><stop offset="0" stop-color="#35c1f1"/><stop offset=".11" stop-color="#34c1ed"/><stop offset=".23" stop-color="#2fc2df"/><stop offset=".31" stop-color="#2bc3d2"/><stop offset=".67" stop-color="#36c752"/></radialGradient><radialGradient id="g" cx="24247" cy="7758" r="9734" gradientTransform="matrix(.28109 .95968 -.78353 .22949 24510 -16292)" x:href="#a"><stop offset="0" stop-color="#66eb6e"/><stop offset="1" stop-color="#66eb6e" stop-opacity="0"/></radialGradient><path id="h" d="M24105 20053a9345 9345 0 01-1053 472 10202 10202 0 01-3590 646c-4732 0-8855-3255-8855-7432 0-1175 680-2193 1643-2729-4280 180-5380 4640-5380 7253 0 7387 6810 8137 8276 8137 791 0 1984-230 2704-456l130-44a12834 12834 0 006660-5282c220-350-168-757-535-565z"/><path id="i" d="M11571 25141a7913 7913 0 01-2273-2137 8145 8145 0 01-1514-4740 8093 8093 0 013093-6395 8082 8082 0 011373-859c312-148 846-414 1554-404a3236 3236 0 012569 1297 3184 3184 0 01636 1866c0-21 2446-7960-8005-7960-4390 0-8004 4166-8004 7820 0 2319 538 4170 1212 5604a12833 12833 0 007684 6757 12795 12795 0 003908 610c1414 0 2774-233 4045-656a7575 7575 0 01-6278-803z"/><path id="j" d="M16231 15886c-80 105-330 250-330 566 0 260 170 512 472 723 1438 1003 4149 868 4156 868a5954 5954 0 003027-839 6147 6147 0 001133-850 6180 6180 0 001910-4437c26-2242-796-3732-1133-4392-2120-4141-6694-6525-11668-6525-7011 0-12703 5635-12798 12620 47-3654 3679-6605 7996-6605 350 0 2346 34 4200 1007 1634 858 2490 1894 3086 2921 618 1067 728 2415 728 2952s-271 1333-780 1990z"/><use fill="url(#b)" x:href="#h"/><use fill="url(#d)" opacity=".35" x:href="#h"/><use fill="url(#c)" x:href="#i"/><use fill="url(#e)" opacity=".4" x:href="#i"/><use fill="url(#f)" x:href="#j"/><use fill="url(#g)" x:href="#j"/></svg>',
+  'Firefox': '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink" viewBox="0 0 51500 51500"><radialGradient id="b" cx="87.4%" cy="-12.9%" r="128%" gradientTransform="matrix(.8 0 0 1 .18 .13)"><stop offset=".13" stop-color="#ffbd4f"/><stop offset=".28" stop-color="#ff980e"/><stop offset=".47" stop-color="#ff3750"/><stop offset=".78" stop-color="#eb0878"/><stop offset=".86" stop-color="#e50080"/></radialGradient><radialGradient id="d" cx="49%" cy="40%" r="128%" gradientTransform="matrix(.82 0 0 1 .09 0)"><stop offset=".3" stop-color="#960e18"/><stop offset=".35" stop-color="#b11927" stop-opacity=".74"/><stop offset=".43" stop-color="#db293d" stop-opacity=".34"/><stop offset=".5" stop-color="#f5334b" stop-opacity=".1"/><stop offset=".53" stop-color="#ff3750" stop-opacity="0"/></radialGradient><radialGradient id="e" cx="48%" cy="-12%" r="140%"><stop offset=".13" stop-color="#fff44f"/><stop offset=".53" stop-color="#ff980e"/></radialGradient><radialGradient id="f" cx="22.76%" cy="110.11%" r="100%"><stop offset=".35" stop-color="#3a8ee6"/><stop offset=".67" stop-color="#9059ff"/><stop offset="1" stop-color="#c139e6"/></radialGradient><radialGradient id="h" cx="52%" cy="33%" r="59%" gradientTransform="scale(.9 1)"><stop offset=".21" stop-color="#9059ff" stop-opacity="0"/><stop offset=".97" stop-color="#6e008b" stop-opacity=".6"/></radialGradient><radialGradient id="i" cx="210%" cy="-100%" r="290%"><stop offset=".1" stop-color="#ffe226"/><stop offset=".79" stop-color="#ff7139"/></radialGradient><radialGradient id="j" cx="84%" cy="-41%" r="180%"><stop offset=".11" stop-color="#fff44f"/><stop offset=".46" stop-color="#ff980e"/><stop offset=".72" stop-color="#ff3647"/><stop offset=".9" stop-color="#e31587"/></radialGradient><radialGradient id="k" cx="16.1%" cy="-18.6%" r="348.8%" gradientTransform="matrix(.10453 .46743 -.99452 .04913 -.05 -.26)"><stop offset="0" stop-color="#fff44f"/><stop offset=".3" stop-color="#ff980e"/><stop offset=".57" stop-color="#ff3647"/><stop offset=".74" stop-color="#e31587"/></radialGradient><radialGradient id="l" cx="18.9%" cy="-42.5%" r="238.4%"><stop offset=".14" stop-color="#fff44f"/><stop offset=".48" stop-color="#ff980e"/><stop offset=".66" stop-color="#ff3647"/><stop offset=".9" stop-color="#e31587"/></radialGradient><radialGradient id="m" cx="159.3%" cy="-44.72%" r="313.1%"><stop offset=".09" stop-color="#fff44f"/><stop offset=".63" stop-color="#ff980e"/></radialGradient><linearGradient id="a" x1="87.25%" x2="9.4%" y1="15.5%" y2="93.1%"><stop offset=".05" stop-color="#fff44f"/><stop offset=".37" stop-color="#ff980e"/><stop offset=".53" stop-color="#ff3647"/><stop offset=".7" stop-color="#e31587"/></linearGradient><linearGradient id="n" x1="80%" x2="18%" y1="14%" y2="84%"><stop offset=".17" stop-color="#fff44f" stop-opacity=".8"/><stop offset=".6" stop-color="#fff44f" stop-opacity="0"/></linearGradient><path id="c" d="M47870 16735c-1044-2512-3160-5224-4820-6082 1352 2650 2134 5310 2433 7294 0-6 2 5 4 22l4 26c2268 6147 1032 12398-748 16218-2754 5910-9420 11967-19857 11670-11276-318-21210-8683-23064-19643-338-1728 0-2605 170-4008-207 1080-286 1394-390 3315l-2 123c0 13270 10760 24030 24032 24030 11887 0 21756-8630 23690-19963l110-927c477-4120-53-8453-1560-12075z"/><path id="g" d="M25677 21050c-40 598-2150 2660-2890 2660-6834 0-7943 4133-7943 4133 303 3480 2726 6348 5660 7865 134 70 270 130 405 193a13277 13277 0 00706 289 10674 10674 0 003127 603c11978 562 14300-14320 5655-18640 2213-385 4510 505 5794 1407-2100-3672-6025-6150-10530-6150-285 0-564 24-844 43a12025 12025 0 00-6614 2549c366 310 780 724 1650 1583 1630 1606 5813 3270 5822 3465z"/><path fill="url(#a)" d="M47870 16735c-1044-2512-3160-5224-4820-6082 1352 2650 2134 5310 2433 7294l5 40c-2718-6773-7325-9505-11088-15452l-566-920a7372 7372 0 01-265-497 4370 4370 0 01-359-950 63 63 0 00-55-65 82 82 0 00-45 0l-12 7-17 10 10-14c-6037 3536-8085 10076-8274 13350a12025 12025 0 00-6614 2548 7136 7136 0 00-622-470 11134 11134 0 01-68-5873c-2468 1124-4390 2900-5785 4470h-10c-953-1206-886-5187-832-6018-10-52-710 363-802 425a17507 17507 0 00-2349 2012 21048 21048 0 00-2244 2692l-1 3v-3a20284 20284 0 00-3225 7280l-32 160a39700 39700 0 00-237 1500l-5 52a22907 22907 0 00-390 3316l-1 120c0 13270 10760 24030 24032 24030 11887 0 21756-8630 23690-19963l110-927c477-4120-53-8453-1560-12075zM20170 35545c113 53 220 112 334 164l16 10a12620 12620 0 01-350-174zm5506-14493zm19813-3060l-3-23 4 26z"/><use fill="url(#b)" x:href="#c"/><use fill="url(#d)" x:href="#c"/><path fill="url(#e)" d="M36192 19560l150 110a13070 13070 0 00-2231-2911C26640 9290 32150 563 33080 120l10-13c-6037 3535-8085 10076-8273 13348 280-20 560-43 844-43 4505 0 8430 2477 10530 6150z"/><use fill="url(#f)" x:href="#g"/><use fill="url(#h)" x:href="#g"/><path fill="url(#i)" d="M17083 15204a24404 24404 0 01498 330 11134 11134 0 01-67-5874c-2470 1125-4390 2900-5785 4470 115-3 3600-66 5354 1074z"/><path fill="url(#j)" d="M1822 26240c1855 10960 11788 19325 23063 19644 10437 296 17104-5762 19858-11670 1780-3820 3016-10070 748-16218v-2l-4-24c-2-17-4-28-4-22l5 40c853 5566-1980 10958-6405 14604l-13 30c-8625 7023-16878 4237-18550 3097a14410 14410 0 01-350-174c-5028-2403-7105-6984-6660-10913-4245 0-5693-3580-5693-3580s3812-2718 8836-355c4653 2190 9023 355 9023 354-10-195-4192-1860-5822-3465-872-860-1285-1272-1652-1583a7136 7136 0 00-622-470 28293 28293 0 00-498-330c-1753-1140-5240-1076-5355-1073h-10c-953-1207-886-5188-832-6020-10-50-710 363-802 426a17507 17507 0 00-2349 2012 21048 21048 0 00-2244 2692l-1 3v-3a20284 20284 0 00-3225 7280c-10 52-865 3784-444 5720z"/><path fill="url(#k)" d="M34110 16760a13070 13070 0 012231 2910l360 296c5450 5020 2594 12120 2380 12626 4426-3646 7258-9038 6405-14604-2716-6774-7323-9506-11086-15453l-566-920a7372 7372 0 01-265-497 4370 4370 0 01-359-950 63 63 0 00-55-65 82 82 0 00-45 0l-12 7-17 10c-930 443-6440 9170 1030 16640z"/><path fill="url(#l)" d="M36702 19965a4743 4743 0 00-360-295l-150-110c-1283-900-3580-1792-5794-1407 8644 4322 6323 19203-5655 18640a10674 10674 0 01-3127-603 13451 13451 0 01-706-289 9064 9064 0 01-405-193l16 10c1670 1140 9924 3925 18550-3097l13-30c213-506 3068-7606-2380-12626z"/><path fill="url(#m)" d="M14844 27844s1110-4133 7943-4133c740 0 2850-2062 2890-2660s-4370 1836-9023-354c-5024-2363-8836 354-8836 354s1448 3580 5693 3580c-445 3930 1632 8510 6660 10913 113 53 218 112 334 164-2935-1517-5358-4384-5660-7865z"/><path fill="url(#n)" d="M47870 16735c-1044-2512-3160-5224-4820-6082 1352 2650 2134 5310 2433 7294l5 40c-2718-6773-7325-9505-11088-15452l-566-920a7372 7372 0 01-265-497 4370 4370 0 01-359-950 63 63 0 00-55-65 82 82 0 00-45 0l-12 7-17 10 10-14c-6037 3536-8085 10076-8274 13350 280-20 560-43 845-43 4505 0 8430 2477 10530 6148-1284-900-3580-1792-5795-1407 8644 4322 6323 19203-5655 18640a10674 10674 0 01-3127-603 13451 13451 0 01-706-289 9064 9064 0 01-405-193l17 10a14410 14410 0 01-350-174c112 53 218 112 333 164-2935-1517-5358-4384-5660-7865 0 0 1108-4133 7942-4133 740 0 2850-2062 2890-2660-10-195-4190-1860-5822-3465-870-860-1285-1272-1650-1583a7136 7136 0 00-623-470 11134 11134 0 01-67-5873c-2470 1124-4390 2900-5785 4470h-10c-953-1207-886-5187-832-6020-10-50-710 363-802 426a17507 17507 0 00-2349 2012 21048 21048 0 00-2243 2692l-1 3v-3a20284 20284 0 00-3225 7280l-32 160a39787 39787 0 00-277 1515c-2 18 2-17 0 0a27956 27956 0 00-355 3353l-3 122c0 13270 10760 24030 24032 24030 11887 0 21756-8630 23690-19963l110-927c477-4120-53-8453-1560-12075zm-2384 1234l4 26v-2l-4-24z"/></svg>',
+  'Opera': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1090 1090"><linearGradient id="a" x1="461" x2="461" y1="59" y2="1033" gradientUnits="userSpaceOnUse"><stop offset=".6" stop-color="#ff1b2d"/><stop offset="1" stop-color="#a70014"/></linearGradient><linearGradient id="b" x1="714" x2="714" y1="116" y2="978" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#9c0000"/><stop offset=".7" stop-color="#ff4b4b"/></linearGradient><path fill="url(#a)" d="M545 42.5a502.5 502.5 0 10334.9 877.1 362.4 362.4 0 01-201.4 61.5c-119.7 0-226.8-59.4-299-153-55.6-65.6-91.5-162.5-94-271.3V533c2.5-108.8 38.4-205.8 94-271.3 72-93.6 179.3-153 299-153 73.6 0 142.5 22.5 201.4 61.6a500.8 500.8 0 00-333-127.9h-2z"/><path fill="url(#b)" d="M379.6 261.8c46-54.4 105.7-87.3 170.7-87.3 146.3 0 265 166 265 370.4 0 204.6-118.6 370.4-265 370.4-65 0-124.6-32.8-170.7-87.2 72 93.6 179.2 153 299 153A363 363 0 00880 919.6 501 501 0 001047.5 545a501.1 501.1 0 00-167.6-374.6 362.4 362.4 0 00-201.4-61.5c-119.7 0-226.8 59.4-299 153"/></svg>',
+  'Opera GX': '<svg xmlns="http://www.w3.org/2000/svg" fill="#fa1e4e" viewBox="0 0 6260 6260"><path d="M4874 5070a1839 1839 0 01-1015 310c-585 0-1140-286-1522-785l-4-5c-293-348-468-860-480-1400v-127c12-543 187-1054 484-1407 382-500 937-785 1522-785a1840 1840 0 011015 310 2629 2629 0 010 3890m-1867 670A2608 2608 0 01527 3125 2615 2615 0 013134 508h6a2540 2540 0 01668 90c-652 16-1265 340-1684 887-333 395-532 968-545 1576v133c13 604 210 1176 543 1570 423 552 1036 874 1687 890a2620 2620 0 01-803 87M5048 970a2866 2866 0 00-1917-736A2888 2888 0 00254 3126a2880 2880 0 002877 2894 2860 2860 0 001917-736 2904 2904 0 000-4313m-1390 333c513 330 867 1024 867 1826s-354 1495-867 1826c655-55 1175-850 1175-1826s-520-1770-1175-1826"/></svg>',
+  'Brave': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2770 2770"><linearGradient id="a" y1="51%" y2="51%"><stop offset=".4" stop-color="#f50"/><stop offset=".6" stop-color="#ff2000"/></linearGradient><linearGradient id="b" x1="2%" y1="51%" y2="51%"><stop offset="0" stop-color="#ff452a"/><stop offset="1" stop-color="#ff2000"/></linearGradient><path fill="url(#a)" d="M2395 723l60-147-170-176c-92-92-288-38-288-38l-222-252H992L769 363s-196-53-288 37L311 575l60 147-75 218 250 953c52 204 87 283 234 387l457 310c44 27 98 74 147 74s103-47 147-74l457-310c147-104 182-183 234-387l250-953z"/><path fill="#fff" d="M1935 524s287 347 287 420c0 75-36 94-72 133l-215 230c-20 20-63 54-38 113 25 60 60 134 20 210-40 77-110 128-155 120a820 820 0 01-190-90c-38-25-160-126-160-165s126-110 150-124c23-16 130-78 132-102s2-30-30-90-88-140-80-192c10-52 100-80 167-105l207-78c16-8 12-15-36-20-48-4-183-22-244-5s-163 43-173 57c-8 14-16 14-7 62l58 315c4 40 12 67-30 77-44 10-117 27-142 27s-99-17-142-27-35-37-30-77c4-40 48-268 57-315 10-48 1-48-7-62-10-14-113-40-174-57-60-17-196 1-244 6-48 4-52 10-36 20l207 77c66 25 158 53 167 105 10 53-47 132-80 192s-32 66-30 90 110 86 132 102c24 15 150 85 150 124s-119 140-159 165a820 820 0 01-190 90c-45 8-115-43-156-120-40-76-4-150 20-210 25-60-17-92-38-113l-215-230c-35-37-71-57-71-131s287-420 287-420l273 44c32 0 103-27 168-50 65-20 110-22 110-22s44 0 110 22 136 50 168 50c33 0 275-47 275-47zm-215 1328c18 10 7 32-10 44l-254 198c-20 20-52 50-73 50s-52-30-73-50a13200 13200 0 00-255-198c-16-12-27-33-10-44l150-80a870 870 0 01188-73c15 0 110 34 187 73l150 80z"/><path fill="url(#b)" d="M1999 363l-224-253H992L769 363s-196-53-288 37c0 0 260-23 350 123l276 47c32 0 103-27 168-50 65-20 110-22 110-22s44 0 110 22 136 50 168 50c33 0 275-47 275-47 90-146 350-123 350-123-92-92-288-38-288-38"/></svg>',
+  'Vivaldi': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1900 1900"><path fill="#ef3939" d="M944 1830c386 0 600 0 740-140s140-354 140-740 0-600-140-740S1330 70 944 70s-600 0-740 140S64 564 64 950s0 600 140 740 354 140 740 140z"/><linearGradient id="a" x1="61.24" x2="145.33" y1="37.94" y2="183.58" gradientUnits="userSpaceOnUse"><stop offset="0" stop-opacity=".2"/><stop offset=".79" stop-opacity=".05"/></linearGradient><path fill="url(#a)" d="M151.6 62.4A66 66 0 0030.5 78a65.57 65.57 0 006.8 50.4c.1.2.2.4.4.6l31 53.8 25.5.2c17.1 0 30.9 0 42.2-1.2 14-1.5 24.1-5 31.9-12.8 11.3-11.3 13.5-27.6 13.9-53.8l-30.6-52.8z" transform="scale(10)"/><path fill="#fff" d="M1407 484a657.9 657.9 0 00-932 0 660.9 660.9 0 000 933 657.9 657.9 0 00932 0 660.9 660.9 0 000-933zm-39 304l-326 567c-20 35-49 56-90 59-45 3-80-16-103-55L519 786c-42-73 5-162 89-166 44-2 78 18 101 57 31 52 61 105 91 158l66 114c33 55 80 85 144 89 90 5 174-60 185-156 1-7 1-14 2-18 0-31-6-57-19-82-34-68 2-143 75-160 60-13 121 31 129 91 4 27-1 52-14 75z"/></svg>',
+  'Comet': '<svg height="1em" style="flex:none;line-height:1" viewBox="0 0 24 24" width="1em" xmlns="http://www.w3.org/2000/svg"><path d="M19.785 0v7.272H22.5V17.62h-2.935V24l-7.037-6.194v6.145h-1.091v-6.152L4.392 24v-6.465H1.5V7.188h2.884V0l7.053 6.494V.19h1.09v6.49L19.786 0zm-7.257 9.044v7.319l5.946 5.234V14.44l-5.946-5.397zm-1.099-.08l-5.946 5.398v7.235l5.946-5.234V8.965zm8.136 7.58h1.844V8.349H13.46l6.105 5.54v2.655zm-8.982-8.28H2.59v8.195h1.8v-2.576l6.192-5.62zM5.475 2.476v4.71h5.115l-5.115-4.71zm13.219 0l-5.115 4.71h5.115v-4.71z" fill="#22B8CD" fill-rule="nonzero"></path></svg>',
+  'Zen': '<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="82 82 860 860"><g filter="url(#filter0_dd_637_6627)"><rect x="82" y="82" width="860" height="860" rx="155.371" fill="#F2F0E3"/></g><circle cx="512.439" cy="512.439" r="113.02" stroke="#202020" stroke-width="25.1953"/><circle cx="512.439" cy="512.439" r="197.737" stroke="#202020" stroke-width="41.9922"/><circle cx="512.439" cy="512.439" r="298.266" stroke="#202020" stroke-width="58.7891"/><defs><filter id="filter0_dd_637_6627" x="74.4414" y="80.3203" width="875.117" height="878.477" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/><feMorphology radius="0.839844" operator="dilate" in="SourceAlpha" result="effect1_dropShadow_637_6627"/><feOffset dy="5.87891"/><feGaussianBlur stdDeviation="3.35938"/><feComposite in2="hardAlpha" operator="out"/><feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.15 0"/><feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_637_6627"/><feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/><feOffset dy="10.0781"/><feGaussianBlur stdDeviation="3.35938"/><feComposite in2="hardAlpha" operator="out"/><feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.15 0"/><feBlend mode="normal" in2="effect1_dropShadow_637_6627" result="effect2_dropShadow_637_6627"/><feBlend mode="normal" in="SourceGraphic" in2="effect2_dropShadow_637_6627" result="shape"/></filter></defs></svg>',
+  'LibreWolf': '<svg xmlns="http://www.w3.org/2000/svg" xml:space="preserve" id="svg8" x="0" y="0" version="1.1" viewBox="0 0 512 512"><style>.st0{fill:#00acff}</style><g id="layer1" transform="translate(-42.107 -153.898)"><circle id="path875" cx="298.1" cy="409.9" r="256" class="st0"/><path id="path847" d="M272.2 613.3c-35.9-4.6-70.2-18.9-100.1-41.7-9.8-7.4-28.1-25.9-36.1-36.3-22.4-29.2-36.3-62.4-40.9-97.4-2-15-2-42.6 0-56.3 9.9-68.5 53-127.3 115-156.7 28.8-13.7 55.2-19.4 88.7-19.4 54.2 0 102.2 19.4 141.2 57 18.8 18.1 31.4 35.3 42.1 57.5 14.6 30 20.5 56.2 20.5 90.7 0 45.4-13.1 85-40.3 121.8-8.1 10.9-23.9 27.6-34.4 36.2-28.8 23.6-65.5 39.5-101.8 44.3-12.7 1.6-42.4 1.8-53.9.3m75.9-36.7c21.9-6.9 39.8-16.2 57-29.6 9.2-7.1 25-23.1 31.6-32 18-23.9 30.3-53.8 33.9-82.7 1.7-13.9.7-43.4-1.9-56.2-7-33.9-22.2-62.5-46-87-14.9-15.3-28.4-25.3-45.8-34.1-26.4-13.2-49.1-18.6-78.8-18.6-31.5 0-59.1 7.2-86.4 22.6-24.9 14-50.6 39.8-64.7 64.7-10.4 18.4-18 40.2-20.9 60.2-1.9 13.1-2 39-.1 51.6 3.8 25.1 13.3 49.8 27.1 70.6 7.5 11.3 7.3 11.2 13.9 7.4 11.9-6.8 15-10.1 21.4-22.8 7.6-14.8 15.7-27.8 23-36.8 8.4-10.4 9.6-12.2 13.8-22 2.1-4.9 5.9-12.2 8.5-16.1l4.6-7.1-6-5.9c-7.9-7.8-14.5-16.6-15.8-21.1-1.3-4.6.2-7.2 6.2-10.6 6-3.5 10.3-4.5 26.4-6.1 7.8-.8 16.4-2.3 19-3.3 2.7-1 10.6-5.4 17.7-9.6 20.4-12.4 22.2-13 34.4-12.8 10.3.2 10.4.2 16.5-3.5 12.9-7.8 31.3-21.8 55.6-42.2 4.7-3.9 9.1-7 10-6.8 3.4.7 9.7 16.1 10.7 26.3.6 6.1-.6 12.2-4.2 21.7-1 2.6-1.5 5.1-1 5.5 1 1 4.6-3.4 4.6-5.8 0-3 2-3.3 4.7-.8 2 1.8 3.6 2.4 7.6 2.4 4.3 0 5.3.4 7 2.6 2.8 3.8 3.5 14.1 1.3 20.7-2.1 6.4-8.5 13.7-14.3 16.4-5.2 2.4-15.7 12.7-20.6 20.1-1.9 2.8-5.4 8.8-7.8 13.2s-6.5 11-9.1 14.8c-5 7.3-9.3 17.6-13.5 32-2.4 8.5-2.6 10.7-2.7 29.7-.1 22.9-1.3 28.5-7.5 35.6-7 8-14.1 25.6-14.7 36.7-.4 7-1.5 13.8-3 18.9-.5 2.1.8 2.1 8.3-.2" style="fill:#fff"/><path id="path814" d="m306.3 363.7 9.2-11.8 14.9-2.1-9.2 11.8z" class="st0"/></g></svg>',
+  'Floorp': '<svg fill="#5b2be0" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M8.348 1.146c-1.917 0-2.807.326-3.84 2.116L.717 9.852S0 10.779 0 11.998c0 1.22.717 2.156.717 2.156l3.803 6.584c1.033 1.79 1.92 2.116 3.837 2.116h7.286c1.917 0 2.804-.326 3.837-2.116l3.803-6.584s.717-.937.717-2.156-.717-2.146-.717-2.146l-3.79-6.59c-1.034-1.79-1.924-2.116-3.84-2.116Zm.02 2.788.134.003h7c.74-.02 1.174.048 1.605.795l1.116 1.932c.223.386.031.502-.147.502H8.97c-.282 0-.4.079-.4.338v3.102c0 .258.118.337.4.337h11.379c.176 0 .757.145.756 1.016a1.27 1.27 0 0 1-.206.75l-.634 1.1c-.145.22-.28.384-.604.384H8.97v.002c-.282 0-.4.081-.4.34v5.137c0 .197-.122.394-.464.394-.76 0-1.128-.63-1.166-.695l-2.908-5.035-.66-1.147c-.657-1.137-.654-1.216 0-2.35l2.41-4.175 1.115-1.932c.405-.7.811-.805 1.471-.798"/></svg>',
+  'Ecosia': '<svg width="128" height="128" version="1.1" viewBox="0 0 213.33 213.33" xmlns="http://www.w3.org/2000/svg"><g transform="scale(7.6786)" stroke-linecap="round" stroke-linejoin="round"><rect x=".86822" y="1.0853" width="26.047" height="26.047" ry="1.3023" fill="#d7eb80" stroke-width="1.6346"/><path d="m13.248 2.2002c-4.9566 0.17832-9.6934 5.2406-4.5005 11.832-9.0386-4.9642-9.5209 9.8433 3.1833 9.795 0.1187 0.7622 0.10334 2.0991-0.13736 3.3041h3.6166c-0.15257-1.0627-0.12475-2.2488-0.12209-3.1736 13.573-0.18434 12.619-8.752 6.454-7.6232 3.4458-1.8875 5.4273-10.677-1.1213-6.5676-0.48682-5.5249-3.9813-7.6892-7.3726-7.5672z" opacity=".78" stroke-width="8"/><path d="m9.7674 8.2481v10.202l2e-7 2.6047h8.6822v-3.6899h-5.4264v-2.1705h3.2558v-1.0853h-3.2558v-2.1705h5.4264v-3.6899z" fill="#d7eb80" stroke-width="1.7364"/></g></svg>',
+  'Yandex Browser': '<svg xmlns="http://www.w3.org/2000/svg" width="1309" height="1581" version="1.2"><path d="M792.7 1312.1v268.3H518.1V1128L0 .7h286.5l403.7 881.9c77.8 168.5 102.5 227.1 102.5 429.5M1308.9.7 972.1 764.5H693L1029.8.7z" style="fill:#fc3f1d"/></svg>',
+};
+
+// Importing from another browser. Rust lists the browsers and reads their files.
+// `busy` is the path being read ('' for a chosen file), `done` how many bookmarks each path added.
+const bmImport = {sources: null, busy: null, since: 0, done: new Map(), opener: null, noteTimer: 0};
+// Reading takes a blink. The ring stays this long (ms), so the row doesn't just flicker.
+const BMI_LEAST = 700;
+const BMI_FILE_ICON = '<span class="bmi-tile"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9.5 14.5 12 17l2.5-2.5"/></svg></span>';
+const BMI_RING = '<svg class="bmi-ring" viewBox="0 0 26 26"><circle class="bmi-disc" cx="13" cy="13" r="12"/><circle class="bmi-arc" cx="13" cy="13" r="12" pathLength="1"/><path class="bmi-tick" pathLength="1" d="m8.1 13.3 3.4 3.4 6.5-7.1"/></svg>';
+
+function bookmarkImportOpen() {
+  return document.getElementById('bm-import-overlay').style.display !== 'none';
+}
+function loadBookmarkSources() {
+  if (bmImport.busy === null) {
+    bmImport.sources = null;
+    bmImport.done.clear();
+    setBookmarkImportNote('', '');
+    send('BookmarkImportSources');
+  }
+  renderBookmarkImport();
+}
+function openBookmarkImport() {
+  document.getElementById('bm-import-overlay').style.display = 'flex';
+  loadBookmarkSources();
+  // The keyboard stays in this window and goes back to where it was.
+  bmImport.opener = document.activeElement;
+  document.getElementById('settings-overlay').inert = true;
+  document.querySelector('#bm-import-overlay .pwd-manager-close').focus();
+}
+function closeBookmarkImport() {
+  if (!bookmarkImportOpen()) return;
+  document.getElementById('settings-overlay').inert = false;
+  if (bmImport.opener) bmImport.opener.focus();
+  document.getElementById('bm-import-overlay').style.display = 'none';
+}
+function setBookmarkImportNote(kind, text) {
+  clearTimeout(bmImport.noteTimer);
+  const appearance = (state.settings && state.settings.appearance) || {};
+  // Someone who just imported looks for the bookmarks, and the bar is off at first.
+  const offer = kind === 'success' && !appearance.show_bookmarks_bar
+    ? ' <button class="bm-import-link" onclick="showBookmarksBar(this)">Show the bookmarks bar</button>' : '';
+  document.querySelectorAll('.bmi-note').forEach(note => {
+    const before = note.offsetHeight;
+    note.className = 'bmi-note ' + kind;
+    note.innerHTML = escHtml(text) + offer;
+    if (note.offsetHeight !== before && !motionReduced()) {
+      note.animate([{height: before + 'px'}, {height: note.offsetHeight + 'px'}], {duration: 380, easing: 'cubic-bezier(.4,0,.2,1)'});
+    }
+  });
+}
+function showBookmarksBar(button) {
+  // The button goes away, so the keyboard moves to the list above it.
+  button.closest('.bmi-window,.ob-step').querySelector('.bmi-list button').focus();
+  setBookmarksBarSetting('show_bookmarks_bar', true);
+  setBookmarkImportNote('', 'The bookmarks bar is now on. You can turn it off in Settings, Appearance.');
+}
+function bookmarkRowState(path) {
+  if (bmImport.busy === path) return ['busy', path ? 'Importing…' : 'Choose the file you exported'];
+  if (bmImport.done.has(path)) {
+    const added = bmImport.done.get(path);
+    return ['done', added ? `${added.toLocaleString()} added` : 'Nothing new to add'];
+  }
+  const source = path && bmImport.sources.find(s => s.path === path);
+  return ['', source ? `${source.count.toLocaleString()} bookmark${source.count === 1 ? '' : 's'}` : 'Exported as HTML'];
+}
+// A browser is imported once, a file can be followed by another one.
+function bookmarkRowBlocked(path) {
+  return bmImport.busy !== null || (path !== '' && bmImport.done.has(path));
+}
+function bookmarkImportRow(path, name, logo, action) {
+  const [rowState, detail] = bookmarkRowState(path);
+  return `<button class="bmi-row" data-state="${rowState}" aria-disabled="${bookmarkRowBlocked(path)}" onclick="importBookmarks(${jsArg(path)},${jsArg(name)})">
+    <span class="bmi-logo">${logo}</span>
+    <span class="bmi-text"><span class="bmi-name">${escHtml(name)}</span><span class="bmi-detail">${detail}</span></span>
+    <span class="bmi-action" aria-hidden="true">${action}${BMI_RING}</span>
+  </button>`;
+}
+function renderBookmarkImport() {
+  const {sources} = bmImport;
+  const browsers = (sources || []).map(s => {
+    const svg = BROWSER_LOGOS[s.browser];
+    const logo = svg ? `<img src="data:image/svg+xml,${encodeURIComponent(svg)}" alt="">`
+      : `<span class="bmi-tile">${escHtml(s.browser.charAt(0))}</span>`;
+    return bookmarkImportRow(s.path, s.profile ? `${s.browser} (${s.profile})` : s.browser, logo, 'Import');
+  }).join('');
+  const waiting = '<div class="bmi-row" aria-disabled="true"><span class="bmi-tile"></span><span class="bmi-text"><div class="bmi-blank"></div><div class="bmi-blank"></div></span></div>'.repeat(3);
+  const none = '<div class="bmi-empty">No other browser with bookmarks was found on this computer. You can still import a file.</div>';
+  const html = `<div class="bmi-group bmi-browsers" aria-busy="${!sources}">${browsers || (sources ? none : waiting)}</div>
+    <div class="bmi-group">${bookmarkImportRow('', 'Bookmarks file', BMI_FILE_ICON, 'Choose file')}</div>`;
+  document.querySelectorAll('.bmi-list').forEach(list => {
+    // Until the browsers are found, the file is the only row the keyboard can be on.
+    const focused = list.contains(document.activeElement);
+    list.innerHTML = html;
+    if (focused) list.querySelector('.bmi-group:last-child button').focus();
+  });
+}
+// Changes the rows in place, so that they can move from one state to the next.
+function updateBookmarkRows() {
+  const paths = [...(bmImport.sources || []).map(s => s.path), ''];
+  document.querySelectorAll('.bmi-list').forEach(list => list.querySelectorAll('button').forEach((row, i) => {
+    const [rowState, detail] = bookmarkRowState(paths[i]);
+    row.setAttribute('aria-disabled', bookmarkRowBlocked(paths[i]));
+    if (row.dataset.state === rowState) return;
+    // The ring closes from where the turning arc is now.
+    const arc = row.querySelector('.bmi-arc');
+    arc.style.transform = rowState === 'done' ? getComputedStyle(arc).transform : '';
+    row.dataset.state = rowState;
+    row.querySelector('.bmi-detail').innerHTML = `<span class="bmi-say">${detail}</span>`;
+  }));
+}
+function importBookmarks(path, name) {
+  if (bookmarkRowBlocked(path)) return;
+  bmImport.busy = path;
+  bmImport.done.delete(path);
+  bmImport.since = performance.now();
+  updateBookmarkRows();
+  send('BookmarkImport', path ? {path, name} : {name: 'that file'});
+}
+function bookmarksImported(kind, message, added) {
+  setTimeout(() => {
+    if (kind === 'success') bmImport.done.set(bmImport.busy, added);
+    bmImport.busy = null;
+    updateBookmarkRows();
+    // The window grows for the text once the check is drawn. Until then the rows hold still.
+    if (kind !== 'cancelled') {
+      clearTimeout(bmImport.noteTimer);
+      bmImport.noteTimer = setTimeout(() => setBookmarkImportNote(kind, message), kind === 'success' ? 900 : 0);
+    }
+    const onWelcome = isOnboardingOpen() && document.getElementById('ob-step-import').classList.contains('active');
+    if (message && !bookmarkImportOpen() && !onWelcome) window.__neura.mediaNotice(message, kind);
+  }, kind === 'cancelled' ? 0 : Math.max(0, bmImport.since + BMI_LEAST - performance.now()));
+}
 
 function newBookmarkFolder() {
   send('BookmarkNewFolder');
@@ -21433,6 +21707,7 @@ function finishOnboarding() {
 }
 function obNext() {
   if (obStep >= OB_STEPS - 1) return;
+  if (obStep === 0) loadBookmarkSources();
   obDirection = 1;
   obStep++;
   renderObStep();
@@ -21453,6 +21728,7 @@ function renderObStep() {
   if (counter) counter.textContent = (obStep > 0 && obStep < OB_STEPS - 1)
     ? `Step ${obStep} of ${totalContent}` : '';
   renderObDots();
+  document.getElementById('onboarding-modal').scrollTop = 0;
   const cls = obDirection >= 0 ? 'slide-r' : 'slide-l';
   document.querySelectorAll('.ob-step').forEach((el, i) => {
     el.classList.remove('active', 'slide-r', 'slide-l');
@@ -22095,6 +22371,7 @@ document.addEventListener('keydown', e => {
     else if (document.getElementById('model-modal').classList.contains('open')) closeModelModal();
     else if (siteInfoOpen) closeSiteInfo();
     else if (document.getElementById('update-modal').classList.contains('open')) minimizeUpdateModal();
+    else if (bookmarkImportOpen()) closeBookmarkImport();
     else if (document.getElementById('settings-overlay').classList.contains('open')) closeSettings();
     else if (document.getElementById('tab-search-modal').classList.contains('open')) closeTabSearch();
     else if (document.getElementById('update-toast').classList.contains('visible')) dismissUpdateToast();

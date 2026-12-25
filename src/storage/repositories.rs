@@ -1,13 +1,19 @@
-use super::cloud_merge::{bookmark_key, note_history_deleted, note_order_changed};
+use super::cloud_merge::{
+    bar_order, bookmark_key, bookmarks_json, note_history_deleted, note_order_changed,
+    save_bar_order, saved_bar_order,
+};
 use crate::browser::{
+    bookmark_import,
     downloads::{Download, DownloadStatus},
     search_engine::SearchEngine,
     tab::Tab,
     workspace::Workspace,
 };
+use crate::ui::events::BarOrderRef;
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -384,20 +390,26 @@ pub fn delete_workspace(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// All bookmarks share one record of at most 1 MiB in the account, so what is not set is left out.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Bookmark {
     pub id: String,
     pub url: String,
     pub title: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favicon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
     pub position: i32,
     pub created_at: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub icon_only: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub edited_at: i64,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 fn edit_time() -> i64 {
@@ -410,6 +422,16 @@ fn note_bookmark_deleted(conn: &Connection, key: &str, last_change: i64) -> Resu
         params![key, edit_time().max(last_change)],
     )?;
     Ok(())
+}
+
+/// The edit time for a new bookmark or folder: newer than its own deletion, even if that came from
+/// a device whose clock runs ahead.
+fn after_deletion(conn: &Connection, key: &str) -> Result<i64> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT COALESCE(MAX(deleted_at) + 1, 0) FROM bookmark_deletions WHERE key = ?1",
+        )?
+        .query_row([key], |row| row.get(0))?)
 }
 
 pub fn add_bookmark(
@@ -430,15 +452,7 @@ pub fn add_bookmark(
             |r| r.get(0),
         )
         .unwrap_or(0);
-    // Newer than its own deletion, even if that came from a device whose clock runs ahead.
-    let edited_at: i64 = conn
-        .query_row(
-            "SELECT deleted_at + 1 FROM bookmark_deletions WHERE key = ?1",
-            [bookmark_key(url)],
-            |r| r.get(0),
-        )
-        .optional()?
-        .unwrap_or(0);
+    let edited_at = after_deletion(conn, &bookmark_key(url))?;
     conn.execute(
         "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, edited_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![id, url, title, favicon, folder_id, position, now, edited_at],
@@ -454,6 +468,94 @@ pub fn add_bookmark(
         icon_only: false,
         edited_at,
     })
+}
+
+/// Adds bookmarks read from another browser after the ones already here. A page that is already
+/// bookmarked stays as it is, and a folder with the same name takes in the new ones, so importing
+/// twice adds nothing. Returns how many were added, or None if the result would be more than
+/// `most_bytes` in the account. Then nothing is saved, as it would stop all bookmarks from syncing.
+pub fn import_bookmarks(
+    conn: &Connection,
+    items: &[bookmark_import::Item],
+    most_bytes: usize,
+) -> Result<Option<usize>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let bookmarks = list_bookmarks(&tx)?;
+    let folders = list_bookmark_folders(&tx)?;
+    let mut order = bar_order(&saved_bar_order(&tx)?, &folders, &bookmarks);
+    let mut place = bookmarks.iter().map(|b| b.position).max().unwrap_or(-1);
+    let mut folder_place = folders.iter().map(|f| f.position).max().unwrap_or(-1);
+    let mut known: HashSet<String> = bookmarks
+        .into_iter()
+        .map(|b| bookmark_import::page_url(&b.url).unwrap_or(b.url))
+        .collect();
+    let mut shelves: HashMap<String, String> = HashMap::new();
+    let mut folder_ids = HashSet::new();
+    for folder in folders {
+        folder_ids.insert(folder.id.clone());
+        shelves.entry(folder.name).or_insert(folder.id);
+    }
+    let now = edit_time();
+    let mut added = 0;
+    for item in items {
+        if !known.insert(item.url.clone()) {
+            continue;
+        }
+        let folder_id = match &item.folder {
+            None => None,
+            Some(name) => Some(match shelves.get(name) {
+                Some(id) => id.clone(),
+                None => {
+                    // The same on every device, so two that import the same browser before they
+                    // sync end up with one folder. The id is taken if that folder got a new name.
+                    let mut id = bookmark_key(&format!("folder:{name}"))[..32].to_string();
+                    if !folder_ids.insert(id.clone()) {
+                        id = Uuid::new_v4().to_string();
+                    }
+                    folder_place += 1;
+                    tx.execute(
+                        "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at, edited_at) VALUES(?1,?2,NULL,?3,?4,?5)",
+                        params![id, name, folder_place, now, after_deletion(&tx, &id)?],
+                    )?;
+                    shelves.insert(name.clone(), id.clone());
+                    order.push(BarOrderRef {
+                        id: id.clone(),
+                        folder: true,
+                    });
+                    id
+                }
+            }),
+        };
+        let id = Uuid::new_v4().to_string();
+        let title = Some(item.title.as_str()).filter(|title| !title.is_empty());
+        place += 1;
+        tx.execute(
+            "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, icon_only, edited_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                id,
+                item.url,
+                title.unwrap_or(&item.url),
+                crate::utils::url::extract_favicon_url(&item.url),
+                folder_id,
+                place,
+                now,
+                title.is_none() && folder_id.is_none(),
+                after_deletion(&tx, &bookmark_key(&item.url))?
+            ],
+        )?;
+        if folder_id.is_none() {
+            order.push(BarOrderRef { id, folder: false });
+        }
+        added += 1;
+    }
+    if added > 0 {
+        save_bar_order(&tx, &order)?;
+        if bookmarks_json(&tx)?.len() > most_bytes {
+            return Ok(None);
+        }
+    }
+    tx.commit()?;
+    Ok(Some(added))
 }
 
 pub fn set_bookmark_favicon_for_url(

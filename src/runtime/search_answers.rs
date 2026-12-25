@@ -1112,7 +1112,7 @@ async fn fetch_market_quote(symbol: &str, name: &str) -> Option<String> {
 
 /// Search Wikipedia and return up to 4 plain-text snippet strings.
 /// Uses the MediaWiki Action API — completely free, no key, works from any network.
-/// Snippets are HTML-cleaned via `decode_html_text` before being returned.
+/// Snippets are HTML-cleaned via `plain` before being returned.
 async fn fetch_wikipedia_search(query: &str) -> Vec<String> {
     let Some(client) = shared_http_client() else {
         return Vec::new();
@@ -1151,7 +1151,7 @@ async fn fetch_wikipedia_search(query: &str) -> Vec<String> {
         .filter_map(|item| {
             let title = item["title"].as_str()?;
             let snippet = item["snippet"].as_str()?;
-            let clean = decode_html_text(snippet);
+            let clean = crate::browser::bookmark_import::plain(snippet);
             let clean = clean.trim();
             if clean.is_empty() {
                 return None;
@@ -1159,51 +1159,6 @@ async fn fetch_wikipedia_search(query: &str) -> Vec<String> {
             Some(format!("**{}**: {}", title, clean))
         })
         .collect()
-}
-
-/// Decode common HTML entities and strip inline tags from a snippet string.
-/// Handles &amp; &lt; &gt; &quot; &#39; and removes <b>/<em>/<span> tags.
-fn decode_html_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if ch == '<' {
-            // Skip until closing '>'
-            for c in chars.by_ref() {
-                if c == '>' {
-                    break;
-                }
-            }
-        } else if ch == '&' {
-            // Collect entity up to ';'
-            let mut entity = String::new();
-            for c in chars.by_ref() {
-                if c == ';' {
-                    break;
-                }
-                entity.push(c);
-            }
-            match entity.as_str() {
-                "amp" => out.push('&'),
-                "lt" => out.push('<'),
-                "gt" => out.push('>'),
-                "quot" => out.push('"'),
-                "#39" | "apos" => out.push('\''),
-                "#160" | "nbsp" => out.push(' '),
-                _ => {
-                    // Unknown entity — emit as-is
-                    out.push('&');
-                    out.push_str(&entity);
-                    out.push(';');
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-
-    out
 }
 
 /// Fetch live data from the DuckDuckGo Instant Answer API (no key required).

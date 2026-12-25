@@ -13,6 +13,7 @@ The project is early but usable. The goal is a clean, fast, practical browser th
 - Address bar search with built-in search shortcuts
 - New tab experience with feed and quick-link shortcuts
 - Bookmarks, history, and downloads stored locally
+- Bookmark import from other browsers or an HTML file, and export to a file they can import
 - Download panel with open and show-in-folder actions
 - AI sidebar with OpenAI, OpenRouter, Anthropic, and Ollama provider support
 - Local settings stored in SQLite
