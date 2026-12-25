@@ -1068,6 +1068,8 @@ pub enum AppEvent {
     UbolSyncTimeout {
         generation: u64,
         incognito: bool,
+        /// False: only stop holding pages. True: uBOL will not finish anymore.
+        stuck: bool,
     },
     BlockedCount {
         tab_id: String,
