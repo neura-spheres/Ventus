@@ -826,7 +826,7 @@
                         .is_some_and(|tab| tab.id == tab_id && !tab.is_neura_page());
                     if !still_active_content {
                         if let Some(wv) = content_views.get(&tab_id) {
-                            let _ = wv.set_visible(false);
+                            set_content_visible_cached(wv, false);
                         }
                     }
                 }
@@ -1726,9 +1726,11 @@
             ) => {
                 // Pages can't know where they sit in the window, so the edge check lives here:
                 // only the active tab, flush with the window's left edge, may open the sidebar.
+                // The top bar opens from the native watch alone; pages only report the left edge.
                 let is_active = match &edge {
                     AppEvent::ContentEdgePeek { tab_id } => {
-                        state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str())
+                        !state.top_bar_auto_hides()
+                            && state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str())
                     }
                     _ => true,
                 };
@@ -4624,6 +4626,7 @@
                     ew_scale,
                     ew_rows,
                     matches!(state.settings.appearance.tab_layout, config::TabLayout::Horizontal),
+                    state.top_bar_auto_hides(),
                     matches!(state.settings.appearance.sidebar_mode, config::SidebarMode::AutoHide),
                     state.sidebar_auto_hide_open,
                     state.sidebar_pinned,

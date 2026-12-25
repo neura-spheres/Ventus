@@ -631,8 +631,8 @@ fn content_initialization_script(
   // sidebar and content area. Opening at the left edge is watched natively (edge watch).
   let __sbThrottle = false;
   document.addEventListener('mousemove', function(e) {
-    // The left edge is where the sidebar opens, so it must not close it again.
-    if (e.clientX < 5 || __sbThrottle) return;
+    // The left edge (top edge for horizontal tabs) opens the bar, so it must not close it again.
+    if (!e.isTrusted || e.clientX < 5 || e.clientY < 5 || __sbThrottle) return;
     __sbThrottle = true;
     try { window.ipc.postMessage('{"cmd":"sidebar_auto_close"}'); } catch(_) {}
     setTimeout(function() { __sbThrottle = false; }, 300);

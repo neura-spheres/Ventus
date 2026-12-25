@@ -1090,7 +1090,12 @@ pub fn run() {
     let proxy_main = proxy.clone();
     let edge_watch = Arc::new(EdgeWatch::default());
     #[cfg(windows)]
-    spawn_edge_watch(window.hwnd() as isize, edge_watch.clone(), proxy.clone());
+    spawn_edge_watch(
+        window.hwnd() as isize,
+        chrome_hwnd,
+        edge_watch.clone(),
+        proxy.clone(),
+    );
     let ai_generation = Arc::new(AtomicUsize::new(0));
     let spotlight_generation = Arc::new(AtomicUsize::new(0));
     let mut agent_paused = false;
@@ -1165,6 +1170,7 @@ pub fn run() {
         (u32, u32),
         u64,
         u32,
+        bool,
         bool,
         bool,
         bool,
