@@ -16,12 +16,14 @@ Everything is in Firestore under `users/{uid}/sync/{name}`. Each record has `dat
 | Name | Content |
 | --- | --- |
 | `bookmarks` | Bookmarks, folders, their order, and markers for deleted ones |
-| `history` | The newest 1,000 visits with the device each was made on, at most 600,000 bytes, and the newest 4,000 spans of time that were deleted (Ventus 1.0.48 and older, and Ventus Mobile, keep 500) |
+| `history` | The newest 1,000 visits with the device each was made on, at most 600,000 bytes, and the newest 4,000 spans of time that were deleted (Ventus 1.0.48 and older, and Ventus Mobile 1.0.3 and older, keep 500) |
 | `settings` | The app settings. Mobile changes only the theme, search engine and suggestions in it |
 | `tabs` | One entry per device: its name, open tabs (at most 200, never private ones) and newest visits (at most 40) |
 | `passwords` | The locked password list. See below |
 
 Bookmarks and history merge item by item, and the newest edit wins. A deletion leaves a marker for a year, so an old copy on another device can't bring the item back.
+
+Only the account limits the history. A computer keeps every visit until the user deletes it, about 25 MB for a year of 200 pages a day. The address bar looks at the newest 20,000 visits, and at all visits to a site that was picked there before. The History page looks at everything.
 
 ## How a change travels
 
@@ -31,12 +33,14 @@ After sign-in and at every start, each kind is compared once and whatever the ac
 
 ## Staying inside the free plan
 
-The free plan allows 50,000 reads and 20,000 writes a day for everyone together. A device that listens uses one read for each change, not one for each check.
+The free plan allows 50,000 reads and 20,000 writes a day, 1 GiB of storage and 10 GiB of downloads a month, for everyone together. A device that listens uses one read for each change, not one for each check.
 
 - New visits travel with the `tabs` record. The large `history` record is saved only when more than 40 visits wait, after a deletion, or at sign-out.
 - `tabs` is saved at most every 3 seconds for the first 20 saves in an hour, then once a minute, and after 50 every 3 minutes. An account with a single device saves every 10 minutes.
 - A busy ten-hour day comes to fewer than 700 saves for one device. A test in `engine.rs` keeps it there.
 - 20,000 writes a day is therefore enough for about 28 devices that are that busy at once, and for many more at normal use. Past the limit, saving stops until the next day and then catches up. More people than that need the pay-as-you-go plan.
+- A full `history` record is about 200 to 350 KB, so 1 GiB holds about 3,000 to 5,000 accounts. That is why it stops at 1,000 visits.
+- Downloads run out first, because every save sends the whole record to each device that listens. By estimate, not by measurement: two devices with 200 new pages a day together save `history` 5 times a day, which is about 60 to 100 MB a month, so 10 GiB is enough for about 100 to 170 such accounts, less what `tabs` needs. Raising the 1,000 or lowering the 40 makes this worse. Change either in both apps.
 
 A record holds at most 1 MiB. Bookmarks have no limit of their own, so an account with more than about 3,000 of them (fewer with long addresses) can't save them any more. An import that would go past the limit is refused while bookmark sync is on. In every other case the engine keeps the bookmarks on the device, says so once, and tries again after the next edit. The other records are not affected.
 

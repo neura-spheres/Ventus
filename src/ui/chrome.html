@@ -4529,6 +4529,14 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .hist-ghost:hover,.hist-ghost:focus-visible{background:var(--bg-hover);color:var(--text);outline:none}
 .history-search .hist-ghost{width:24px;height:24px;border-radius:7px;visibility:hidden}
 .history-search .hist-ghost.show{visibility:visible}
+/* The filters are away until asked for. The button is coloured while one is used. */
+.hist-ghost[aria-expanded=true]{background:var(--bg-hover);color:var(--text)}
+#history-filter-btn.on{background:var(--accent-dim);color:var(--accent-text)}
+#history-filter-btn+.hist-ghost{margin-left:-4px}
+.history-filter-fold{display:grid;grid-template-rows:0fr;margin:0 -12px;opacity:0;visibility:hidden;transition:grid-template-rows .2s cubic-bezier(.2,0,0,1),opacity .15s ease,visibility .2s}
+.history-filter-fold.open{grid-template-rows:1fr;opacity:1;visibility:visible}
+.history-filter-fold>div{min-height:0;overflow:hidden;padding:0 12px}
+@media (prefers-reduced-motion:reduce){.history-filter-fold{transition:none}}
 /* Filters read as plain text until one is used. */
 .history-filters{display:flex;align-items:center;gap:2px;margin:8px 0 0 -10px}
 .hist-filter{position:relative;display:flex;align-items:center;min-width:0;height:28px;border-radius:8px;color:var(--text-muted);transition:background var(--transition),color var(--transition)}
@@ -6702,10 +6710,14 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
                 <input id="history-search" placeholder="Search titles and addresses" aria-label="Search history" oninput="searchHistory(this.value)">
                 <button class="hist-ghost" id="history-search-clear" onclick="clearHistorySearch()" aria-label="Clear search"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
               </div>
+              <button class="hist-ghost" id="history-filter-btn" onclick="toggleHistoryFilters()" title="Filters" aria-label="Filters" aria-expanded="false" aria-controls="history-filter-fold">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M7 12h10M10 18h4"/></svg>
+              </button>
               <button class="hist-ghost" onclick="historyMoreMenu(event)" title="More" aria-label="More">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
               </button>
             </div>
+            <div class="history-filter-fold" id="history-filter-fold"><div>
             <div class="history-filters">
               <div class="hist-filter">
                 <select id="history-range" aria-label="Date" onchange="setHistoryRange(this.value)"><option value="">Any time</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="custom">Custom dates</option></select>
@@ -6732,6 +6744,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
               to
               <input type="date" class="settings-input" id="history-to" aria-label="Last day" onchange="changeHistoryView({to: this.value})">
             </div>
+            </div></div>
           </div>
         </div>
         <div id="history-list"></div>
@@ -17397,7 +17410,7 @@ function accountSyncRows() {
   const sync = (state.settings && state.settings.sync) || {};
   return [
     ['bookmarks', 'Bookmarks', 'Bookmarks and folders, in the same order'],
-    ['history', 'History', 'Pages you visit, except in private windows'],
+    ['history', 'History', 'The newest 1,000 pages, except from private windows. This computer keeps all of its history.'],
     ['tabs', 'Open tabs', 'See and open the tabs from your other devices in the History menu'],
     ['settings', 'Settings', 'Appearance, search engine and layout'],
   ].map(([key, title, sub]) => `
@@ -19188,6 +19201,11 @@ let historySites = [];
 let historyHasMore = true;
 let historyLoading = false;
 let historyAsked = 0;
+/** The filters and the search that were asked for last, and those the rows on screen answer. */
+let historyAskedFor = '';
+let historyShownFor = '';
+/** Answers can overtake each other. The choices come from the newest question that had them. */
+let historyChoicesFrom = 0;
 let historySearchTimer = null;
 let historyObserver = null;
 const historyPicked = new Set();
@@ -19241,12 +19259,19 @@ function historyAsk(more) {
 }
 
 /** `choices` also asks for the devices and sites to choose from. */
+function historyFilterKey() {
+  return JSON.stringify([historyView, historyQuery]);
+}
+
 function loadHistoryPage(reset, choices = false) {
   if (!reset && (historyLoading || !historyHasMore)) return;
   if (reset) clearHistoryPicks();
   historyLoading = true;
   historyAsked += 1;
-  if (reset) renderHistory();
+  if (reset) {
+    historyAskedFor = historyFilterKey();
+    renderHistory();
+  }
   send('GetHistoryPage', {query: historyAsk(), offset: reset ? 0 : historyOffset, reply: 'page:' + historyAsked, choices});
 }
 
@@ -19255,7 +19280,9 @@ function setHistoryPage(page) {
     setHistoryPanelPage(page);
     return;
   }
-  if (page.devices) {
+  const asked = Number(page.reply.split(':')[1]);
+  if (page.devices && asked >= historyChoicesFrom) {
+    historyChoicesFrom = asked;
     historyDevices = page.devices;
     historySites = page.sites;
   }
@@ -19270,8 +19297,10 @@ function setHistoryPage(page) {
   }
   historyLoading = false;
   historyOffset = page.offset + page.items.length;
-  if (!page.offset) historyItems = page.items;
-  else {
+  if (!page.offset) {
+    historyItems = page.items;
+    historyShownFor = historyAskedFor;
+  } else {
     // Pages visited meanwhile move the rest down.
     const seen = new Set(historyItems.map(h => h.id));
     historyItems = historyItems.concat(page.items.filter(h => !seen.has(h.id)));
@@ -19280,6 +19309,7 @@ function setHistoryPage(page) {
   historyVisits = page.visits;
   historyHasMore = page.has_more && page.items.length > 0;
   renderHistory();
+  if (_historyMenu && _historyMenu.actions === _ctxActions) openHistoryMenu(_historyMenu.button);
 }
 
 function historyScrollParent(el) {
@@ -19347,8 +19377,13 @@ function historyFilterText() {
   ].filter(Boolean).join(', ');
 }
 
+/** A device can have several ids: a phone that was set up again, for one. */
+function historyDevice(id) {
+  return historyDevices.find(d => d.ids.includes(id));
+}
+
 function historyDeviceName(id) {
-  const device = historyDevices.find(d => d.id === id);
+  const device = historyDevice(id);
   if (device && device.this) return 'This computer';
   if (!id) return 'Unknown device';
   return (device && device.name) || 'Another device';
@@ -19366,9 +19401,16 @@ function clearHistoryFilter(key) {
   changeHistoryView({[key]: key === 'device' ? null : ''});
 }
 
+/** The open menu, to draw it again when the list it waits for arrives. */
+let _historyMenu = null;
+
 function historyMoreMenu(event) {
   event.stopPropagation();
-  const box = event.currentTarget.getBoundingClientRect();
+  openHistoryMenu(event.currentTarget);
+}
+
+function openHistoryMenu(button) {
+  const box = button.getBoundingClientRect();
   const some = historyFiltered();
   const none = historyLoading || !historyItems.length;
   const items = [{label: 'Copy links', disabled: none, action: () => copyHistoryLinks()}];
@@ -19376,6 +19418,7 @@ function historyMoreMenu(event) {
   items.push({sep: true});
   items.push({label: some ? 'Remove these pages…' : 'Clear all history…', danger: true, disabled: none, action: clearHistory});
   showContextMenu(box.right, box.bottom + 6, items);
+  _historyMenu = {button, actions: _ctxActions};
 }
 
 function changeHistoryView(change) {
@@ -19405,16 +19448,23 @@ function fillHistorySelect(id, options, value) {
   select.value = value;
 }
 
+function toggleHistoryFilters() {
+  const open = document.getElementById('history-filter-fold').classList.toggle('open');
+  document.getElementById('history-filter-btn').setAttribute('aria-expanded', open);
+  syncHistoryTools();
+}
+
 function syncHistoryTools() {
   const view = historyView;
   const number = n => Number(n).toLocaleString();
-  const devices = historyDevices.map(d => ['=' + d.id, historyDeviceName(d.id), number(d.visits)]);
-  if (view.device !== null && !historyDevices.some(d => d.id === view.device)) {
-    devices.push(['=' + view.device, historyDeviceName(view.device)]);
-  }
+  const picked = view.device !== null && (historyDevice(view.device) || {ids: [view.device]});
+  // One without pages is only there while it is picked.
+  const shown = historyDevices.filter(d => d.visits || d === picked);
+  if (picked && !shown.includes(picked)) shown.push(picked);
+  const devices = shown.map(d => ['=' + d.ids[0], historyDeviceName(d.ids[0]), number(d.visits || 0)]);
   // The device without a name comes last.
   devices.sort((a, b) => (a[0] === '=') - (b[0] === '='));
-  fillHistorySelect('history-device', [['all', 'All devices'], ...devices], view.device === null ? 'all' : '=' + view.device);
+  fillHistorySelect('history-device', [['all', 'All devices'], ...devices], picked ? '=' + picked.ids[0] : 'all');
   const sites = historySites.map(([site, visits]) => [site, site, number(visits)]);
   if (view.site && !historySites.some(([site]) => site === view.site)) sites.unshift([view.site, view.site]);
   fillHistorySelect('history-site', [['', 'All sites'], ...sites], view.site);
@@ -19422,6 +19472,8 @@ function syncHistoryTools() {
   document.getElementById('history-sort').value = view.sort;
   const used = {range: view.range, device: view.device !== null, site: view.site};
   for (const key in used) document.getElementById('history-' + key).parentElement.classList.toggle('on', !!used[key]);
+  const filtered = Object.values(used).some(Boolean);
+  document.getElementById('history-filter-btn').classList.toggle('on', filtered || !!view.sort);
 
   document.getElementById('history-dates').hidden = view.range !== 'custom';
   for (const side of ['from', 'to']) {
@@ -19435,6 +19487,9 @@ function syncHistoryTools() {
   if (historyItems.length) {
     text = `${number(historyTotal)} page${historyTotal === 1 ? '' : 's'}`;
     if (view.sort === 'visits') text += `, ${number(historyVisits)} visit${historyVisits === 1 ? '' : 's'}`;
+    // A short list needs its reason while the filters are out of sight.
+    const open = document.getElementById('history-filter-fold').classList.contains('open');
+    if (filtered && !open && historyFiltered()) text += ` for ${historyFilterText()}`;
   }
   document.getElementById('history-summary').textContent = text;
 }
@@ -19497,6 +19552,8 @@ function copyPickedHistory() {
 
 /** Deletes what `query` matches. `gone` says whether that includes a row of the list. */
 function deleteHistory(query, gone) {
+  // `query` has the new filters while the rows on screen still answer the old ones.
+  if (historyShownFor !== historyFilterKey()) return;
   send('DeleteMatchingHistory', {query});
   const left = historyItems.filter(h => !gone(h));
   historyOffset -= historyItems.length - left.length;
@@ -19506,6 +19563,9 @@ function deleteHistory(query, gone) {
     loadHistoryPage(true, true);
     return;
   }
+  // An answer still on its way may hold what was just removed. It is dropped, and scrolling asks again.
+  historyLoading = false;
+  historyAsked += 1;
   renderHistory();
   send('GetHistoryPage', {query: historyAsk(), offset: 0, reply: 'count:' + historyAsked, choices: true});
 }
@@ -19558,8 +19618,8 @@ function historyRowHtml(h, i) {
   const favImg = h.favicon ? `<img src="${escAttr(h.favicon)}" onerror="this.remove()" alt="">` : '';
   const byVisits = historyView.sort === 'visits';
   // Only what another device did needs saying, and only while devices are mixed.
-  const other = !byVisits && historyView.device === null && historyDevices.find(d => d.id === h.device && d.id && !d.this);
-  const device = other
+  const other = !byVisits && historyView.device === null && h.device && historyDevice(h.device);
+  const device = other && !other.this
     ? `<span class="hist-item-device">${other.platform === 'android' ? HISTORY_PHONE_SVG : HISTORY_COMPUTER_SVG}${escHtml(historyDeviceName(h.device))}</span>`
     : '';
   const time = byVisits
@@ -19583,8 +19643,8 @@ function historyRowHtml(h, i) {
 function historyEmptyText() {
   if (historyLoading) return 'Loading…';
   if (!historyFiltered()) return 'No history yet.';
-  const device = historyDevices.find(d => d.id === historyView.device);
-  if (device && !device.visits) return `No pages from ${historyDeviceName(device.id)} yet. Pages opened there show up here once it syncs.`;
+  const device = historyDevice(historyView.device);
+  if (device && !device.visits) return `No pages from ${historyDeviceName(historyView.device)} yet. Pages opened there show up here once it syncs.`;
   return `Nothing found for ${historyFilterText()}.`;
 }
 

@@ -368,10 +368,22 @@ impl History {
     fn json(&self) -> String {
         let mut room = MOST_HISTORY_BYTES;
         let entries = self.entries.iter().take(HISTORY_LIMIT as usize);
-        let entries = entries.map(|e| json!(e)).take_while(|line| {
-            let size = line.to_string().len();
-            room = room.saturating_sub(size);
+        // Ventus Mobile counts the longer form, and both have to stop at the same visit. Lines from
+        // the account are short already, so with very long addresses it can differ by a few visits.
+        let entries = entries.take_while(|e| {
+            room = room.saturating_sub(json!(e).to_string().len());
             room > 0
+        });
+        // Every save sends this to all devices, so it has only what they read. Ventus 1.0.48 skips a
+        // line without an id.
+        let entries = entries.map(|e| {
+            let title: String = e.title.chars().take(LONGEST_TITLE).collect();
+            let mut line =
+                json!({"id": 0, "url": e.url, "title": title, "visited_at": e.visited_at});
+            if !e.device.is_empty() {
+                line["device"] = json!(e.device);
+            }
+            line
         });
         let deleted = self.deleted.iter().map(
             |(from, until)| json!({"id": 0, "url": "", "title": "", "visited_at": from, "until": until}),
@@ -524,11 +536,14 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
         }
         // `known` ends at the newest 1,000. This computer can have the visit further back.
         inserted += tx.execute(
-            "INSERT INTO history(url, title, workspace_id, visited_at, device, synced)
-             SELECT ?1,?2,?3,?4,?5,1
+            "INSERT INTO history(url, title, workspace_id, visited_at, device, guess, synced)
+             SELECT ?1,?2,?3,?4,?5,CASE ?5 WHEN '' THEN '?' ELSE '' END,1
              WHERE NOT EXISTS (SELECT 1 FROM history WHERE url = ?1 AND visited_at = ?4)",
             params![e.url, e.title, e.workspace_id, e.visited_at, e.device],
         )?;
+    }
+    if inserted > 0 {
+        guess_devices(&tx)?;
     }
     tx.commit()?;
     tracing::info!(target: "ventus::sync", inserted, deleted = gone.len(), "cloud history merged");
@@ -628,8 +643,87 @@ pub fn remember_devices(conn: &Connection, devices: &[Device]) -> Result<()> {
     }
     if names != before {
         settings_store::set(conn, DEVICE_NAMES_KEY, &names)?;
+        guess_devices(conn)?;
     }
     Ok(())
+}
+
+/// Finds out where the visits from before `device` was recorded were made. Runs once.
+///
+/// A visit made here is saved as it happens, so the times rise with the ids. Visits from the account
+/// were added newest first, so there the times fall. Everything before the first fall was visited
+/// here. A row that falls, or that the next one falls from, came from another device: its `guess` is
+/// "?" until `guess_devices` knows which. The rest could be from anywhere and stays unknown.
+///
+/// `first`: the history comes from a version that only marked what was not uploaded, all of it made
+/// here.
+pub fn place_old_visits(conn: &Connection, first: bool) -> Result<()> {
+    const STEPS: &str = "SELECT id, visited_at, LAG(id) OVER o AS head,
+        LAG(visited_at) OVER o AS before, LEAD(visited_at) OVER o AS after
+        FROM history WINDOW o AS (ORDER BY id)";
+    conn.execute(
+        &format!(
+            "UPDATE history SET guess = '?' WHERE device = '' AND NOT (?1 AND synced = 0)
+             AND id IN (SELECT id FROM ({STEPS}) WHERE visited_at <= before OR after <= visited_at)"
+        ),
+        [first],
+    )?;
+    conn.execute(
+        &format!(
+            "UPDATE history SET device = ?1 WHERE device = '' AND guess = '' AND ((?2 AND synced = 0)
+             OR id < IFNULL((SELECT MIN(head) FROM ({STEPS}) WHERE visited_at <= before), ?3))"
+        ),
+        params![device_id(conn), first, i64::MAX],
+    )?;
+    guess_devices(conn)
+}
+
+/// Gives visits that came from another device, without its name, to the only one there is. This stays
+/// on this computer: in `device` it would win over what the other device says itself later.
+fn guess_devices(conn: &Connection) -> Result<()> {
+    let waiting = "SELECT EXISTS(SELECT 1 FROM history WHERE guess = '?')";
+    if !conn.query_row(waiting, [], |row| row.get(0))? {
+        return Ok(());
+    }
+    let mine = device_id(conn);
+    let one_device = |ids: &[String]| match ids.first() {
+        Some(one) => {
+            let same = same_device(conn, one);
+            ids.iter().all(|id| same.contains(id))
+        }
+        None => true,
+    };
+    let mut others: Vec<String> = device_names(conn).into_keys().collect();
+    others.retain(|id| *id != mine);
+    // The names alone often settle it, without reading the whole history.
+    if !one_device(&others) {
+        return Ok(());
+    }
+    others.extend(
+        conn.prepare("SELECT DISTINCT device FROM history WHERE device != ''")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?,
+    );
+    others.retain(|id| *id != mine);
+    if let Some(one) = others.first().filter(|_| one_device(&others)) {
+        conn.execute("UPDATE history SET guess = ?1 WHERE guess = '?'", [one])?;
+    }
+    Ok(())
+}
+
+/// The ids behind one choice of the device filter. A phone that was set up again has a new id but the
+/// same name. This computer always stands alone.
+pub fn same_device(conn: &Connection, id: &str) -> Vec<String> {
+    let mine = device_id(conn);
+    let names = device_names(conn);
+    let mut ids = vec![id.to_string()];
+    if let Some(name) = names.get(id).filter(|_| id != mine) {
+        let same = |(other, named): &(&String, &DeviceName)| {
+            *named == name && *other != id && **other != mine
+        };
+        ids.extend(names.iter().filter(same).map(|(other, _)| other.clone()));
+    }
+    ids
 }
 
 pub fn device_id(conn: &Connection) -> String {
@@ -1351,6 +1445,116 @@ mod tests {
         remember_devices(&new.0, &seen).unwrap();
         remember_devices(&new.0, &[]).unwrap();
         assert_eq!(device_names(&new.0)[&a_id].name, "PC");
+    }
+
+    /// Ventus 1.0.49 knew the device of new visits only.
+    #[test]
+    fn old_visits_get_their_device_once() {
+        let conn = crate::storage::database::in_memory().unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+            CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', workspace_id TEXT, visited_at INTEGER NOT NULL,
+                synced INTEGER NOT NULL DEFAULT 1, device TEXT NOT NULL DEFAULT '');
+            INSERT INTO settings VALUES('sync_device', '"me"'), ('device_names',
+                '{"ph":{"name":"Phone","platform":"android"},"ph0":{"name":"Phone","platform":"android"}}');
+            INSERT INTO history(url, visited_at, device) VALUES
+                ('https://a.test/', 100, ''), ('https://a.test/', 200, ''), ('https://a.test/', 300, ''),
+                ('https://a.test/', 350, ''), ('https://a.test/', 250, ''), ('https://a.test/', 150, ''),
+                ('https://a.test/', 400, ''), ('https://a.test/', 500, ''),
+                ('https://a.test/', 600, 'me'), ('https://a.test/', 700, 'ph');"#,
+        )
+        .unwrap();
+        let count = |device: &str| {
+            let query = repositories::HistoryQuery {
+                view: repositories::HistoryView {
+                    device: Some(device.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            repositories::count_history(&conn, &query).unwrap().1
+        };
+        for _ in 0..2 {
+            crate::storage::migrations::run(&conn).unwrap();
+            // Both ids of the phone are one choice.
+            assert_eq!(
+                [count("me"), count("ph"), count("ph0"), count("")],
+                [4, 4, 4, 2]
+            );
+        }
+        // A guess stays here, or it would win over what the phone says.
+        let json: Value = serde_json::from_str(&history_json(&conn).unwrap()).unwrap();
+        let named = |at: i64| {
+            let line = json
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["visited_at"] == at);
+            line.unwrap()["device"].as_str().map(str::to_string)
+        };
+        assert_eq!((named(100), named(250)), (Some("me".into()), None));
+
+        let line = |at: i64, device: &str| json!({"id": 0, "url": "https://a.test/", "title": "", "visited_at": at, "device": device});
+        // The phone names what it knows, and an older Ventus sends a visit without a name.
+        let cloud = json!([
+            line(400, "ph0"),
+            line(250, "tablet"),
+            line(800, ""),
+            line(100, "")
+        ]);
+        apply_history(&conn, &cloud.to_string()).unwrap();
+        assert_eq!(count("tablet"), 1, "the real device replaces the guess");
+        assert_eq!([count("me"), count("ph"), count("")], [4, 4, 2]);
+        assert_eq!(count("ph") + count("me") + count("") + count("tablet"), 11);
+
+        // Alone again, the phone gets the visit that waited.
+        conn.execute("DELETE FROM history WHERE device = 'tablet'", [])
+            .unwrap();
+        guess_devices(&conn).unwrap();
+        assert_eq!([count("ph"), count("")], [5, 1]);
+    }
+
+    #[test]
+    fn a_new_install_does_not_claim_the_history_of_the_account() {
+        let new = Device::new();
+        let lines =
+            Value::from_iter([300, 200, 100].map(
+                |at| json!({"id": 0, "url": "https://a.test/", "title": "", "visited_at": at}),
+            ));
+        apply_history(&new.0, &lines.to_string()).unwrap();
+        crate::storage::migrations::run(&new.0).unwrap();
+        assert!(devices(&new).iter().all(|(_, device)| device.is_empty()));
+    }
+
+    #[test]
+    fn the_account_gets_short_lines_that_older_versions_read() {
+        /// What Ventus 1.0.48 reads.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Old {
+            id: i64,
+            url: String,
+            title: String,
+            workspace_id: Option<String>,
+            visited_at: i64,
+        }
+        let a = Device::new();
+        let long = "\u{e9}".repeat(500);
+        add_history(&a.0, "https://a.test/", &long, Some("work")).unwrap();
+        let json = history_json(&a.0).unwrap();
+        assert!(!json.contains("workspace_id") && !json.contains("favicon"));
+        let old: Vec<Old> = serde_json::from_str(&json).unwrap();
+        assert_eq!(old[0].url, "https://a.test/");
+        assert_eq!(old[0].title.chars().count(), LONGEST_TITLE);
+
+        // The long form that is in the account already is no reason to save again.
+        let mut before: Value = serde_json::from_str(&json).unwrap();
+        before[0]["id"] = 7.into();
+        before[0]["title"] = long.into();
+        before[0]["workspace_id"] = "work".into();
+        before[0]["favicon"] = Value::Null;
+        assert!(merge_history(&json, &before.to_string()).is_none());
     }
 
     #[test]

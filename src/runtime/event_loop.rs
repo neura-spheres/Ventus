@@ -340,6 +340,32 @@
                     ));
                 }
             }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::GetHistoryPage {
+                query,
+                offset,
+                reply,
+                choices,
+            })) => {
+                let proxy = proxy_main.clone();
+                rt.spawn_blocking(move || {
+                    let path = utils::platform::data_dir().join("neura.db");
+                    let read = database::open(&path).and_then(|conn| {
+                        migrations::add_functions(&conn)?;
+                        Ok(app::history_page(&conn, &query, offset, &reply, choices))
+                    });
+                    // The page waits for an answer, so it always gets one.
+                    let page = read.unwrap_or_else(|error| {
+                        tracing::warn!(target: "ventus::history", %error, "history not read");
+                        serde_json::json!({"reply": reply, "offset": offset, "items": [], "total": 0, "visits": 0, "has_more": false})
+                    });
+                    let _ = proxy.send_event(AppEvent::HistoryPage(page.to_string()));
+                });
+            }
+            Event::UserEvent(AppEvent::HistoryPage(page)) => {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura&&window.__neura.setHistoryPage({page})"
+                ));
+            }
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::BookmarkImport { path, name })) => {
                 use browser::bookmark_import;
                 let proxy = proxy_main.clone();

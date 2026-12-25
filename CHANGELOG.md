@@ -6,10 +6,12 @@ This project uses simple version sections. Dates use `YYYY-MM-DD`.
 
 ## Unreleased
 
-- Redesigned History in Settings. Filter by date, your own dates, device and site, sort by newest, oldest or most visited, and select several pages to open, copy or remove. Your filters stay after restarts and updates.
-- History now remembers which device a page was opened on. Visits from before this version show as "Unknown device".
+- Redesigned History in Settings. Filter by date, your own dates, device and site, sort by newest, oldest or most visited, and select several pages to open, copy or remove. The filters open with the button next to the search box and stay after restarts and updates.
+- History now remembers which device a page was opened on. Older visits are placed where that can be told, and only the rest shows as "Unknown device". Devices without pages are left out, and a phone that was set up again is one device.
 - Fixed Today, 7 days and 30 days in History leaving out pages that were not loaded yet.
 - Fixed account sync shortening the history of this computer to 1,000 pages. The account still carries the newest 1,000.
+- Made the address bar and the History page fast with a history of many years. This computer keeps every page, and the window no longer waits while History loads.
+- Made the history in the account smaller, so syncing it downloads less.
 - Made the sound icon on tabs bigger.
 - Fixed updates turning settings back to their defaults, such as Developer mode, beta updates, AI apps, privacy and downloads. One setting that cannot be read no longer resets the others.
 - With transparent glass on, the new tab search box is glass too, like the menus.

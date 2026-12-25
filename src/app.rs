@@ -2539,18 +2539,6 @@ pub fn handle_chrome_command(
             ));
             None
         }
-        ChromeCommand::GetHistoryPage {
-            query,
-            offset,
-            reply,
-            choices,
-        } => {
-            let page = history_page(state, &query, offset, &reply, choices).to_string();
-            let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.setHistoryPage({page})"
-            ));
-            None
-        }
         ChromeCommand::OmniboxSuggest { q } => {
             let items =
                 crate::browser::omnibox::suggest(&state.conn, &state.omnibox, &q, &state.trends, 8);
@@ -3080,7 +3068,8 @@ pub fn handle_chrome_command(
         | ChromeCommand::GetOllamaModels
         | ChromeCommand::BookmarkImportSources
         | ChromeCommand::BookmarkImport { .. }
-        | ChromeCommand::BookmarkExport => None,
+        | ChromeCommand::BookmarkExport
+        | ChromeCommand::GetHistoryPage { .. } => None,
         ChromeCommand::GetAccountState => {
             state.push_account(chrome);
             state.push_devices(chrome);
@@ -3278,16 +3267,17 @@ fn delete_matching_browsing_history(state: &mut AppState, query: &repositories::
 }
 
 /// What the History page and the history menu show, for `setHistoryPage` in chrome.html.
-fn history_page(
-    state: &AppState,
+/// A history of many years takes seconds to count, so this runs away from the window's thread.
+pub fn history_page(
+    conn: &rusqlite::Connection,
     query: &repositories::HistoryQuery,
     offset: i64,
     reply: &str,
     choices: bool,
 ) -> serde_json::Value {
     const PAGE: i64 = 100;
-    let mut items = repositories::list_history_page(&state.conn, query, offset, PAGE)
-        .unwrap_or_else(|error| {
+    let mut items =
+        repositories::list_history_page(conn, query, offset, PAGE).unwrap_or_else(|error| {
             tracing::warn!(target: "ventus::history", %error, "history not read");
             Vec::new()
         });
@@ -3295,13 +3285,13 @@ fn history_page(
         .iter()
         .map(|row| crate::utils::url::extract_domain(&row.entry.url))
         .collect();
-    let icons = repositories::favicons_for_domains(&state.conn, domains.iter().map(String::as_str));
+    let icons = repositories::favicons_for_domains(conn, domains.iter().map(String::as_str));
     for (row, domain) in items.iter_mut().zip(&domains) {
         row.entry.favicon = icons.get(&domain.to_ascii_lowercase()).cloned();
     }
     let (total, visits) = match reply.starts_with("panel:") {
         true => (0, 0),
-        false => repositories::count_history(&state.conn, query).unwrap_or_default(),
+        false => repositories::count_history(conn, query).unwrap_or_default(),
     };
     let mut page = serde_json::json!({
         "reply": reply,
@@ -3312,33 +3302,38 @@ fn history_page(
         "items": items,
     });
     if choices {
-        let (devices, sites) =
-            repositories::history_devices_and_sites(&state.conn).unwrap_or_default();
-        page["devices"] = history_devices(state, devices);
+        let (visits, sites) = repositories::history_devices_and_sites(conn).unwrap_or_default();
+        page["devices"] = history_devices(conn, visits);
         page["sites"] = serde_json::json!(sites);
     }
     page
 }
 
-/// This computer first, then every device with visits here or in the account.
-fn history_devices(state: &AppState, mut visits: Vec<(String, i64)>) -> serde_json::Value {
-    let mine = cloud_merge::device_id(&state.conn);
-    let names = cloud_merge::device_names(&state.conn);
-    let known = state.other_devices.iter().map(|device| &device.id);
-    for id in known.chain([&mine]) {
-        if !visits.iter().any(|(seen, _)| seen == id) {
-            visits.push((id.clone(), 0));
+/// This computer first, then every device that is known. Several ids are one device when
+/// `same_device` says so.
+fn history_devices(
+    conn: &rusqlite::Connection,
+    mut visits: Vec<(String, i64)>,
+) -> serde_json::Value {
+    let mine = cloud_merge::device_id(conn);
+    let names = cloud_merge::device_names(conn);
+    visits.extend(names.keys().chain([&mine]).map(|id| (id.clone(), 0)));
+    visits.sort_by_key(|(id, _)| *id != mine);
+    let mut devices: Vec<(Vec<String>, i64)> = Vec::new();
+    for (id, count) in visits {
+        match devices.iter_mut().find(|(ids, _)| ids.contains(&id)) {
+            Some((_, sum)) => *sum += count,
+            None => devices.push((cloud_merge::same_device(conn, &id), count)),
         }
     }
-    visits.sort_by_key(|(id, _)| *id != mine);
-    let devices = visits.into_iter().map(|(id, count)| {
-        let known = names.get(&id).cloned().unwrap_or_default();
+    let devices = devices.into_iter().map(|(ids, count)| {
+        let known = names.get(&ids[0]).cloned().unwrap_or_default();
         serde_json::json!({
-            "this": id == mine,
+            "this": ids[0] == mine,
             "name": known.name,
             "platform": known.platform,
             "visits": count,
-            "id": id,
+            "ids": ids,
         })
     });
     devices.collect()
@@ -5540,7 +5535,8 @@ pub fn handle_app_event_inner(
         AppEvent::SaveSession { .. }
         | AppEvent::ChatGptAccountState(..)
         | AppEvent::OllamaModels(_)
-        | AppEvent::BookmarkSources(_) => None,
+        | AppEvent::BookmarkSources(_)
+        | AppEvent::HistoryPage(_) => None,
         AppEvent::BookmarksRead { name, found } => {
             import_bookmarks(state, chrome, &name, found);
             None
@@ -9150,7 +9146,10 @@ mod held_content_tests {
         settings_store::set(
             &state.conn,
             "device_names",
-            &serde_json::json!({"phone": {"name": "Pixel", "platform": "android"}}),
+            &serde_json::json!({
+                "phone": {"name": "Pixel", "platform": "android"},
+                "old": {"name": "Pixel", "platform": "android"},
+            }),
         )
         .unwrap();
         let ask: crate::ui::events::ChromeCommand = serde_json::from_str(
@@ -9161,18 +9160,22 @@ mod held_content_tests {
         let crate::ui::events::ChromeCommand::GetHistoryPage { query, .. } = ask else {
             panic!("another command");
         };
-        let page = super::history_page(&state, &query, 0, "page:1", true);
+        let page = super::history_page(&state.conn, &query, 0, "page:1", true);
         assert_eq!(page["total"], 1);
         assert_eq!(page["items"][0]["title"], "Two");
         assert_eq!(page["items"][0]["device"], "phone");
         let devices = page["devices"].as_array().unwrap();
         assert_eq!(devices.len(), 2);
-        assert_eq!(devices[0]["id"], cloud_merge::device_id(&state.conn));
+        assert_eq!(
+            devices[0]["ids"],
+            serde_json::json!([cloud_merge::device_id(&state.conn)])
+        );
         assert_eq!(
             (&devices[0]["this"], &devices[0]["visits"]),
             (&true.into(), &1.into())
         );
         assert_eq!(devices[1]["name"], "Pixel");
+        assert_eq!(devices[1]["ids"], serde_json::json!(["phone", "old"]));
         assert!(page["sites"].to_string().contains(r#"["one.test",1]"#));
 
         super::delete_matching_browsing_history(&mut state, &query);

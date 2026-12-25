@@ -27,7 +27,7 @@ function page(view = {}, now = '2026-03-09T15:00:00') {
     static now() { return new RealDate(now).getTime(); }
   }
   const ctx = vm.createContext({sent, Date: FixedDate, send: (cmd, data) => sent.push([cmd, JSON.parse(JSON.stringify(data))]),
-    clearHistoryPicks() {}, renderHistory() {}, syncHistoryTools() {}, setHistoryPanelPage() {}});
+    _historyMenu: null, clearHistoryPicks() {}, renderHistory() {}, syncHistoryTools() {}, setHistoryPanelPage() {}});
   vm.runInContext(source, ctx);
   const run = code => vm.runInContext(code, ctx);
   run(`historyView = readHistoryView(${JSON.stringify(view)})`);
@@ -85,6 +85,40 @@ test('an answer to an older question is ignored', () => {
   assert.equal(run('historyLoading'), true);
 });
 
+test('an answer from before a removal does not bring the rows back', () => {
+  const {run, sent, answer} = page();
+  run('loadHistoryPage(true)');
+  answer(rows(0, 100));
+  run('loadHistoryPage(false)');
+  const late = sent.at(-1)[1].reply;
+  run('removeHistory([historyItems[0]])');
+  const again = sent.at(-1)[1];
+  assert.equal(again.offset, 0);
+  assert.notEqual(again.reply, late);
+  run(`setHistoryPage({reply: '${late}', offset: 100, items: [{id: 0}], total: 200, visits: 200})`);
+  assert.equal(run('historyItems.length'), 99);
+  // The list keeps its place and goes on from there.
+  run('loadHistoryPage(false)');
+  assert.equal(sent.at(-1)[1].offset, 99);
+
+  // The count for the first of two removals can come last.
+  answer(rows(1, 100));
+  run('removeHistory([historyItems[0]])');
+  const first = sent.at(-1)[1].reply;
+  run('removeHistory([historyItems[0]])');
+  const choices = visits => `devices: [{ids: ['ph'], visits: ${visits}}], sites: []`;
+  run(`setHistoryPage({reply: '${sent.at(-1)[1].reply}', items: [], total: 97, visits: 97, ${choices(0)}})`);
+  run(`setHistoryPage({reply: '${first}', items: [], total: 98, visits: 98, ${choices(1)}})`);
+  assert.equal(run('historyTotal'), 97);
+  assert.equal(run('historyDevices[0].visits'), 0);
+
+  // The rows still answer the old filters, so a removal would hit something else.
+  run("historyView = readHistoryView({sort: 'visits'})");
+  const before = sent.length;
+  run('removeHistory([historyItems[0]])');
+  assert.equal(sent.length, before);
+});
+
 test('removing takes exactly what is shown', () => {
   const deleted = ({sent}) => sent.find(([cmd]) => cmd === 'DeleteMatchingHistory')[1].query;
   const plain = page({site: 'a.test'});
@@ -104,6 +138,8 @@ test('removing takes exactly what is shown', () => {
 
   // "Remove" on a day keeps to the filters too.
   const day = page({device: 'phone', range: 'week'});
+  day.run('loadHistoryPage(true)');
+  day.answer(rows(1, 3));
   day.run(`clearHistoryDay(${at('2026-03-08T12:00')})`);
   assert.equal(deleted(day).start, at('2026-03-08T00:00'));
   assert.equal(deleted(day).end, at('2026-03-09T00:00'));

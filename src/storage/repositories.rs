@@ -1,6 +1,6 @@
 use super::cloud_merge::{
     bar_order, bookmark_key, bookmarks_json, device_id, note_history_deleted, note_order_changed,
-    save_bar_order, saved_bar_order,
+    same_device, save_bar_order, saved_bar_order,
 };
 use crate::browser::{
     bookmark_import,
@@ -998,17 +998,29 @@ pub struct HistoryRow {
     pub visits: i64,
 }
 
+/// The device to show: the recorded one, or this computer's guess. Empty: unknown.
+macro_rules! shown_device {
+    () => {
+        "CASE WHEN device != '' THEN device WHEN guess = '?' THEN '' ELSE guess END"
+    };
+}
+const DEVICE: &str = shown_device!();
+
 /// Takes the values of `HistoryQuery::values` in that order.
-const HISTORY_MATCHES: &str = "visited_at >= ?1 AND visited_at < ?2
+const HISTORY_MATCHES: &str = concat!(
+    "visited_at >= ?1 AND visited_at < ?2
     AND url NOT LIKE 'neura://%' AND url NOT LIKE 'about:%'
-    AND (?3 IS NULL OR device = ?3)
+    AND (?3 IS NULL OR ",
+    shown_device!(),
+    " IN (SELECT value FROM json_each(?3)))
     AND (?4 = '' OR site_of(url) = ?4)
     AND (?5 IS NULL OR id IN (SELECT value FROM json_each(?5)))
     AND (?6 IS NULL OR url IN (SELECT value FROM json_each(?6)))
-    AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE instr(lower(title || ' ' || url), value) = 0)";
+    AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE instr(lower(title || ' ' || url), value) = 0)"
+);
 
 impl HistoryQuery {
-    fn values(&self) -> [rusqlite::types::Value; 7] {
+    fn values(&self, conn: &Connection) -> [rusqlite::types::Value; 7] {
         // Every word has to be somewhere in the title or the address.
         let words: Vec<String> = self
             .q
@@ -1018,7 +1030,11 @@ impl HistoryQuery {
         [
             self.start.unwrap_or(i64::MIN).into(),
             self.end.unwrap_or(i64::MAX).into(),
-            self.view.device.clone().into(),
+            self.view
+                .device
+                .as_ref()
+                .map(|id| json(&same_device(conn, id)))
+                .into(),
             self.view.site.clone().into(),
             self.ids.as_ref().map(|ids| json(ids)).into(),
             self.urls.as_ref().map(|urls| json(urls)).into(),
@@ -1070,10 +1086,10 @@ pub fn list_history_page(
         _ => ("visited_at", "1", "ORDER BY visited_at DESC, id DESC"),
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, url, title, workspace_id, {at}, device, {visits} FROM history
+        "SELECT id, url, title, workspace_id, {at}, {DEVICE}, {visits} FROM history
          WHERE {HISTORY_MATCHES} {rest} LIMIT {limit} OFFSET {offset}"
     ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(query.values()), |row| {
+    let rows = stmt.query_map(rusqlite::params_from_iter(query.values(conn)), |row| {
         Ok(HistoryRow {
             entry: history_entry(row)?,
             visits: row.get(6)?,
@@ -1091,7 +1107,7 @@ pub fn count_history(conn: &Connection, query: &HistoryQuery) -> Result<(i64, i6
     let sql = format!("SELECT {rows}, COUNT(*) FROM history WHERE {HISTORY_MATCHES}");
     let counts = conn
         .prepare_cached(&sql)?
-        .query_row(rusqlite::params_from_iter(query.values()), |row| {
+        .query_row(rusqlite::params_from_iter(query.values(conn)), |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     Ok(counts)
@@ -1113,7 +1129,7 @@ pub fn history_devices_and_sites(
     let mut sites = list("site_of(url)", "COUNT(*)")?;
     // Files on this computer have none.
     sites.retain(|(site, _)| !site.is_empty());
-    Ok((list("device", "MAX(visited_at)")?, sites))
+    Ok((list(DEVICE, "MAX(visited_at)")?, sites))
 }
 
 /// Deletes what the query matches, here and in the account. Returns the ids and the addresses.
@@ -1130,7 +1146,7 @@ pub fn delete_matching_history(
         .prepare_cached(&format!(
             "DELETE FROM history WHERE {HISTORY_MATCHES} RETURNING id, url, visited_at"
         ))?
-        .query_map(rusqlite::params_from_iter(query.values()), |row| {
+        .query_map(rusqlite::params_from_iter(query.values(conn)), |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -1177,6 +1193,12 @@ pub fn list_history(conn: &Connection, limit: usize) -> Result<Vec<HistoryEntry>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// The address bar reads this on every key, so it looks at the newest 20,000 visits only: about 100
+/// days at 200 a day. What is older is left out, even a page that was visited often. The History page
+/// looks at everything.
+/// NOT INDEXED keeps SQLite from walking the address index, which holds all visits.
+const RECENT_HISTORY: &str = "id > (SELECT MAX(id) FROM history) - 20000";
+
 /// Returns history entries ranked by frecency (visit count × recency decay).
 /// When query is empty, returns the most-visited sites overall.
 pub fn search_history_frecency(
@@ -1185,33 +1207,35 @@ pub fn search_history_frecency(
     limit: usize,
 ) -> Result<Vec<HistoryEntry>> {
     if q.is_empty() {
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT MAX(id), url,
                     COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
                     NULL, MAX(visited_at), ''
-             FROM history
-             WHERE url NOT LIKE 'neura://%'
+             FROM history NOT INDEXED
+             WHERE {RECENT_HISTORY}
+               AND url NOT LIKE 'neura://%'
                AND url NOT LIKE 'about:%'
              GROUP BY url
              ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
              LIMIT ?1",
-        )?;
+        ))?;
         let rows = stmt.query_map([limit as i64], history_entry)?;
         return Ok(rows.collect::<rusqlite::Result<_>>()?);
     }
     let pattern = format!("%{}%", q);
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT MAX(id), url,
                 COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
                 NULL, MAX(visited_at), ''
-         FROM history
-         WHERE (url LIKE ?1 OR title LIKE ?1)
+         FROM history NOT INDEXED
+         WHERE {RECENT_HISTORY}
+               AND (url LIKE ?1 OR title LIKE ?1)
            AND url NOT LIKE 'neura://%'
            AND url NOT LIKE 'about:%'
          GROUP BY url
          ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
          LIMIT ?2",
-    )?;
+    ))?;
     let rows = stmt.query_map(rusqlite::params![pattern, limit as i64], history_entry)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -1230,17 +1254,18 @@ pub fn history_candidates(
     limit: usize,
 ) -> Result<Vec<HistoryCandidate>> {
     if q.is_empty() {
-        let mut stmt = conn.prepare_cached(
+        let mut stmt = conn.prepare_cached(&format!(
             "SELECT url,
                     COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
                     COUNT(*), MAX(visited_at)
-             FROM history
-             WHERE url NOT LIKE 'neura://%'
+             FROM history NOT INDEXED
+             WHERE {RECENT_HISTORY}
+               AND url NOT LIKE 'neura://%'
                AND url NOT LIKE 'about:%'
              GROUP BY url
              ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
              LIMIT ?1",
-        )?;
+        ))?;
         let rows = stmt.query_map([limit as i64], |row| {
             Ok(HistoryCandidate {
                 url: row.get(0)?,
@@ -1252,18 +1277,19 @@ pub fn history_candidates(
         return Ok(rows.collect::<rusqlite::Result<_>>()?);
     }
     let pattern = format!("%{}%", q);
-    let mut stmt = conn.prepare_cached(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT url,
                 COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
                 COUNT(*), MAX(visited_at)
-         FROM history
-         WHERE (url LIKE ?1 OR title LIKE ?1)
+         FROM history NOT INDEXED
+         WHERE {RECENT_HISTORY}
+               AND (url LIKE ?1 OR title LIKE ?1)
            AND url NOT LIKE 'neura://%'
            AND url NOT LIKE 'about:%'
          GROUP BY url
          ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
          LIMIT ?2",
-    )?;
+    ))?;
     let rows = stmt.query_map(params![pattern, limit as i64], |row| {
         Ok(HistoryCandidate {
             url: row.get(0)?,
@@ -1551,6 +1577,102 @@ mod tests {
         let rows = list_history_page(conn, query, 0, 100).unwrap();
         assert_eq!(count_history(conn, query).unwrap().0, rows.len() as i64);
         rows.into_iter().map(|row| row.entry.title).collect()
+    }
+
+    /// Seven years at 200 pages a day. Run with `--ignored --nocapture` to see the times.
+    #[test]
+    #[ignore = "takes a while"]
+    fn a_long_history_stays_fast() {
+        let conn = crate::storage::database::in_memory().unwrap();
+        crate::storage::migrations::run(&conn).unwrap();
+        let sites = [
+            "youtube.com",
+            "github.com",
+            "docs.google.com",
+            "news.test",
+            "reddit.com",
+        ];
+        let now = chrono::Utc::now().timestamp_millis();
+        let tx = conn.unchecked_transaction().unwrap();
+        {
+            let mut add = tx
+                .prepare("INSERT INTO history(url, title, visited_at, synced, device) VALUES(?1,?2,?3,1,'me')")
+                .unwrap();
+            for n in 0..500_000i64 {
+                // Every other visit is to a page seen before.
+                let page = if n % 2 == 0 { n % 5000 } else { n };
+                let site = sites[(page % 5) as usize];
+                let url = format!(
+                    "https://www.{site}/watch/{page}?list=PL{}&index=4",
+                    page * 7919
+                );
+                let title = format!("Some page title number {page} on {site}");
+                add.execute(params![url, title, now - n * 430_000]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let time = |name: &str, run: &dyn Fn()| {
+            run();
+            let start = std::time::Instant::now();
+            run();
+            println!("{name:28}{:>7} ms", start.elapsed().as_millis());
+        };
+        let ask = |q: &str, sort: &str, site: &str| HistoryQuery {
+            q: q.into(),
+            view: HistoryView {
+                sort: sort.into(),
+                site: site.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        time("address bar, empty", &|| {
+            drop(history_candidates(&conn, "", 30).unwrap())
+        });
+        time("address bar, one letter", &|| {
+            drop(history_candidates(&conn, "g", 300).unwrap())
+        });
+        time("address bar, word", &|| {
+            drop(history_candidates(&conn, "github", 300).unwrap())
+        });
+        time("address bar, host", &|| {
+            drop(history_candidates_for_host(&conn, "github.com", 300).unwrap())
+        });
+        let model = crate::browser::omnibox::load(&conn);
+        for q in ["", "g", "github"] {
+            time(&format!("address bar as a whole, {q:?}"), &|| {
+                drop(crate::browser::omnibox::suggest(&conn, &model, q, &[], 8))
+            });
+        }
+        time("suggestions", &|| {
+            drop(search_history_frecency(&conn, "git", 30).unwrap())
+        });
+        time("devices and sites", &|| {
+            drop(history_devices_and_sites(&conn).unwrap())
+        });
+        for (name, query) in [
+            ("all", ask("", "", "")),
+            ("search", ask("number 77", "", "")),
+            ("site", ask("", "", "github.com")),
+            ("most visited", ask("", "visits", "")),
+        ] {
+            time(&format!("page, {name}"), &|| {
+                drop(list_history_page(&conn, &query, 0, 100).unwrap())
+            });
+            time(&format!("count, {name}"), &|| {
+                count_history(&conn, &query).unwrap();
+            });
+        }
+        time("page, far down", &|| {
+            drop(list_history_page(&conn, &ask("", "", ""), 100_000, 100).unwrap())
+        });
+        time("waiting visits", &|| {
+            crate::storage::cloud_merge::waiting_visits(&conn);
+        });
+        time("synced record", &|| {
+            drop(crate::storage::cloud_merge::history_json(&conn).unwrap())
+        });
+        time("start", &|| crate::storage::migrations::run(&conn).unwrap());
     }
 
     #[test]

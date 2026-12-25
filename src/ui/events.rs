@@ -966,6 +966,8 @@ pub enum AppEvent {
     ChatGptAccountState(u64, crate::ai::chatgpt::AccountState),
     OllamaModels(Vec<String>),
     BookmarkSources(Vec<crate::browser::bookmark_import::Source>),
+    /// The answer to `GetHistoryPage`, as JSON.
+    HistoryPage(String),
     BookmarksExported(Result<String, String>),
     /// Bookmarks read for `BookmarkImport`. None: the user closed the file window.
     BookmarksRead {
@@ -1540,6 +1542,7 @@ impl AppEvent {
             AppEvent::OllamaModels(_) => "ollama_models",
             AppEvent::BookmarkSources(_) => "bookmark_sources",
             AppEvent::BookmarksExported(_) => "bookmarks_exported",
+            AppEvent::HistoryPage(_) => "history_page",
             AppEvent::BookmarksRead { .. } => "bookmarks_read",
             AppEvent::AppPanelSleep { .. } => "app_panel_sleep",
             AppEvent::CoverWatchdog { .. } => "cover_watchdog",
