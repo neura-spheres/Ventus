@@ -45,7 +45,9 @@ This patch is local. The already-published GitHub v1.0.39 artifacts have not bee
 - Bundled uBOL is now the official `uBOLite_2026.1223.54.chromium.zip` (SHA-256 `23786d6edc047dbb0705bfa23b1abaea564e0569baa8868599f858c35450ebb5`). It needs WebView2 128 or newer.
 - Every start reinstalled uBOL, which held the first page about a second longer. Startup now reuses the copy WebView2 already has, and reinstalls only when something changed.
 - `extensions/ubol-ready.txt` in the data folder records the manifest and WebView2 version of the last reinstall that became ready. Copying the bundle or switching the blocker off deletes it. A missing or different record means reinstall. This has to be checked up front: after a file change WebView2 keeps running the old code, and the readiness check still passes.
-- A reused copy that is not ready within 5 seconds is reinstalled once, with the normal 15-second limit.
+- On a busy PC uBOL is slow, not broken: with its CPU limited to 3-4% it still got ready, after 12 to 27 seconds. So after 15 seconds the held pages open unfiltered with a warning, and uBOL keeps starting. A message says when it is ready; pages already open need a reload.
+- If it is still not ready after 60 seconds, a reused copy is reinstalled once. After a failed reinstall the next page load tries again.
+- While it is late, `ubol-ready.txt` is gone, so closing Ventus early leads to a reinstall instead of trusting a stuck copy. Switching the blocker off works at once, and the hidden Incognito page closes with the last private tab.
 - Incognito still installs every time, because its profile is new. A second window does not install at startup. Switching the blocker off and on there does, and then it writes the record.
 - The runtime copy moved from `extensions/ubol` to `extensions/ubol-v2`. Profiles from before v1.0.45 still list an extension with a path-based ID in the old folder. While both IDs shared that folder, WebView2 loaded neither, so uBOL looked missing at every start. The old entry stays in the profile but is harmless.
 - The old folder is deleted. If it is back, an older Ventus ran in between, so uBOL is reinstalled.
