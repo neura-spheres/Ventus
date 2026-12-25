@@ -977,9 +977,9 @@ pub fn run() {
     let mut next_session_save_id = 0u64;
     let mut pending_session_save = None;
     let mut save_session_after_batch = false;
-    let mut sync_id = 0u64;
-    let mut sync_dirty = (false, false, false);
-    let mut sync_upload = None;
+    let mut sync_queued = false;
+    let mut sync_dirty = [false; 5];
+    let mut sync_engine: Option<cloud::engine::Engine> = None;
     let mut normal_ubol = UbolGate::default();
     if new_window {
         // The main window already loaded uBOL into the shared browser process. Re-adding it here
@@ -1126,33 +1126,36 @@ pub fn run() {
                 .ok()
                 .flatten();
         rt.spawn(async move {
-            let refresh_token = tokio::task::spawn_blocking(|| {
-                storage::keychain::get_api_key(cloud::KEYCHAIN_REFRESH_KEY)
-                    .ok()
-                    .flatten()
-            })
-            .await
-            .ok()
-            .flatten();
-            let Some(refresh_token) = refresh_token else {
-                return;
+            let mut wait = Duration::from_secs(5);
+            let session = loop {
+                let refresh_token = tokio::task::spawn_blocking(|| {
+                    storage::keychain::get_api_key(cloud::KEYCHAIN_REFRESH_KEY)
+                        .ok()
+                        .flatten()
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(refresh_token) = refresh_token else {
+                    return;
+                };
+                match cloud::auth::refresh(&refresh_token).await {
+                    Ok(session) => break session,
+                    // Opened without a connection: sign in once it is back.
+                    Err(error) if error.is::<reqwest::Error>() => {
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(Duration::from_secs(120));
+                    }
+                    Err(_) => return,
+                }
             };
-            if let Ok(session) = cloud::auth::refresh(&refresh_token).await {
-                let (session, profile) =
-                    cloud::finalize_sign_in(session, None, None, region, cached).await;
-                let pull_session = session.clone();
-                let _ = proxy_restore.send_event(AppEvent::AuthApplied {
-                    session,
-                    profile,
-                    message: String::new(),
-                });
-                let snap = cloud::pull_all(&pull_session).await;
-                let _ = proxy_restore.send_event(AppEvent::SyncPulled {
-                    bookmarks: snap.bookmarks,
-                    history: snap.history,
-                    settings: snap.settings,
-                });
-            }
+            let (session, profile) =
+                cloud::finalize_sign_in(session, None, None, region, cached).await;
+            let _ = proxy_restore.send_event(AppEvent::AuthApplied {
+                session,
+                profile,
+                message: String::new(),
+            });
         });
     }
     // Periodic proactive cookie snapshot (backs up cookies even between navigations).

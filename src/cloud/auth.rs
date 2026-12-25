@@ -5,9 +5,6 @@ use serde_json::{json, Value};
 use super::config;
 use super::AuthSession;
 
-const IDENTITY_BASE: &str = "https://identitytoolkit.googleapis.com/v1/accounts:";
-const TOKEN_URL: &str = "https://securetoken.googleapis.com/v1/token";
-
 fn expires_at(expires_in: &str) -> i64 {
     let secs = expires_in.parse::<i64>().unwrap_or(3600);
     chrono::Utc::now().timestamp_millis() + secs * 1000
@@ -62,8 +59,8 @@ async fn parse_auth_response(resp: reqwest::Response) -> Result<AuthSession> {
 
 async fn identity_call(method: &str, body: Value) -> Result<reqwest::Response> {
     let url = format!(
-        "{}{}?key={}",
-        IDENTITY_BASE,
+        "{}/v1/accounts:{}?key={}",
+        config::accounts(),
         method,
         config::FIREBASE_API_KEY
     );
@@ -90,7 +87,11 @@ pub async fn sign_in(email: &str, password: &str) -> Result<AuthSession> {
 }
 
 pub async fn refresh(refresh_token: &str) -> Result<AuthSession> {
-    let url = format!("{}?key={}", TOKEN_URL, config::FIREBASE_API_KEY);
+    let url = format!(
+        "{}/v1/token?key={}",
+        config::tokens(),
+        config::FIREBASE_API_KEY
+    );
     let resp = Client::new()
         .post(&url)
         .form(&[

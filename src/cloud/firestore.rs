@@ -7,7 +7,8 @@ use super::UserProfile;
 
 fn doc_url(uid: &str) -> String {
     format!(
-        "https://firestore.googleapis.com/v1/projects/{}/databases/(default)/documents/users/{}",
+        "{}/v1/projects/{}/databases/(default)/documents/users/{}",
+        config::database(),
         config::FIREBASE_PROJECT_ID,
         uid
     )

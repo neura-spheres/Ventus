@@ -1,13 +1,14 @@
 pub mod auth;
 pub mod cloudinary;
 pub mod config;
+pub mod engine;
 pub mod firestore;
 pub mod google;
+pub mod live;
 pub mod local_server;
 pub mod report;
 pub mod sync;
 
-use crate::storage::cloud_merge;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -39,79 +40,6 @@ pub struct UserProfile {
     pub bio: String,
     pub photo_url: String,
     pub country: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct SyncSnapshot {
-    pub bookmarks: Option<String>,
-    pub history: Option<String>,
-    pub settings: Option<String>,
-}
-
-pub async fn pull_all(session: &AuthSession) -> SyncSnapshot {
-    SyncSnapshot {
-        bookmarks: sync::get_blob(&session.id_token, &session.uid, "bookmarks")
-            .await
-            .ok()
-            .flatten(),
-        history: sync::get_blob(&session.id_token, &session.uid, "history")
-            .await
-            .ok()
-            .flatten(),
-        settings: sync::get_blob(&session.id_token, &session.uid, "settings")
-            .await
-            .ok()
-            .flatten(),
-    }
-}
-
-pub async fn push_blobs(
-    session: AuthSession,
-    bookmarks: Option<String>,
-    history: Option<String>,
-    settings: Option<String>,
-) {
-    let session = match ensure_fresh(session).await {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    let settings = async {
-        if let Some(s) = settings {
-            let _ = sync::put_blob(&session.id_token, &session.uid, "settings", &s).await;
-        }
-    };
-    tokio::join!(
-        push_merged(
-            &session,
-            "bookmarks",
-            bookmarks,
-            cloud_merge::merge_bookmarks
-        ),
-        push_merged(&session, "history", history, cloud_merge::merge_history),
-        settings,
-    );
-}
-
-/// Adds this device's edits to the cloud copy instead of replacing it, as another device may have
-/// uploaded since. If that copy can't be read, nothing is uploaded: the next edit or launch sends
-/// everything again.
-async fn push_merged(
-    session: &AuthSession,
-    name: &str,
-    local: Option<String>,
-    merge: fn(&str, &str) -> String,
-) {
-    let Some(local) = local else {
-        return;
-    };
-    let pushed = async {
-        let cloud = sync::get_blob(&session.id_token, &session.uid, name).await?;
-        let data = cloud.map_or_else(|| local.clone(), |cloud| merge(&local, &cloud));
-        sync::put_blob(&session.id_token, &session.uid, name, &data).await
-    };
-    if let Err(error) = pushed.await {
-        tracing::warn!(target: "ventus::sync", %error, name, "upload failed");
-    }
 }
 
 pub async fn ensure_fresh(session: AuthSession) -> Result<AuthSession> {

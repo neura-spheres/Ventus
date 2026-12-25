@@ -14,7 +14,9 @@ use crate::config::{
     clean_toolbar_buttons, valid_site_permission_key, valid_site_permission_value, AppSettings,
     SecureDnsMode, SecureDnsProvider, SitePermissions,
 };
-use crate::storage::{cloud_merge, keychain, passwords, repositories, settings_store};
+use crate::storage::{
+    cloud_merge, keychain, password_vault, passwords, repositories, settings_store,
+};
 use crate::ui::events::{AppEvent, ChromeCommand, PageTextEdit};
 
 const WEB_ERROR_UNKNOWN: i32 = 0;
@@ -214,6 +216,8 @@ pub struct AppState {
     pub pending_pwd_save: Option<(String, String, String, String)>,
     /// Saved passwords can be shown without a new Windows Hello check until this time.
     pub pwd_unlocked_until: Option<std::time::Instant>,
+    /// The locked passwords in the account, as last heard. Empty: it has none. None: not heard yet.
+    pub account_vault: Option<String>,
     /// Strong password offered for a sign-up form: (tab id, origin, password).
     pub pwd_generated: Option<(String, String, String)>,
     /// Per-origin set of permission keys the site has actually requested this session.
@@ -242,6 +246,7 @@ pub struct AppState {
     pub cached_ai_key_status: CachedAiKeyStatus,
     /// Last favicon URL stored for each domain and when an uncached image can be retried.
     last_saved_favicons: HashMap<String, FaviconCacheEntry>,
+    pub other_devices: Vec<cloud_merge::Device>,
 }
 
 impl AppState {
@@ -555,6 +560,7 @@ impl AppState {
             }),
             pending_pwd_save: None,
             pwd_unlocked_until: None,
+            account_vault: None,
             pwd_generated: None,
             requested_permissions: HashMap::new(),
             review_overwrites: HashSet::new(),
@@ -571,6 +577,7 @@ impl AppState {
             session_ad_block_exceptions: Default::default(),
             cached_ai_key_status,
             last_saved_favicons: HashMap::new(),
+            other_devices: Vec::new(),
         }
     }
 
@@ -612,12 +619,29 @@ impl AppState {
         new_ema
     }
 
+    /// The opened vault of the account that is signed in. Some: passwords sync here.
+    pub fn password_vault(&self) -> Option<password_vault::Vault> {
+        password_vault::Vault::load(&self.conn, &self.auth.as_ref()?.uid)
+    }
+
+    fn account_vault_id(&self) -> Option<String> {
+        self.account_vault
+            .as_deref()
+            .and_then(password_vault::id_in)
+    }
+
     pub fn account_state_json(&self) -> String {
+        let passwords = match self.password_vault() {
+            Some(_) => "on",
+            None if self.account_vault_id().is_some() => "locked",
+            None => "off",
+        };
         let profile = self.user_profile.clone().unwrap_or_default();
         serde_json::json!({
             "configured": crate::cloud::config::is_configured(),
             "cloudinary": crate::cloud::config::cloudinary_configured(),
             "signed_in": self.auth.is_some(),
+            "passwords": passwords,
             "profile": {
                 "email": profile.email,
                 "username": profile.username,
@@ -629,6 +653,19 @@ impl AppState {
             }
         })
         .to_string()
+    }
+
+    pub fn push_devices(&self, chrome: &WebView) {
+        // With its own switch off, this device does not show the others' tabs either.
+        let shown = self
+            .other_devices
+            .iter()
+            .filter(|_| self.settings.sync.tabs);
+        let devices: Vec<_> = shown.filter(|device| !device.tabs.is_empty()).collect();
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura && window.__neura.setDevices({})",
+            serde_json::to_string(&devices).unwrap_or_else(|_| "[]".into())
+        ));
     }
 
     pub fn push_account(&self, chrome: &WebView) {
@@ -1952,6 +1989,7 @@ pub fn handle_chrome_command(
             before_id,
             folder_id,
         } => {
+            let url = crate::utils::url::web_address(&url).unwrap_or(url);
             let url = url.trim().to_string();
             if url.is_empty() || url.starts_with("neura://") {
                 return None;
@@ -2497,6 +2535,7 @@ pub fn handle_chrome_command(
         }
         // Handled by the runtime: reveal needs Windows Hello, fill needs the tab's WebView.
         ChromeCommand::PwdReveal { .. }
+        | ChromeCommand::PasswordSync { .. }
         | ChromeCommand::PwdFill { .. }
         | ChromeCommand::PwdUseGenerated { .. }
         | ChromeCommand::ClearSiteData => None,
@@ -3079,13 +3118,20 @@ pub fn handle_chrome_command(
         ChromeCommand::ChatGptAccount { .. } | ChromeCommand::GetOllamaModels => None,
         ChromeCommand::GetAccountState => {
             state.push_account(chrome);
+            state.push_devices(chrome);
             None
         }
         ChromeCommand::AuthSignOut => {
             state.clear_session();
             state.auth = None;
             state.user_profile = None;
+            state.other_devices.clear();
+            state.account_vault = None;
+            if let Err(error) = password_vault::forget(&state.conn) {
+                tracing::warn!(target: "ventus::sync", %error, "password vault not removed");
+            }
             state.push_account(chrome);
+            state.push_devices(chrome);
             let _ = chrome
                 .evaluate_script("window.__neura && window.__neura.authSuccess('Signed out')");
             None
@@ -5226,6 +5272,68 @@ fn import_passwords_csv(state: &AppState, chrome: &WebView) {
     }
 }
 
+/// What to tell the user, either way.
+fn change_password_sync(
+    state: &mut AppState,
+    action: &str,
+    passphrase: &str,
+) -> Result<&'static str, String> {
+    use password_vault::{forget, removed, Vault};
+    const FAILED: &str = "Password sync couldn't be changed. Please try again.";
+    let failed = |error: anyhow::Error| {
+        tracing::warn!(target: "ventus::sync", %error, action = %action, "password sync not changed");
+        FAILED.to_string()
+    };
+    let uid = match &state.auth {
+        Some(session) => session.uid.clone(),
+        None => return Err("Sign in to sync your passwords.".into()),
+    };
+    let long_enough = passphrase.trim().chars().count() >= password_vault::SHORTEST_PASSPHRASE;
+    match action {
+        "setup" | "reset" if !long_enough => {
+            Err("Use a passphrase of at least 12 characters.".into())
+        }
+        "setup" | "reset" => {
+            if state.account_vault.is_none() {
+                return Err(
+                    "Ventus is still connecting to your account. Please try again in a moment."
+                        .into(),
+                );
+            }
+            // Only a reset replaces what the account has.
+            let there = state.account_vault_id();
+            if action == "setup" && there.is_some() && there != removed(&state.conn, &uid) {
+                return Err("Your account already has saved passwords. Enter their passphrase to use them here.".into());
+            }
+            let mut vault = Vault::create(&uid, passphrase, there).map_err(failed)?;
+            if let Some(old) = state.password_vault() {
+                vault = vault.replacing(&old);
+            }
+            vault.keep(&state.conn).map_err(failed)?;
+            Ok("Your passwords now sync. Enter the same passphrase on your other devices.")
+        }
+        "unlock" => {
+            let cloud = state.account_vault.as_deref().ok_or(FAILED)?;
+            let vault = Vault::unlock(&uid, passphrase, cloud)
+                .map_err(failed)?
+                .ok_or("That passphrase isn't right. Check it and try again.")?;
+            password_vault::apply(&state.conn, &state.pwd_key, &vault, cloud).map_err(failed)?;
+            vault.keep(&state.conn).map_err(failed)?;
+            Ok("Your passwords now sync with this computer.")
+        }
+        "pause" => {
+            forget(&state.conn).map_err(failed)?;
+            Ok("Passwords no longer sync with this computer.")
+        }
+        "remove" => {
+            let vault = state.password_vault().ok_or(FAILED)?;
+            password_vault::remove(&state.conn, &vault).map_err(failed)?;
+            Ok("Your passwords are being removed from your account. They stay on this computer.")
+        }
+        _ => Err(FAILED.into()),
+    }
+}
+
 fn push_passwords_list(state: &AppState, chrome: &WebView) {
     let creds = passwords::list_metadata(&state.conn).unwrap_or_default();
     let json = serde_json::to_string(&creds).unwrap_or_else(|_| "[]".to_string());
@@ -5325,6 +5433,27 @@ pub fn handle_app_event_inner(
                     ));
                 }
             }
+            None
+        }
+        AppEvent::PasswordSyncVerified {
+            action,
+            passphrase,
+            error,
+        } => {
+            let done = match error {
+                None => change_password_sync(state, &action, &passphrase),
+                Some(message) => Err(message),
+            };
+            let (show, message) = match &done {
+                Ok(message) => ("showSuccess", *message),
+                Err(message) => ("showError", message.as_str()),
+            };
+            state.push_account(chrome);
+            push_passwords_list(state, chrome);
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura && window.__neura.{show}({})",
+                serde_json::to_string(message).unwrap_or_default()
+            ));
             None
         }
         AppEvent::PermissionRequested { origin, key } => {
@@ -6783,6 +6912,9 @@ pub fn handle_app_event_inner(
             if let Err(error) = cloud_merge::use_account(&state.conn, &session.uid) {
                 tracing::warn!(target: "ventus::sync", %error, "sync account not saved");
             }
+            if let Err(error) = password_vault::use_account(&state.conn, &session.uid) {
+                tracing::warn!(target: "ventus::sync", %error, "old password vault not removed");
+            }
             state.auth = Some(session);
             state.user_profile = Some(profile);
             state.push_account(chrome);
@@ -6809,34 +6941,37 @@ pub fn handle_app_event_inner(
             state.push_account(chrome);
             None
         }
-        AppEvent::SyncPulled {
-            bookmarks,
-            history,
-            settings,
-        } => {
-            tracing::info!(
-                target: "ventus::sync",
-                bookmarks = bookmarks.as_ref().map(|b| b.len()).unwrap_or_default(),
-                history = history.as_ref().map(|h| h.len()).unwrap_or_default(),
-                has_settings = settings.is_some(),
-                "cloud sync pulled"
-            );
-            if let Some(b) = bookmarks {
-                if let Err(error) = cloud_merge::apply_bookmarks(&state.conn, &b) {
-                    tracing::warn!(target: "ventus::sync", %error, "bookmarks not merged");
-                }
+        AppEvent::Synced { uid, news } => {
+            // The last words of an account that signed out since.
+            if state.auth.as_ref().is_none_or(|session| session.uid != uid) {
+                return None;
             }
-            if let Some(h) = history {
-                match cloud_merge::apply_history(&state.conn, &h) {
-                    Ok(gone) => crate::browser::omnibox::prune_learned_urls(&state.conn, &gone),
-                    Err(error) => {
-                        tracing::warn!(target: "ventus::sync", %error, "history not merged")
-                    }
-                }
+            apply_synced(state, news, chrome)
+        }
+        _ => None,
+    }
+}
+
+fn apply_synced(
+    state: &mut AppState,
+    news: crate::cloud::engine::News,
+    chrome: &WebView,
+) -> Option<TabAction> {
+    use crate::cloud::engine::{Kind, News};
+    let (kind, data) = match news {
+        News::Changed { kind, data } => (kind, data),
+        News::HistorySaved { until } => {
+            let _ = cloud_merge::mark_history_synced(&state.conn, until);
+            return None;
+        }
+        News::UpToDate => return None,
+    };
+    tracing::debug!(target: "ventus::sync", ?kind, size = data.len(), "heard from the account");
+    match kind {
+        Kind::Bookmarks => {
+            if let Err(error) = cloud_merge::apply_bookmarks(&state.conn, &data) {
+                tracing::warn!(target: "ventus::sync", %error, "bookmarks not merged");
             }
-            let settings_applied = settings
-                .as_deref()
-                .is_some_and(|s| apply_cloud_settings(state, s));
             state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
             state.cached_bookmark_folders =
                 repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
@@ -6844,16 +6979,59 @@ pub fn handle_app_event_inner(
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
-            state.push_state_to_chrome(chrome);
-            if settings_applied {
-                state.push_newtab_wallpaper_to_chrome(chrome);
-                state.push_quick_link_favicons_to_chrome(chrome);
-            }
-            Some(TabAction::SyncViews)
         }
-        _ => None,
+        Kind::History => apply_synced_history(state, &data),
+        Kind::Settings => {
+            if !apply_cloud_settings(state, &data) {
+                return None;
+            }
+        }
+        Kind::Passwords => {
+            let before = state.account_state_json();
+            state.account_vault = Some(data.clone());
+            if let Some(vault) = state.password_vault() {
+                match password_vault::apply(&state.conn, &state.pwd_key, &vault, &data) {
+                    Ok(true) => {}
+                    // Another device chose a new passphrase or removed the passwords.
+                    Ok(false) => {
+                        let _ = password_vault::forget(&state.conn);
+                    }
+                    Err(error) => {
+                        tracing::warn!(target: "ventus::sync", %error, "passwords not merged");
+                        let _ = chrome.evaluate_script("window.__neura && window.__neura.showError(\"The passwords in your account couldn't be read. Nothing was changed.\")");
+                    }
+                }
+            }
+            // Drawing the account page again would clear what is being typed there.
+            if state.account_state_json() != before {
+                state.push_account(chrome);
+            }
+            push_passwords_list(state, chrome);
+            return None;
+        }
+        Kind::Tabs => {
+            let devices = cloud_merge::other_devices(&state.conn, &data);
+            if state.settings.sync.history {
+                apply_synced_history(state, &cloud_merge::visits_of(&devices));
+            }
+            state.other_devices = devices;
+            state.push_devices(chrome);
+        }
     }
+    state.push_state_to_chrome(chrome);
+    if kind == Kind::Settings {
+        state.push_newtab_wallpaper_to_chrome(chrome);
+        state.push_quick_link_favicons_to_chrome(chrome);
+    }
+    matches!(kind, Kind::Bookmarks | Kind::Settings).then_some(TabAction::SyncViews)
+}
+
+fn apply_synced_history(state: &mut AppState, data: &str) {
+    match cloud_merge::apply_history(&state.conn, data) {
+        Ok(gone) => crate::browser::omnibox::prune_learned_urls(&state.conn, &gone),
+        Err(error) => tracing::warn!(target: "ventus::sync", %error, "history not merged"),
+    }
+    state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
 }
 
 fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
@@ -6891,6 +7069,7 @@ fn apply_cloud_settings(state: &mut AppState, blob: &str) -> bool {
 fn with_local_security_settings(mut remote: AppSettings, local: &AppSettings) -> AppSettings {
     remote.privacy = local.privacy.clone();
     remote.downloads = local.downloads.clone();
+    remote.sync = local.sync.clone();
     remote.ai.openai_base_url = local.ai.openai_base_url.clone();
     remote.ai.anthropic_base_url = local.ai.anthropic_base_url.clone();
     remote.ai.gemini_base_url = local.ai.gemini_base_url.clone();
@@ -7694,6 +7873,18 @@ fn handle_save_settings(
         "memory_saver_mode" => {
             if let Ok(mode) = serde_json::from_value(value.clone()) {
                 state.settings.performance.memory_saver_mode = mode;
+            }
+        }
+        "sync_bookmarks" | "sync_history" | "sync_settings" | "sync_tabs" => {
+            if let Some(on) = value.as_bool() {
+                let sync = &mut state.settings.sync;
+                match key.as_str() {
+                    "sync_bookmarks" => sync.bookmarks = on,
+                    "sync_history" => sync.history = on,
+                    "sync_settings" => sync.settings = on,
+                    _ => sync.tabs = on,
+                }
+                state.push_devices(chrome);
             }
         }
         "always_keep_active_sites" => {

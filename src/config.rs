@@ -780,6 +780,27 @@ pub enum MemorySaverMode {
     Maximum,
 }
 
+/// What this device shares with the account. Every device has its own choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncSettings {
+    pub bookmarks: bool,
+    pub history: bool,
+    pub settings: bool,
+    pub tabs: bool,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            bookmarks: true,
+            history: true,
+            settings: true,
+            tabs: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PerformanceSettings {
@@ -863,6 +884,7 @@ pub struct AppSettings {
     pub downloads: DownloadSettings,
     pub ai: AiSettings,
     pub performance: PerformanceSettings,
+    pub sync: SyncSettings,
     pub window_width: u32,
     pub window_height: u32,
     pub window_x: Option<i32>,
@@ -910,6 +932,7 @@ pub struct ChromeAppSettings<'a> {
     pub downloads: &'a DownloadSettings,
     pub ai: &'a AiSettings,
     pub performance: &'a PerformanceSettings,
+    pub sync: &'a SyncSettings,
     pub window_width: u32,
     pub window_height: u32,
     pub window_x: Option<i32>,
@@ -949,6 +972,7 @@ impl AppSettings {
             downloads: &self.downloads,
             ai: &self.ai,
             performance: &self.performance,
+            sync: &self.sync,
             window_width: self.window_width,
             window_height: self.window_height,
             window_x: self.window_x,
@@ -976,6 +1000,7 @@ impl Default for AppSettings {
             downloads: DownloadSettings::default(),
             ai: AiSettings::default(),
             performance: PerformanceSettings::default(),
+            sync: SyncSettings::default(),
             window_width: 1400,
             window_height: 900,
             window_x: None,

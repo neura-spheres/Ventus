@@ -11,6 +11,9 @@ pub fn run(conn: &Connection) -> Result<()> {
         .execute_batch("ALTER TABLE bookmarks ADD COLUMN icon_only INTEGER NOT NULL DEFAULT 0;");
     let _ = conn.execute_batch("ALTER TABLE bookmarks ADD COLUMN favicon TEXT;");
     let _ = conn.execute_batch("ALTER TABLE favicons ADD COLUMN data_uri TEXT;");
+    add_missing_https(conn)?;
+    // Whether the synced history has this visit. See cloud_merge.rs.
+    let _ = conn.execute_batch("ALTER TABLE history ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;");
     // When the user last changed it, for sync. 0: not since this column exists.
     for table in ["bookmarks", "bookmark_folders"] {
         let _ = conn.execute_batch(&format!(
@@ -20,6 +23,20 @@ pub fn run(conn: &Connection) -> Result<()> {
     let _ = conn.execute_batch(
         "ALTER TABLE ai_chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';",
     );
+    Ok(())
+}
+
+/// Bookmarks saved from dragged text could lack `https://`, which kept them from opening and syncing.
+fn add_missing_https(conn: &Connection) -> Result<()> {
+    let bare = conn
+        .prepare("SELECT id, url FROM bookmarks WHERE url NOT LIKE '%://%'")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    for (id, url) in bare {
+        if let Some(url) = crate::utils::url::web_address(&url) {
+            conn.execute("UPDATE bookmarks SET url = ?1 WHERE id = ?2", [url, id])?;
+        }
+    }
     Ok(())
 }
 
@@ -170,6 +187,14 @@ CREATE TABLE IF NOT EXISTS credentials (
 );
 CREATE INDEX IF NOT EXISTS idx_credentials_origin ON credentials(origin);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_credentials_origin_user ON credentials(origin, username);
+
+-- Kept only while passwords sync, so other devices delete them too.
+CREATE TABLE IF NOT EXISTS password_deletions (
+    origin TEXT NOT NULL,
+    username TEXT NOT NULL,
+    deleted_at INTEGER NOT NULL,
+    PRIMARY KEY (origin, username)
+);
 
 CREATE TABLE IF NOT EXISTS omnibox_learn (
     prefix TEXT NOT NULL,

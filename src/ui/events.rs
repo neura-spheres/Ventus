@@ -457,6 +457,12 @@ pub enum ChromeCommand {
     PwdDelete {
         id: String,
     },
+    /// "setup", "unlock", "reset", "pause" or "remove". The first three need the passphrase.
+    PasswordSync {
+        action: String,
+        #[serde(default)]
+        passphrase: String,
+    },
     OpenFile {
         path: String,
     },
@@ -799,6 +805,7 @@ impl ChromeCommand {
             ChromeCommand::PwdImportCsv => Some("password_import_csv"),
             ChromeCommand::ClearSiteData => Some("clear_site_data"),
             ChromeCommand::PwdDelete { .. } => Some("password_delete"),
+            ChromeCommand::PasswordSync { .. } => Some("password_sync"),
             ChromeCommand::OpenFile { .. } => Some("open_file"),
             ChromeCommand::RevealFile { .. } => Some("reveal_file"),
             ChromeCommand::DragEdgePeek => Some("drag_edge_peek"),
@@ -1110,6 +1117,12 @@ pub enum AppEvent {
         id: String,
         error: Option<String>,
     },
+    /// The same check before passwords are shared with other devices.
+    PasswordSyncVerified {
+        action: String,
+        passphrase: String,
+        error: Option<String>,
+    },
     AiChunk {
         text: String,
         done: bool,
@@ -1370,14 +1383,12 @@ pub enum AppEvent {
     AuthError {
         message: String,
     },
-    SyncPulled {
-        bookmarks: Option<String>,
-        history: Option<String>,
-        settings: Option<String>,
+    /// The account `uid` has something new, or caught up. See cloud/engine.rs.
+    Synced {
+        uid: String,
+        news: crate::cloud::engine::News,
     },
-    SyncPush {
-        id: u64,
-    },
+    SyncPush,
     ReportSent {
         ok: bool,
     },
@@ -1506,6 +1517,7 @@ impl AppEvent {
             AppEvent::PwdFillRequest { .. } => "pwd_fill_request",
             AppEvent::PwdCapture { .. } => "pwd_capture",
             AppEvent::PwdRevealVerified { .. } => "pwd_reveal_verified",
+            AppEvent::PasswordSyncVerified { .. } => "password_sync_verified",
             AppEvent::PwdSignupForm { .. } => "pwd_signup_form",
             AppEvent::PwdOfferHide { .. } => "pwd_offer_hide",
             AppEvent::AiRun { event, .. } => event.label(),
@@ -1566,8 +1578,8 @@ impl AppEvent {
             AppEvent::PopupUrlChanged { .. } => "popup_url_changed",
             AppEvent::AuthApplied { .. } => "auth_applied",
             AppEvent::AuthError { .. } => "auth_error",
-            AppEvent::SyncPulled { .. } => "sync_pulled",
-            AppEvent::SyncPush { .. } => "sync_push",
+            AppEvent::Synced { .. } => "synced",
+            AppEvent::SyncPush => "sync_push",
             AppEvent::ReportSent { .. } => "report_sent",
             AppEvent::WebNotification { .. } => "web_notification",
             AppEvent::WebNotificationReady { .. } => "web_notification_ready",

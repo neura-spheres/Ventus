@@ -597,6 +597,25 @@
                 }
             }
 
+            // Whoever is at this computer could otherwise send its passwords to their own account.
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::PasswordSync {
+                action,
+                passphrase,
+            })) => {
+                let shares = !matches!(action.as_str(), "pause" | "remove");
+                let ask = shares && !state.pwd_unlocked();
+                let proxy = proxy_main.clone();
+                #[cfg(windows)]
+                let hwnd = window.hwnd() as isize;
+                #[cfg(not(windows))]
+                let hwnd = 0isize;
+                std::thread::spawn(move || {
+                    let message = "Ventus wants to sync your saved passwords.";
+                    let error = ask.then(|| verify_user(hwnd, message).err()).flatten();
+                    let _ = proxy.send_event(AppEvent::PasswordSyncVerified { action, passphrase, error });
+                });
+            }
+
             Event::UserEvent(AppEvent::PwdCapture {
                 ref tab_id,
                 ref origin,
@@ -851,7 +870,7 @@
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
                 }
-                push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
+                push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
                 save_open_cookies(&content_views, &state, &data_dir);
                 #[cfg(windows)]
                 {
@@ -874,7 +893,7 @@
                 );
                 wipe_incognito(&data_dir, &state);
                 clear_media_controls(&mut media_controls);
-                finish_cloud_sync(&rt, sync_upload.take());
+                finish_cloud_sync(&rt, sync_engine.take().map(cloud::engine::Engine::finish));
                 exit_now();
             }
 
@@ -1061,11 +1080,9 @@
                 }
             }
 
-            Event::UserEvent(AppEvent::SyncPush { id }) => {
-                if sync_id == id {
-                    sync_id = 0;
-                    push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
-                }
+            Event::UserEvent(AppEvent::SyncPush) => {
+                sync_queued = false;
+                push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
             }
 
             Event::UserEvent(AppEvent::BrowserProcessExited {
@@ -1206,7 +1223,7 @@
                 if !new_window {
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
-                    push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
+                    push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
                     close_secondary_windows(&data_dir);
                     let marker = data_dir.join("browser_crash_relaunch.txt");
                     let now_ms = chrono::Utc::now().timestamp_millis();
@@ -1232,7 +1249,7 @@
                     &mut incognito_web_context,
                 );
                 wipe_incognito(&data_dir, &state);
-                finish_cloud_sync(&rt, sync_upload.take());
+                finish_cloud_sync(&rt, sync_engine.take().map(cloud::engine::Engine::finish));
                 if !new_window {
                     if should_relaunch {
                         relaunch_self(true);
@@ -2386,14 +2403,16 @@
                     &app_event,
                     AppEvent::AuthApplied { .. } | AppEvent::AuthError { .. }
                 );
-                let sync_kinds = cloud_sync_kinds(&app_event);
+                let mut sync_kinds = cloud_sync_kinds(&app_event);
+                sync_kinds[cloud::engine::Kind::Tabs as usize] |= persist_session;
+                let auth_applied = matches!(&app_event, AppEvent::AuthApplied { .. });
                 #[cfg(windows)]
                 let permission_settings_changed = matches!(
                     &app_event,
                     AppEvent::Chrome(
                         ChromeCommand::SetSitePermission { .. }
                             | ChromeCommand::SetDefaultPermission { .. }
-                    ) | AppEvent::SyncPulled { .. }
+                    ) | AppEvent::Synced { .. }
                 ) || matches!(
                     &app_event,
                     AppEvent::Chrome(ChromeCommand::PermissionDecision { decision, .. })
@@ -2630,13 +2649,12 @@
                 }
                 #[cfg(not(windows))]
                 let _ = auth_terminal;
-                if let Some((db, dh, ds)) = sync_kinds {
-                    if state.auth.is_some() {
-                        sync_dirty.0 |= db;
-                        sync_dirty.1 |= dh;
-                        sync_dirty.2 |= ds;
-                        queue_cloud_sync(&rt, &proxy_main, &mut sync_id);
+                follow_account(&rt, &proxy_main, &state, &mut sync_engine, auth_applied, !new_window);
+                if state.auth.is_some() && sync_kinds.contains(&true) {
+                    for (dirty, changed) in sync_dirty.iter_mut().zip(sync_kinds) {
+                        *dirty |= changed;
                     }
+                    queue_cloud_sync(&rt, &proxy_main, &mut sync_queued);
                 }
                 clear_stale_cover(&mut state, &chrome);
                 let cover_cleared = cover_before && !state.content_cover_open;
@@ -3926,12 +3944,12 @@
                             } else {
                                 save_window_size(&window, &mut state, custom_maximized);
                                 save_session(&state);
-                                push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
+                                push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
                                 save_open_cookies(&content_views, &state, &data_dir);
                                 popups.clear();
                                 close_secondary_windows(&data_dir);
                                 // First, because the new process only waits a few seconds for this one.
-                                finish_cloud_sync(&rt, sync_upload.take());
+                                finish_cloud_sync(&rt, sync_engine.take().map(cloud::engine::Engine::finish));
                                 relaunch_self(true);
                                 // Close chrome's controller so the shared msedgewebview2.exe can
                                 // flush its cookie DB and exit, releasing the profile lock before
@@ -4017,7 +4035,7 @@
                                 save_window_size(&window, &mut state, custom_maximized);
                                 save_session(&state);
                             }
-                            push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
+                            push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
                             save_open_cookies(&content_views, &state, &data_dir);
                             #[cfg(windows)]
                             {
@@ -4040,7 +4058,7 @@
                             );
                             wipe_incognito(&data_dir, &state);
                             clear_media_controls(&mut media_controls);
-                            finish_cloud_sync(&rt, sync_upload.take());
+                            finish_cloud_sync(&rt, sync_engine.take().map(cloud::engine::Engine::finish));
                             exit_now();
                         }
                         TabAction::MediaButtonHover { tab_id, token, active } => {
@@ -5122,7 +5140,7 @@
                     save_window_size(&window, &mut state, custom_maximized);
                     save_session(&state);
                 }
-                push_cloud_sync(&rt, &state, &mut sync_dirty, &mut sync_upload);
+                push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
                 save_open_cookies(&content_views, &state, &data_dir);
                 #[cfg(windows)]
                 {
@@ -5145,7 +5163,7 @@
                 );
                 wipe_incognito(&data_dir, &state);
                 clear_media_controls(&mut media_controls);
-                finish_cloud_sync(&rt, sync_upload.take());
+                finish_cloud_sync(&rt, sync_engine.take().map(cloud::engine::Engine::finish));
                 exit_now();
             }
 

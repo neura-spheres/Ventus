@@ -2621,7 +2621,8 @@ html:not([data-theme="light"]) .aia-segments label:has(:checked){background:#454
 .acct-row-title{font-size:13px;font-weight:700;color:var(--text)}
 .acct-row-sub{font-size:11.5px;font-weight:500;color:var(--text-muted)}
 .acct-pw-fields{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px;padding:0 0 14px}
-.acct-pw .acct-secondary{margin:0 0 16px}
+.acct-pw .acct-secondary{margin:0 6px 16px 0}
+.acct-pw-note{margin:0 0 14px;font-size:12px;line-height:1.5;color:var(--text-2,var(--text));opacity:.8}
 .acct-danger-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:54px}
 .acct-signout{padding:8px 15px;font-size:12.5px;font-weight:650;color:var(--danger);background:transparent;border:1px solid color-mix(in srgb,var(--danger) 36%,transparent);border-radius:8px;cursor:pointer;font-family:var(--font);transition:background .12s ease}
 .acct-signout:hover{background:var(--danger-dim)}
@@ -3867,6 +3868,14 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 }
 #hist-panel-search-clear.show{display:inline-flex}
 #hist-panel-search-clear:hover{background:var(--soft-btn-bg-hover);color:var(--text)}
+.hist-panel-views{display:flex;gap:4px;padding:6px 10px 2px;flex-shrink:0}
+.hist-panel-views[hidden]{display:none}
+.hist-panel-views button{
+  flex:1;height:28px;border:0;border-radius:8px;background:transparent;color:var(--text-muted);
+  font:inherit;font-size:12px;font-weight:600;cursor:pointer;
+}
+.hist-panel-views button:hover{color:var(--text)}
+.hist-panel-views button[aria-pressed="true"]{background:var(--soft-btn-bg-hover);color:var(--text)}
 #hist-panel-list{
   overflow-y:auto;flex:1;min-height:0;padding:4px 6px 6px;
   scrollbar-width:thin;scrollbar-color:var(--border) transparent;
@@ -5759,6 +5768,10 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
       </button>
     </div>
   </div>
+  <div class="hist-panel-views" id="hist-panel-views" hidden>
+    <button type="button" aria-pressed="true" onclick="setHistoryPanelView('recent')">This device</button>
+    <button type="button" aria-pressed="false" onclick="setHistoryPanelView('devices')">Other devices</button>
+  </div>
   <div id="hist-panel-list"></div>
   <div class="dl-panel-foot">
     <a onclick="closeHistoryPanel();openSettings('history')">
@@ -7386,7 +7399,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
 
       <div class="ob-step" id="ob-step-account">
         <h2 class="ob-title" id="ob-account-title">Sign in to Ventus</h2>
-        <p class="ob-sub" id="ob-account-sub">Keep your bookmarks, history, and settings in sync across all your devices. You can skip this.</p>
+        <p class="ob-sub" id="ob-account-sub">Keep your bookmarks, history, open tabs, and settings in sync across all your devices. You can skip this.</p>
         <div id="ob-account-body"></div>
       </div>
 
@@ -8993,6 +9006,10 @@ window.__neura = {
     renderAccountPanel();
     updateMoreButtonAvatar();
     if (isOnboardingOpen()) renderObAccountStep();
+  },
+  setDevices(list) {
+    state.devices = Array.isArray(list) ? list : [];
+    renderHistoryPanel();
   },
   authPending() { accountPending = true; renderAccountPanel(); if (isOnboardingOpen()) renderObAccountStep(); },
   authSuccess(msg) { accountPending = false; toast(msg, 'success'); renderAccountPanel(); if (isOnboardingOpen()) renderObAccountStep(); },
@@ -17143,7 +17160,7 @@ function renderAccountSignedOut() {
     <div class="acct-auth-split">
       <div class="acct-auth-lhs">
         <h3>${isSignup ? 'Create your account' : 'Sign in to Ventus'}</h3>
-        <p>Sync your bookmarks, history, and settings securely across every device.</p>
+        <p>Keep your bookmarks, history, open tabs, and settings in sync on every device.</p>
       </div>
       <div class="acct-auth-rhs">
         <div class="acct-tabs">
@@ -17165,6 +17182,105 @@ function renderAccountSignedOut() {
       </div>
     </div>
   </div>`;
+}
+
+function accountSyncRows() {
+  const sync = (state.settings && state.settings.sync) || {};
+  return [
+    ['bookmarks', 'Bookmarks', 'Bookmarks and folders, in the same order'],
+    ['history', 'History', 'Pages you visit, except in private windows'],
+    ['tabs', 'Open tabs', 'See and open the tabs from your other devices in the History menu'],
+    ['settings', 'Settings', 'Appearance, search engine and layout'],
+  ].map(([key, title, sub]) => `
+        <div class="acct-danger-row">
+          <span class="acct-row-text">
+            <span class="acct-row-title">${title}</span>
+            <span class="acct-row-sub">${sub}</span>
+          </span>
+          <div class="toggle-switch ${sync[key] === false ? '' : 'on'}" id="toggle-sync-${key}" onclick="toggleSetting('sync_${key}')"></div>
+        </div>`).join('<div class="acct-sep"></div>');
+}
+
+// Asking for a new passphrase although the account already has locked passwords.
+let accountNewPassphrase = false;
+function accountPasswordRow() {
+  const on = (state.account && state.account.passwords) || 'off';
+  const fresh = on === 'off' || accountNewPassphrase;
+  const sub = {
+    on: 'On. Locked with your passphrase before they leave this computer.',
+    locked: 'Enter your passphrase to get your passwords on this computer.',
+    off: 'Off. Turn on to use your saved passwords on your other devices.',
+  }[on];
+  const field = (id, label) => `<div class="acct-field"><label for="${id}">${label}</label><input id="${id}" type="password" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')accountPasswordSync()"></div>`;
+  const button = (label, action) => `<button class="acct-secondary" onclick="${action}">${label}</button>`;
+  let body;
+  if (fresh) {
+    const start = {
+      on: 'Your other devices will ask for the new passphrase.',
+      locked: 'This replaces the passwords in your account with the ones on this computer. Your other devices will ask for the new passphrase.',
+      off: 'You type it once on each device.',
+    }[on];
+    body = `<p class="acct-pw-note">Choose a passphrase with at least 12 characters, different from your account password. It locks your passwords on this computer, so nobody else can read them, not even Ventus. ${start} It can't be recovered if you forget it, but the passwords on this computer stay.</p>
+          <div class="acct-pw-fields">${field('acct-phrase', 'Passphrase')}${field('acct-phrase-again', 'Repeat passphrase')}</div>
+          ${button(on === 'off' ? 'Turn on' : 'Save passphrase', 'accountPasswordSync()')}
+          ${button('Suggest one', 'accountSuggestPassphrase()')}
+          ${on === 'off' ? '' : button('Cancel', 'accountAskNewPassphrase(false)')}`;
+  } else if (on === 'locked') {
+    body = `<div class="acct-pw-fields">${field('acct-phrase', 'Passphrase')}</div>
+          ${button('Unlock', 'accountPasswordSync()')}
+          ${button('Forgot it? Start over', 'accountAskNewPassphrase(true)')}`;
+  } else {
+    body = `${button('Change passphrase', 'accountAskNewPassphrase(true)')}
+          ${button('Turn off on this computer', "send('PasswordSync',{action:'pause'})")}
+          ${button('Remove from my account', 'accountRemovePasswords()')}`;
+  }
+  return `
+        <details class="acct-pw" ${accountNewPassphrase ? 'open' : ''}>
+          <summary>
+            <span class="acct-row-text">
+              <span class="acct-row-title">Passwords</span>
+              <span class="acct-row-sub">${sub}</span>
+            </span>
+          </summary>
+          ${body}
+        </details>`;
+}
+function accountRemovePasswords() {
+  devConfirm({
+    title: 'Remove passwords from your account?',
+    body: 'They are deleted from your account and stop syncing on all your devices. The passwords saved on this computer stay here.',
+    ok: 'Remove',
+    danger: true,
+  }, () => send('PasswordSync', { action: 'remove' }));
+}
+function accountAskNewPassphrase(ask) {
+  accountNewPassphrase = ask;
+  renderAccountPanel();
+}
+function accountSuggestPassphrase() {
+  // 16 of 32 letters and digits: 80 random bits, and easy to type on a phone.
+  const letters = 'abcdefghijkmnpqrstuvwxyz23456789';
+  const picked = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => letters[n % 32]);
+  const phrase = [0, 4, 8, 12].map((at) => picked.slice(at, at + 4).join('')).join('-');
+  for (const id of ['acct-phrase', 'acct-phrase-again']) {
+    const input = document.getElementById(id);
+    input.type = 'text';
+    input.value = phrase;
+  }
+  toast('Write this passphrase down and keep it safe.', 'info');
+}
+function accountPasswordSync() {
+  // The same letters give the same key, however the keyboard put them together.
+  const plain = (id) => document.getElementById(id).value.normalize('NFKC').trim();
+  const phrase = plain('acct-phrase');
+  const again = document.getElementById('acct-phrase-again');
+  if (again && phrase.length < 12) { toast('Use a passphrase of at least 12 characters.', 'error'); return; }
+  if (again && phrase !== plain('acct-phrase-again')) { toast("The passphrases don't match.", 'error'); return; }
+  if (!phrase) { toast('Enter your passphrase.', 'error'); return; }
+  const on = state.account.passwords;
+  const action = !again ? 'unlock' : on === 'off' ? 'setup' : 'reset';
+  accountNewPassphrase = false;
+  send('PasswordSync', { action, passphrase: phrase });
 }
 
 function renderAccountSignedIn(p) {
@@ -17208,6 +17324,11 @@ function renderAccountSignedIn(p) {
         <div class="acct-actions">
           <button class="acct-primary" ${dis} onclick="accountSaveProfile()">${accountPending?'Saving...':'Save changes'}</button>
         </div>
+      </div>
+      <div class="acct-list">
+        ${accountSyncRows()}
+        <div class="acct-sep"></div>
+        ${accountPasswordRow()}
       </div>
       <div class="acct-list">
         <details class="acct-pw">
@@ -19801,6 +19922,42 @@ let _histPanelItems = [];
 let _histPanelLoading = false;
 let _histPanelPending = 0;
 let _histPanelSearchTimer = null;
+let _histPanelView = 'recent';
+
+function setHistoryPanelView(view) {
+  _histPanelView = view;
+  renderHistoryPanel();
+}
+
+/** One page in the history menu. `more` follows its domain, `end` follows the text. */
+function histPanelItem(page, attrs, more = '', end = '') {
+  const dom = siteDomain(page.url);
+  const letter = escHtml(String(dom || page.title || '?').replace(/^www\./, '').charAt(0) || '?');
+  const favImg = page.favicon ? `<img src="${escAttr(page.favicon)}" onerror="this.remove()" alt="">` : '';
+  return `<div class="hist-panel-item" ${attrs}>
+        <span class="hist-panel-fav">${letter}${favImg}</span>
+        <div class="hist-panel-body">
+          <div class="hist-panel-title">${escHtml(page.title || friendlySiteName(page.url, page.title))}</div>
+          <div class="hist-panel-sub"><span class="hist-panel-dom">${escHtml(dom)}</span>${more}</div>
+        </div>${end}
+      </div>`;
+}
+
+/** The tabs open on the person's other devices. Titles and addresses come from the account. */
+function deviceTabsHtml() {
+  const query = _histPanelQuery.toLowerCase();
+  let html = '';
+  for (const device of state.devices || []) {
+    const tabs = device.tabs.filter(t => !query || (t.title + ' ' + t.url).toLowerCase().includes(query));
+    if (!tabs.length) continue;
+    html += `<div class="hist-panel-day">${escHtml(device.name || 'Device')} · ${escHtml(formatRelativeTime(device.updated_at))}</div>`;
+    html += tabs.map(t => histPanelItem(t, `data-tab-url="${escAttr(t.url)}"`)).join('');
+  }
+  return html || `<div class="dl-panel-empty">
+    <span class="dl-panel-empty-label">No matching tabs</span>
+    <span class="dl-panel-empty-sub">Nothing open on your other devices matched your search</span>
+  </div>`;
+}
 
 function _syncHistoryOverlay() {
   const panel = document.getElementById('history-panel');
@@ -19852,6 +20009,7 @@ function openHistoryPanel(anchor) {
   closeDownloadPanel();
   _histPanelAnchor = anchor || 'toolbar';
   _histPanelQuery = '';
+  _histPanelView = 'recent';
   const input = document.getElementById('hist-panel-search');
   if (input) input.value = '';
   const clearBtn = document.getElementById('hist-panel-search-clear');
@@ -19898,7 +20056,16 @@ function renderHistoryPanel() {
   const list = document.getElementById('hist-panel-list');
   if (!list) return;
   const items = (_histPanelItems || []).slice(0, 14);
-  if (!items.length) {
+  const hasDevices = !!(state.devices && state.devices.length);
+  const showDevices = hasDevices && _histPanelView === 'devices';
+  const views = document.getElementById('hist-panel-views');
+  views.hidden = !hasDevices;
+  views.children[0].setAttribute('aria-pressed', String(!showDevices));
+  views.children[1].setAttribute('aria-pressed', String(showDevices));
+  document.getElementById('hist-panel-search').placeholder = showDevices ? 'Search open tabs…' : 'Search recent history…';
+  if (showDevices) {
+    list.innerHTML = deviceTabsHtml();
+  } else if (!items.length) {
     if (_histPanelLoading) {
       list.innerHTML = `<div class="dl-panel-empty">
         <span class="dl-panel-empty-sub">Loading recent history…</span>
@@ -19929,24 +20096,12 @@ function renderHistoryPanel() {
         lastDay = dayLabel;
         html += `<div class="hist-panel-day">${escHtml(dayLabel)}</div>`;
       }
-      const dom = siteDomain(h.url);
-      const letter = escHtml(String(dom || h.title || '?').replace(/^www\./, '').charAt(0) || '?');
-      const favImg = h.favicon ? `<img src="${escAttr(h.favicon)}" onerror="this.remove()" alt="">` : '';
-      const title = h.title || friendlySiteName(h.url, h.title);
-      html += `<div class="hist-panel-item" data-nav-url="${escAttr(h.url)}" data-hist-id="${h.id}">
-        <span class="hist-panel-fav">${letter}${favImg}</span>
-        <div class="hist-panel-body">
-          <div class="hist-panel-title">${escHtml(title)}</div>
-          <div class="hist-panel-sub">
-            <span class="hist-panel-dom">${escHtml(dom)}</span>
+      html += histPanelItem(h, `data-nav-url="${escAttr(h.url)}" data-hist-id="${h.id}"`, `
             <span class="dl-pi-sep"></span>
-            <span class="hist-panel-time">${escHtml(formatRelativeTime(h.visited_at))}</span>
-          </div>
-        </div>
+            <span class="hist-panel-time">${escHtml(formatRelativeTime(h.visited_at))}</span>`, `
         <button class="hist-panel-del" type="button" data-hist-del-id="${h.id}" title="Remove from history">
           ${xIcon(12)}
-        </button>
-      </div>`;
+        </button>`);
     }
     list.innerHTML = html;
   }
@@ -19966,6 +20121,12 @@ document.getElementById('history-panel').addEventListener('click', e => {
     return;
   }
   const item = e.target.closest('.hist-panel-item');
+  if (item && item.dataset.tabUrl) {
+    e.stopPropagation();
+    closeHistoryPanel();
+    send('OpenInNewTab', {url: item.dataset.tabUrl});
+    return;
+  }
   if (item && item.dataset.navUrl) {
     e.stopPropagation();
     const url = item.dataset.navUrl;
@@ -21194,7 +21355,7 @@ function renderObAccountStep() {
   }
   const isSignup = obAccountMode === 'signup';
   if (titleEl) titleEl.textContent = 'Sign in to Ventus';
-  if (subEl) subEl.textContent = 'Keep your bookmarks, history, and settings in sync across devices. You can skip this.';
+  if (subEl) subEl.textContent = 'Keep your bookmarks, history, open tabs, and settings in sync across devices. You can skip this.';
   body.innerHTML = `
     <button class="ob-acct-google" ${dis} onclick="obAccountGoogle()">${OB_GOOGLE_SVG}<span>Continue with Google</span></button>
     <div class="ob-acct-divider"><span>or</span></div>

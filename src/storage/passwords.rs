@@ -2,7 +2,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-use super::crypto;
+use super::{crypto, password_vault};
 
 #[derive(Serialize, Clone)]
 pub struct Credential {
@@ -162,27 +162,36 @@ pub fn save(
     username: &str,
     password: &str,
 ) -> Result<()> {
+    // Later than any change another device made, even if that device's clock runs ahead.
+    let last: i64 = conn.query_row(
+        "SELECT MAX(IFNULL((SELECT updated_at FROM credentials WHERE origin = ?1 AND username = ?2), 0),
+                    IFNULL((SELECT deleted_at FROM password_deletions WHERE origin = ?1 AND username = ?2), 0))",
+        params![origin, username],
+        |row| row.get(0),
+    )?;
+    put(conn, key, origin, username, password, now().max(last + 1))
+}
+
+/// Saves a login that was last changed at `at`.
+pub fn put(
+    conn: &Connection,
+    key: &[u8; 32],
+    origin: &str,
+    username: &str,
+    password: &str,
+    at: i64,
+) -> Result<()> {
     let enc = crypto::encrypt_text(key, password)?;
-    let ts = now();
-    let existing: Option<String> = conn
-        .query_row(
-            "SELECT id FROM credentials WHERE origin = ?1 AND username = ?2",
-            params![origin, username],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = existing {
-        conn.execute(
-            "UPDATE credentials SET password = ?1, updated_at = ?2 WHERE id = ?3",
-            params![enc, ts, id],
-        )?;
-    } else {
-        let id = uuid::Uuid::new_v4().to_string();
-        conn.execute(
-            "INSERT INTO credentials (id, origin, username, password, created_at, updated_at, last_used) VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0)",
-            params![id, origin, username, enc, ts],
-        )?;
-    }
+    let id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO credentials (id, origin, username, password, created_at, updated_at, last_used) VALUES (?1, ?2, ?3, ?4, ?5, ?5, 0)
+         ON CONFLICT(origin, username) DO UPDATE SET password = ?4, updated_at = ?5",
+        params![id, origin, username, enc, at],
+    )?;
+    conn.execute(
+        "DELETE FROM password_deletions WHERE origin = ?1 AND username = ?2",
+        params![origin, username],
+    )?;
     Ok(())
 }
 
@@ -242,6 +251,16 @@ pub fn list(conn: &Connection, key: &[u8; 32]) -> Result<Vec<Credential>> {
 }
 
 pub fn delete(conn: &Connection, id: &str) -> Result<()> {
+    let gone: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT origin, username, updated_at FROM credentials WHERE id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((origin, username, updated_at)) = gone.filter(|_| password_vault::is_kept(conn)) {
+        password_vault::note_deleted(conn, &origin, &username, now().max(updated_at + 1))?;
+    }
     conn.execute("DELETE FROM credentials WHERE id = ?1", params![id])?;
     Ok(())
 }

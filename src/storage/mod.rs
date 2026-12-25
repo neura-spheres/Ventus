@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod database;
 pub mod keychain;
 pub mod migrations;
+pub mod password_vault;
 pub mod passwords;
 pub mod repositories;
 pub mod settings_store;

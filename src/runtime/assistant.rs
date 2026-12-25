@@ -503,17 +503,10 @@ fn auth_email_password(
                 } else {
                     "Signed in".to_string()
                 };
-                let pull_session = session.clone();
                 let _ = proxy.send_event(AppEvent::AuthApplied {
                     session,
                     profile,
                     message,
-                });
-                let snap = cloud::pull_all(&pull_session).await;
-                let _ = proxy.send_event(AppEvent::SyncPulled {
-                    bookmarks: snap.bookmarks,
-                    history: snap.history,
-                    settings: snap.settings,
                 });
             }
             Err(e) => {
@@ -578,17 +571,10 @@ fn auth_google(
                 let photo = (!g.photo_url.is_empty()).then_some(g.photo_url);
                 let (session, profile) =
                     cloud::finalize_sign_in(session, name, photo, region, cached).await;
-                let pull_session = session.clone();
                 let _ = proxy_done.send_event(AppEvent::AuthApplied {
                     session,
                     profile,
                     message: "Signed in with Google".into(),
-                });
-                let snap = cloud::pull_all(&pull_session).await;
-                let _ = proxy_done.send_event(AppEvent::SyncPulled {
-                    bookmarks: snap.bookmarks,
-                    history: snap.history,
-                    settings: snap.settings,
                 });
             }
             Err(e) => {

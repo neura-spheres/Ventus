@@ -1,9 +1,9 @@
 //! Joins this device's bookmarks and history with the copy in the cloud. The newest edit wins, and
 //! whatever was deleted leaves a marker, so an old copy on another device cannot bring it back.
 //!
-//! Both uploads and downloads go through the same merge. Two devices uploading in the same moment
-//! can still overwrite each other in the cloud, but each keeps its own edits and markers and puts
-//! them back with its next upload.
+//! Both uploads and downloads go through the same merge. An upload only replaces the copy it was
+//! merged with, so two devices saving in the same moment cannot undo each other (cloud/engine.rs).
+//! Ventus for Android has the same rules in CloudMerge.kt. Change both together.
 //!
 //! Older versions of Ventus read these same documents: they ignore what they do not know, and skip
 //! history lines without an address.
@@ -12,7 +12,7 @@ use super::{
     settings_store,
 };
 use crate::ui::events::BarOrderRef;
-use crate::utils::url::is_valid_url;
+use crate::utils::url::{is_valid_url, web_address};
 use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -24,7 +24,17 @@ const BAR_TIME_KEY: &str = "bookmark_bar_order_at";
 const ACCOUNT_KEY: &str = "sync_account";
 /// A device that was away for longer than this can bring back old deletions.
 const KEEP_DELETIONS_MS: i64 = 365 * 24 * 60 * 60 * 1000;
-const UPLOADED_HISTORY: usize = 150;
+/// A record in the cloud holds 1 MiB at most, so long addresses count too.
+const MOST_HISTORY_BYTES: usize = 600_000;
+/// Visits that travel with the open tabs until this many are waiting. Then the whole history goes up.
+pub const LIVE_VISITS: usize = 40;
+const DEVICE_KEY: &str = "sync_device";
+const MOST_TABS: usize = 200;
+const MOST_TAB_BYTES: usize = 120_000;
+const LONGEST_TITLE: usize = 200;
+const LONGEST_URL: usize = 2000;
+const FORGET_DEVICE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+const RESTATE_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_HISTORY_DELETIONS: usize = 500;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -52,8 +62,14 @@ fn list<T: DeserializeOwned>(value: &Value) -> Vec<T> {
 impl Bookmarks {
     fn parse(json: &str) -> Self {
         let v: Value = serde_json::from_str(json).unwrap_or_default();
+        let mut bookmarks: Vec<Bookmark> = list(&v["bookmarks"]);
+        for b in &mut bookmarks {
+            if let Some(url) = web_address(&b.url) {
+                b.url = url;
+            }
+        }
         Self {
-            bookmarks: list(&v["bookmarks"]),
+            bookmarks,
             folders: list(&v["folders"]),
             deleted: BTreeMap::deserialize(&v["deleted"]).unwrap_or_default(),
             bar: Bar::deserialize(&v["bar"]).unwrap_or_default(),
@@ -100,8 +116,17 @@ impl Bookmarks {
         settings_store::set(tx, BAR_TIME_KEY, &self.bar.at)
     }
 
+    /// The same whatever order the items are listed in.
+    fn sorted(mut self) -> Value {
+        self.bookmarks.sort_by(|a, b| a.id.cmp(&b.id));
+        self.folders.sort_by(|a, b| a.id.cmp(&b.id));
+        json!(self)
+    }
+
     /// Takes in the other copy. Where neither side has an edit time, this side stays as it is.
     fn merge(&mut self, mut other: Self, now: i64) {
+        // Positions only mean something together, so the newest order wins as a whole.
+        let reordered = other.bar.at > self.bar.at;
         for (key, at) in other.deleted {
             let mine = self.deleted.entry(key).or_default();
             *mine = at.max(*mine);
@@ -110,11 +135,15 @@ impl Bookmarks {
 
         for theirs in other.folders {
             match self.folders.iter_mut().find(|f| f.id == theirs.id) {
-                Some(mine) if theirs.edited_at > mine.edited_at => {
-                    mine.name = theirs.name;
-                    mine.edited_at = theirs.edited_at;
+                Some(mine) => {
+                    if reordered {
+                        mine.position = theirs.position;
+                    }
+                    if theirs.edited_at > mine.edited_at {
+                        mine.name = theirs.name;
+                        mine.edited_at = theirs.edited_at;
+                    }
                 }
-                Some(_) => {}
                 None if theirs.id.is_empty() => {}
                 None => self.folders.push(theirs),
             }
@@ -136,11 +165,18 @@ impl Bookmarks {
             if mine.url != theirs.url {
                 continue;
             }
+            if reordered {
+                mine.position = theirs.position;
+            }
             if theirs.edited_at > mine.edited_at {
                 mine.title = theirs.title;
                 mine.folder_id = theirs.folder_id;
                 mine.icon_only = theirs.icon_only;
                 mine.edited_at = theirs.edited_at;
+            } else if theirs.edited_at == mine.edited_at {
+                // Neither copy is newer. Every device has to choose the same folder, and a copy in a
+                // folder says more than one in none.
+                mine.folder_id = mine.folder_id.take().max(theirs.folder_id);
             }
             if mine.favicon.is_none() {
                 mine.favicon = theirs.favicon;
@@ -178,7 +214,7 @@ impl Bookmarks {
                 b.folder_id = None;
             }
         }
-        if other.bar.at > self.bar.at {
+        if reordered {
             self.bar = other.bar;
         }
     }
@@ -199,14 +235,16 @@ pub fn bookmarks_json(conn: &Connection) -> Result<String> {
     Ok(Bookmarks::load(conn)?.json())
 }
 
-/// What to upload: this device's copy with whatever is newer in the cloud.
-pub fn merge_bookmarks(local: &str, cloud: &str) -> String {
+/// What to upload: this device's copy with whatever is newer in the cloud. None when the cloud has
+/// it all.
+pub fn merge_bookmarks(local: &str, cloud: &str) -> Option<String> {
     let mut merged = Bookmarks::parse(local);
     merged.merge(
         Bookmarks::parse(cloud),
         chrono::Utc::now().timestamp_millis(),
     );
-    merged.json()
+    let json = merged.json();
+    (merged.sorted() != Bookmarks::parse(cloud).sorted()).then_some(json)
 }
 
 pub fn apply_bookmarks(conn: &Connection, cloud: &str) -> Result<()> {
@@ -224,8 +262,12 @@ pub fn apply_bookmarks(conn: &Connection, cloud: &str) -> Result<()> {
 }
 
 pub fn save_bar_order(conn: &Connection, order: &[BarOrderRef]) -> Result<()> {
-    let last: i64 = settings_store::get(conn, BAR_TIME_KEY)?.unwrap_or(0);
     settings_store::set(conn, BAR_KEY, &order)?;
+    note_order_changed(conn)
+}
+
+pub fn note_order_changed(conn: &Connection) -> Result<()> {
+    let last: i64 = settings_store::get(conn, BAR_TIME_KEY)?.unwrap_or(0);
     let now = chrono::Utc::now().timestamp_millis();
     settings_store::set(conn, BAR_TIME_KEY, &now.max(last + 1))
 }
@@ -236,7 +278,9 @@ pub fn use_account(conn: &Connection, uid: &str) -> Result<()> {
     if settings_store::get::<String>(conn, ACCOUNT_KEY)?.as_deref() == Some(uid) {
         return Ok(());
     }
-    conn.execute_batch("DELETE FROM bookmark_deletions; DELETE FROM history_deletions;")?;
+    conn.execute_batch(
+        "DELETE FROM bookmark_deletions; DELETE FROM history_deletions; DELETE FROM password_deletions; UPDATE history SET synced = 0;",
+    )?;
     settings_store::delete(conn, BAR_TIME_KEY)?;
     settings_store::set(conn, ACCOUNT_KEY, &uid)
 }
@@ -266,8 +310,23 @@ impl History {
         }
     }
 
+    /// Which visits and deletions it has, whatever their order or titles.
+    fn outline(&self) -> (HashSet<(String, i64)>, HashSet<Span>) {
+        let visits = self.entries.iter().filter(|e| !e.url.is_empty());
+        (
+            visits.map(|e| (e.url.clone(), e.visited_at)).collect(),
+            self.deleted.iter().copied().collect(),
+        )
+    }
+
     fn json(&self) -> String {
-        let entries = self.entries.iter().map(|e| json!(e));
+        let mut room = MOST_HISTORY_BYTES;
+        let entries = self.entries.iter().take(HISTORY_LIMIT as usize);
+        let entries = entries.map(|e| json!(e)).take_while(|line| {
+            let size = line.to_string().len();
+            room = room.saturating_sub(size);
+            room > 0
+        });
         let deleted = self.deleted.iter().map(
             |(from, until)| json!({"id": 0, "url": "", "title": "", "visited_at": from, "until": until}),
         );
@@ -342,18 +401,34 @@ pub fn note_history_deleted(conn: &Connection, start: i64, end: i64) -> Result<(
 
 pub fn history_json(conn: &Connection) -> Result<String> {
     let history = History {
-        entries: repositories::list_history(conn, UPLOADED_HISTORY)?,
+        entries: repositories::list_history(conn, HISTORY_LIMIT as usize)?,
         deleted: join_spans(history_deletions(conn)?),
     };
     Ok(history.json())
 }
 
-pub fn merge_history(local: &str, cloud: &str) -> String {
+/// None when the cloud has it all.
+pub fn merge_history(local: &str, cloud: &str) -> Option<String> {
     let mut merged = History::parse(local);
-    merged.entries.retain(|e| !e.url.is_empty());
+    merged.entries.retain(|e| is_valid_url(&e.url));
     merged.merge(History::parse(cloud), chrono::Utc::now().timestamp_millis());
-    merged.entries.truncate(UPLOADED_HISTORY);
-    merged.json()
+    let json = merged.json();
+    (History::parse(&json).outline() != History::parse(cloud).outline()).then_some(json)
+}
+
+/// Up to when the uploaded history reaches.
+pub fn newest_visit(history: &str) -> i64 {
+    let entries = History::parse(history).entries;
+    entries.iter().map(|e| e.visited_at).max().unwrap_or(0)
+}
+
+/// These visits no longer have to travel with the open tabs.
+pub fn mark_history_synced(conn: &Connection, until: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE history SET synced = 1 WHERE synced = 0 AND visited_at <= ?1",
+        [until],
+    )?;
+    Ok(())
 }
 
 /// Returns the addresses whose visits another device deleted.
@@ -385,7 +460,7 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
             continue;
         }
         inserted += tx.execute(
-            "INSERT INTO history(url, title, workspace_id, visited_at) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO history(url, title, workspace_id, visited_at, synced) VALUES(?1,?2,?3,?4,1)",
             params![e.url, e.title, e.workspace_id, e.visited_at],
         )?;
     }
@@ -398,6 +473,205 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
     tx.commit()?;
     tracing::info!(target: "ventus::sync", inserted, deleted = gone.len(), "cloud history merged");
     Ok(gone)
+}
+
+/// A tab that is open on one of the person's devices.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTab {
+    pub url: String,
+    pub title: String,
+    pub favicon: Option<String>,
+    pub pinned: bool,
+    pub last_active_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Visit {
+    url: String,
+    title: String,
+    visited_at: i64,
+}
+
+/// What a device shows the others. Its open tabs and its latest visits travel together, so opening
+/// a page costs one upload. Every device writes only its own entry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Device {
+    #[serde(skip_deserializing)]
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub updated_at: i64,
+    pub tabs: Vec<SavedTab>,
+    #[serde(skip_serializing)]
+    visits: Vec<Visit>,
+}
+
+/// Every other device in the synced record. It is remote input: web addresses only.
+pub fn other_devices(conn: &Connection, cloud: &str) -> Vec<Device> {
+    let mine = device_id(conn);
+    let root: Value = serde_json::from_str(cloud).unwrap_or_default();
+    let entries = root["devices"].as_object().into_iter().flatten();
+    let mut devices: Vec<Device> = entries
+        .filter(|(id, _)| **id != mine)
+        .filter_map(|(id, entry)| {
+            let mut device = Device::deserialize(entry).ok()?;
+            device.id = id.clone();
+            device.tabs.retain(|tab| is_valid_url(&tab.url));
+            device.tabs.truncate(MOST_TABS);
+            for tab in &mut device.tabs {
+                tab.favicon = tab.favicon.take().filter(|url| is_valid_url(url));
+            }
+            Some(device)
+        })
+        .collect();
+    devices.sort_by_key(|device| std::cmp::Reverse(device.updated_at));
+    devices
+}
+
+/// The visits that came with the other devices' tabs, in the form `apply_history` reads.
+pub fn visits_of(devices: &[Device]) -> String {
+    let visits = devices.iter().flat_map(|device| &device.visits);
+    let lines = visits
+        .map(|v| json!({"id": 0, "url": v.url, "title": v.title, "visited_at": v.visited_at}));
+    Value::from_iter(lines).to_string()
+}
+
+pub fn device_id(conn: &Connection) -> String {
+    if let Ok(Some(id)) = settings_store::get::<String>(conn, DEVICE_KEY) {
+        return id;
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let _ = settings_store::set(conn, DEVICE_KEY, &id);
+    id
+}
+
+/// How many visits are not in the synced history yet.
+pub fn waiting_visits(conn: &Connection) -> usize {
+    conn.query_row("SELECT COUNT(*) FROM history WHERE synced = 0", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .unwrap_or(0) as usize
+}
+
+/// This device's entry, for `merge_tabs`. `tabs` and `visits` are off when the person keeps them here.
+/// `force` uploads it even if it shows the same.
+pub fn device_json(
+    conn: &Connection,
+    name: &str,
+    tabs: Option<Vec<SavedTab>>,
+    visits: bool,
+    force: bool,
+) -> String {
+    let id = device_id(conn);
+    if tabs.is_none() && !visits {
+        return json!({"id": id}).to_string();
+    }
+    let short = |text: &str| text.chars().take(LONGEST_TITLE).collect::<String>();
+    let mut tabs = tabs.unwrap_or_default();
+    tabs.retain(|tab| is_valid_url(&tab.url) && tab.url.len() <= LONGEST_URL);
+    tabs.sort_by_key(|tab| std::cmp::Reverse(tab.last_active_at));
+    tabs.truncate(MOST_TABS);
+    let mut room = MOST_TAB_BYTES;
+    tabs.retain_mut(|tab| {
+        tab.title = short(&tab.title);
+        tab.favicon = tab
+            .favicon
+            .take()
+            .filter(|url| is_valid_url(url) && url.len() <= LONGEST_URL);
+        let size =
+            tab.url.len() + tab.title.len() + tab.favicon.as_ref().map_or(0, String::len) + 100;
+        let fits = size <= room;
+        room = room.saturating_sub(size);
+        fits
+    });
+    let visits: Vec<Visit> = visits
+        .then(|| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT url, title, visited_at FROM history WHERE synced = 0 ORDER BY visited_at DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([LIVE_VISITS as i64], |row| {
+                Ok(Visit { url: row.get(0)?, title: row.get(1)?, visited_at: row.get(2)? })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .and_then(|visits| visits.ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| is_valid_url(&v.url) && v.url.len() <= LONGEST_URL)
+        .map(|v| Visit { title: short(&v.title), ..v })
+        .collect();
+    json!({"id": id, "force": force, "entry": {
+        "name": name,
+        "platform": "windows",
+        "updated_at": chrono::Utc::now().timestamp_millis(),
+        "tabs": tabs,
+        "visits": visits,
+    }})
+    .to_string()
+}
+
+/// Puts this device's entry in the synced record. None when it shows the same already: a title that
+/// blinks or a tab that is only looked at is not worth an upload.
+pub fn merge_tabs(local: &str, cloud: &str) -> Option<String> {
+    let local: Value = serde_json::from_str(local).ok()?;
+    let id = local["id"].as_str()?;
+    let entry = &local["entry"];
+    let mut root: Value = serde_json::from_str(cloud).unwrap_or_default();
+    if !root["devices"].is_object() {
+        root = json!({"devices": {}});
+    }
+    let devices = root["devices"].as_object_mut()?;
+    let old = devices.get(id).cloned();
+    if entry.is_null() && old.is_none() {
+        return None;
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    if let Some(old) = old.as_ref().filter(|_| !entry.is_null()) {
+        let shown = |device: &Value| -> (Value, HashSet<(String, bool, bool)>) {
+            let tabs: Vec<SavedTab> = list(&device["tabs"]);
+            let tabs = tabs
+                .into_iter()
+                .map(|tab| (tab.url, tab.pinned, tab.title.is_empty()));
+            (device["name"].clone(), tabs.collect())
+        };
+        let visits = |device: &Value| -> HashSet<(String, i64)> {
+            let visits: Vec<Visit> = list(&device["visits"]);
+            visits.into_iter().map(|v| (v.url, v.visited_at)).collect()
+        };
+        let recent = now - old["updated_at"].as_i64().unwrap_or(0) < RESTATE_MS;
+        // Visits that moved into the synced history may stay listed here until the next upload.
+        let known = local["force"] != true && visits(entry).is_subset(&visits(old));
+        if recent && known && shown(entry) == shown(old) {
+            return None;
+        }
+    }
+    devices.retain(|_, device| device["updated_at"].as_i64().unwrap_or(0) > now - FORGET_DEVICE_MS);
+    if entry.is_null() {
+        devices.remove(id);
+    } else {
+        devices.insert(id.to_string(), entry.clone());
+    }
+    Some(root.to_string())
+}
+
+/// Whether no other device shows itself in the synced record.
+pub fn is_alone(local: &str, cloud: &str) -> bool {
+    let local: Value = serde_json::from_str(local).unwrap_or_default();
+    let root: Value = serde_json::from_str(cloud).unwrap_or_default();
+    let mut devices = root["devices"].as_object().into_iter().flatten();
+    !devices.any(|(id, _)| local["id"] != id.as_str())
+}
+
+/// Settings go up when they changed here after the cloud's copy was saved.
+pub fn merge_settings(local: &str, cloud: &str) -> Option<String> {
+    let rev = |json: &str| {
+        let settings: Value = serde_json::from_str(json).unwrap_or_default();
+        settings["settings_rev"].as_i64()
+    };
+    (rev(local) > rev(cloud)).then(|| local.to_string())
 }
 
 #[cfg(test)]
@@ -416,8 +690,12 @@ mod tests {
             Self(conn)
         }
         fn upload(&self, cloud: &mut (String, String)) {
-            cloud.0 = merge_bookmarks(&bookmarks_json(&self.0).unwrap(), &cloud.0);
-            cloud.1 = merge_history(&history_json(&self.0).unwrap(), &cloud.1);
+            if let Some(all) = merge_bookmarks(&bookmarks_json(&self.0).unwrap(), &cloud.0) {
+                cloud.0 = all;
+            }
+            if let Some(all) = merge_history(&history_json(&self.0).unwrap(), &cloud.1) {
+                cloud.1 = all;
+            }
         }
         /// What a launch does.
         fn sync(&self, cloud: &mut (String, String)) {
@@ -655,6 +933,121 @@ mod tests {
         assert!(all.len() == 1 && all[0].favicon.is_none());
         apply_bookmarks(&a.0, "not json").unwrap();
         assert_eq!(a.titles().len(), 1);
+    }
+
+    #[test]
+    fn a_bookmark_saved_without_https_syncs_too() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        a.add("example.com");
+        a.sync(&mut c);
+        b.sync(&mut c);
+        assert_eq!(list_bookmarks(&b.0).unwrap()[0].url, "https://example.com");
+        crate::storage::migrations::run(&a.0).unwrap();
+        assert_eq!(list_bookmarks(&a.0).unwrap()[0].url, "https://example.com");
+    }
+
+    #[test]
+    fn the_order_inside_a_folder_follows_and_then_nothing_is_left_to_upload() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let one = a.add("https://one.test/");
+        a.add("https://two.test/");
+        a.sync(&mut c);
+        b.sync(&mut c);
+        let order = |d: &Device| -> Vec<String> {
+            list_bookmarks(&d.0)
+                .unwrap()
+                .into_iter()
+                .map(|b| b.url)
+                .collect()
+        };
+        assert_eq!(order(&b), ["https://two.test/", "https://one.test/"]);
+        move_bookmark(&a.0, &one, Some(&list_bookmarks(&a.0).unwrap()[0].id)).unwrap();
+        a.upload(&mut c);
+        b.sync(&mut c);
+        assert_eq!(order(&b), ["https://one.test/", "https://two.test/"]);
+        for device in [&a, &b] {
+            assert!(merge_bookmarks(&bookmarks_json(&device.0).unwrap(), &c.0).is_none());
+            assert!(merge_history(&history_json(&device.0).unwrap(), &c.1).is_none());
+        }
+    }
+
+    fn open(url: &str, title: &str) -> super::SavedTab {
+        super::SavedTab {
+            url: url.into(),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tabs_and_new_visits_travel_together() {
+        let (a, b) = (Device::new(), Device::new());
+        let now = chrono::Utc::now().timestamp_millis();
+        a.visit("https://one.test/", now);
+        let mine = |title: &str| {
+            device_json(
+                &a.0,
+                "PC",
+                Some(vec![
+                    open("https://one.test/", title),
+                    open("neura://newtab", "x"),
+                ]),
+                true,
+                false,
+            )
+        };
+        let cloud = merge_tabs(&mine("One"), "").unwrap();
+        assert!(
+            merge_tabs(&mine("(1) One"), &cloud).is_none(),
+            "a blinking title is no upload"
+        );
+
+        let seen = other_devices(&b.0, &cloud);
+        assert_eq!(
+            (seen.len(), seen[0].name.as_str(), seen[0].tabs.len()),
+            (1, "PC", 1)
+        );
+        apply_history(&b.0, &visits_of(&seen)).unwrap();
+        assert_eq!(b.visits(), ["https://one.test/"]);
+        assert_eq!(
+            waiting_visits(&b.0),
+            0,
+            "a visit from elsewhere is not sent back"
+        );
+        assert!(other_devices(&a.0, &cloud).is_empty());
+
+        a.visit("https://two.test/", now + 1);
+        let cloud = merge_tabs(&mine("One"), &cloud).unwrap();
+        mark_history_synced(&a.0, newest_visit(&history_json(&a.0).unwrap())).unwrap();
+        assert_eq!(waiting_visits(&a.0), 0);
+        assert!(merge_tabs(&mine("One"), &cloud).is_none());
+
+        let both = merge_tabs(
+            &device_json(&b.0, "Laptop", Some(vec![]), true, false),
+            &cloud,
+        )
+        .unwrap();
+        assert_eq!(other_devices(&a.0, &both).len(), 1);
+        let gone = merge_tabs(&device_json(&a.0, "PC", None, false, false), &both).unwrap();
+        assert!(other_devices(&b.0, &gone).is_empty());
+        assert!(merge_tabs(&device_json(&a.0, "PC", None, false, false), &gone).is_none());
+    }
+
+    #[test]
+    fn tabs_from_the_cloud_are_web_pages_only() {
+        let a = Device::new();
+        let bad = json!({"devices": {"x": {"name": "Phone", "tabs": [
+            {"url": "javascript:alert(1)"}, {"url": "https://ok.test/", "favicon": "file:///c:/x"}]}, "y": 5}});
+        let seen = other_devices(&a.0, &bad.to_string());
+        assert!(seen.len() == 1 && seen[0].tabs == [open("https://ok.test/", "")]);
+        assert!(other_devices(&a.0, "not json").is_empty());
+    }
+
+    #[test]
+    fn settings_go_up_only_when_they_are_newer() {
+        assert!(merge_settings(r#"{"settings_rev":5}"#, "").is_some());
+        assert!(merge_settings(r#"{"settings_rev":5}"#, r#"{"settings_rev":5}"#).is_none());
+        assert!(merge_settings(r#"{"settings_rev":5}"#, r#"{"settings_rev":6}"#).is_none());
     }
 
     #[test]

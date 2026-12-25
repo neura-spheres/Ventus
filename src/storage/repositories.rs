@@ -1,4 +1,4 @@
-use super::cloud_merge::{bookmark_key, note_history_deleted};
+use super::cloud_merge::{bookmark_key, note_history_deleted, note_order_changed};
 use crate::browser::{
     downloads::{Download, DownloadStatus},
     search_engine::SearchEngine,
@@ -530,6 +530,7 @@ pub fn move_bookmark(conn: &Connection, id: &str, before_id: Option<&str>) -> Re
             stmt.execute(params![pos as i32, bid])?;
         }
     }
+    note_order_changed(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -688,6 +689,7 @@ pub fn move_bookmark_folder(conn: &Connection, id: &str, before_id: Option<&str>
             stmt.execute(params![pos as i32, fid])?;
         }
     }
+    note_order_changed(&tx)?;
     tx.commit()?;
     Ok(())
 }

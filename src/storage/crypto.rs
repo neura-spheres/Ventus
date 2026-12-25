@@ -1,5 +1,5 @@
 use aes_gcm::{
-    aead::{Aead, KeyInit},
+    aead::{Aead, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
 use anyhow::{anyhow, Result};
@@ -46,32 +46,49 @@ pub fn store_key(data_dir: &Path) -> Result<[u8; KEY_LEN]> {
     Ok(key)
 }
 
-pub fn encrypt_text(key: &[u8; KEY_LEN], text: &str) -> Result<String> {
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("bad key"))?;
+/// Encrypts with AES-256-GCM: a fresh nonce, then the ciphertext. `label` says what the data is, so
+/// that one sealed value can't be passed off as another.
+pub fn seal(key: &[u8; KEY_LEN], data: &[u8], label: &[u8]) -> Result<Vec<u8>> {
     let mut nonce = [0u8; NONCE_LEN];
     OsRng.fill_bytes(&mut nonce);
-    let encrypted = cipher
-        .encrypt(Nonce::from_slice(&nonce), text.as_bytes())
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("bad key"))?;
+    let sealed = cipher
+        .encrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: data,
+                aad: label,
+            },
+        )
         .map_err(|_| anyhow!("encrypt failed"))?;
-    let mut out = Vec::with_capacity(NONCE_LEN + encrypted.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&encrypted);
-    Ok(format!("{PREFIX}{}", STANDARD.encode(out)))
+    Ok([&nonce[..], &sealed].concat())
+}
+
+pub fn unseal(key: &[u8; KEY_LEN], sealed: &[u8], label: &[u8]) -> Result<Vec<u8>> {
+    anyhow::ensure!(sealed.len() > NONCE_LEN, "bad encrypted value");
+    let (nonce, body) = sealed.split_at(NONCE_LEN);
+    Aes256Gcm::new_from_slice(key)
+        .map_err(|_| anyhow!("bad key"))?
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: body,
+                aad: label,
+            },
+        )
+        .map_err(|_| anyhow!("decrypt failed"))
+}
+
+pub fn encrypt_text(key: &[u8; KEY_LEN], text: &str) -> Result<String> {
+    let sealed = seal(key, text.as_bytes(), b"")?;
+    Ok(format!("{PREFIX}{}", STANDARD.encode(sealed)))
 }
 
 pub fn decrypt_text(key: &[u8; KEY_LEN], text: &str) -> Result<String> {
     let Some(encoded) = text.strip_prefix(PREFIX) else {
         return Ok(text.to_string());
     };
-    let bytes = STANDARD.decode(encoded)?;
-    if bytes.len() <= NONCE_LEN {
-        return Err(anyhow!("bad encrypted value"));
-    }
-    let (nonce, body) = bytes.split_at(NONCE_LEN);
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("bad key"))?;
-    let plain = cipher
-        .decrypt(Nonce::from_slice(nonce), body)
-        .map_err(|_| anyhow!("decrypt failed"))?;
+    let plain = unseal(key, &STANDARD.decode(encoded)?, b"")?;
     Ok(String::from_utf8(plain)?)
 }
 

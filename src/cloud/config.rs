@@ -28,6 +28,32 @@ pub const CLOUDINARY_UPLOAD_PRESET: &str = match option_env!("VENTUS_CLOUDINARY_
     None => "",
 };
 
+/// `VENTUS_TEST_AUTH` and `VENTUS_TEST_DATABASE` point debug builds at a stand-in for the account
+/// service and the database, such as the local Firebase emulators.
+fn service(_test: &str, address: &str) -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(stand_in) = std::env::var(_test) {
+        let host = address.trim_start_matches("https://");
+        return match _test {
+            "VENTUS_TEST_AUTH" => format!("{stand_in}/{host}"),
+            _ => stand_in,
+        };
+    }
+    address.to_string()
+}
+
+pub fn accounts() -> String {
+    service("VENTUS_TEST_AUTH", "https://identitytoolkit.googleapis.com")
+}
+
+pub fn tokens() -> String {
+    service("VENTUS_TEST_AUTH", "https://securetoken.googleapis.com")
+}
+
+pub fn database() -> String {
+    service("VENTUS_TEST_DATABASE", "https://firestore.googleapis.com")
+}
+
 pub fn is_configured() -> bool {
     !FIREBASE_API_KEY.is_empty() && !FIREBASE_PROJECT_ID.is_empty()
 }

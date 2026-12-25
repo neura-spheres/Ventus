@@ -41,10 +41,15 @@ fn queue_session_save(
     });
 }
 
-fn cloud_sync_kinds(event: &AppEvent) -> Option<(bool, bool, bool)> {
+/// What an event may have changed: bookmarks, history that must go up at once, settings, and tabs
+/// with the latest visits.
+fn cloud_sync_kinds(event: &AppEvent) -> cloud::engine::Kinds<bool> {
+    use cloud::engine::News;
     match event {
-        AppEvent::SyncPulled { .. } => Some((true, true, true)),
-        AppEvent::ContentMetadata { .. } => Some((false, true, false)),
+        // Whatever changed here while Ventus was closed or offline.
+        AppEvent::Synced { news: News::UpToDate, .. } => [true; 5],
+        AppEvent::ContentMetadata { .. } => [false, false, false, false, true],
+        AppEvent::PasswordSyncVerified { error: None, .. } => [false, false, false, true, false],
         AppEvent::Chrome(cmd) => match cmd {
             ChromeCommand::BookmarkAdd
             | ChromeCommand::BookmarkAddUrl { .. }
@@ -60,63 +65,144 @@ fn cloud_sync_kinds(event: &AppEvent) -> Option<(bool, bool, bool)> {
             | ChromeCommand::BookmarkMoveToFolder { .. }
             | ChromeCommand::BookmarkRemoveFromFolder { .. }
             | ChromeCommand::BookmarkFolderRename { .. }
-            | ChromeCommand::BookmarkFolderDelete { .. } => Some((true, false, false)),
+            | ChromeCommand::BookmarkFolderDelete { .. } => [true, false, false, false, false],
             ChromeCommand::HistoryClear
             | ChromeCommand::DeleteHistoryEntry { .. }
-            | ChromeCommand::DeleteHistoryDay { .. } => Some((false, true, false)),
-            ChromeCommand::SaveSettings { .. } => Some((false, false, true)),
-            _ => None,
+            | ChromeCommand::DeleteHistoryDay { .. } => [false, true, false, false, true],
+            ChromeCommand::SaveSettings { .. } => [false, false, true, false, true],
+            ChromeCommand::PwdSaveConfirm
+            | ChromeCommand::PwdImportCsv
+            | ChromeCommand::PwdDelete { .. } => [false, false, false, true, false],
+            _ => [false; 5],
         },
-        _ => None,
+        _ => [false; 5],
     }
 }
 
+/// Changes that come close together go up together.
 fn queue_cloud_sync(
     rt: &tokio::runtime::Runtime,
     proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
-    id: &mut u64,
+    queued: &mut bool,
 ) {
-    *id = id.wrapping_add(1).max(1);
-    let next = *id;
+    if std::mem::replace(queued, true) {
+        return;
+    }
     let proxy = proxy.clone();
     rt.spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-        let _ = proxy.send_event(AppEvent::SyncPush { id: next });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let _ = proxy.send_event(AppEvent::SyncPush);
     });
 }
 
-/// Uploads everything marked dirty (bookmarks, history, settings) and clears the marks. Waits for
-/// the upload before it, so an older copy never lands on top of a newer one.
-fn push_cloud_sync(
+/// Starts, updates or ends the sync engine when the account or the sync settings changed.
+fn follow_account(
     rt: &tokio::runtime::Runtime,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
     state: &AppState,
-    dirty: &mut (bool, bool, bool),
-    upload: &mut Option<tokio::task::JoinHandle<()>>,
+    engine: &mut Option<cloud::engine::Engine>,
+    session_changed: bool,
+    main_window: bool,
 ) {
-    let (db, dh, ds) = std::mem::take(dirty);
-    if !(db || dh || ds) {
-        return;
-    }
-    let Some(session) = state.auth.clone() else {
-        return;
-    };
-    use storage::cloud_merge;
-    let read = |json: anyhow::Result<String>| {
-        json.inspect_err(|error| tracing::warn!(target: "ventus::sync", %error, "nothing to upload"))
-            .ok()
-    };
-    let bookmarks = db.then(|| cloud_merge::bookmarks_json(&state.conn));
-    let bookmarks = bookmarks.and_then(read);
-    let history = dh.then(|| cloud_merge::history_json(&state.conn));
-    let history = history.and_then(read);
-    let settings = ds.then(|| serde_json::to_string(&state.settings).unwrap_or_default());
-    let previous = upload.take();
-    *upload = Some(rt.spawn(async move {
-        if let Some(previous) = previous {
-            let _ = tokio::time::timeout(Duration::from_secs(30), previous).await;
+    use cloud::engine::{Engine, Kind};
+    let on = &state.settings.sync;
+    // Passwords have no switch here: without the passphrase there is nothing to read. New visits
+    // travel with the tabs.
+    let wanted = [on.bookmarks, on.history, on.settings, true, on.tabs || on.history];
+    let uid = state.auth.as_ref().map(|session| session.uid.as_str());
+    if engine.as_ref().is_some_and(|engine| Some(engine.uid.as_str()) != uid) {
+        if let Some(old) = engine.take() {
+            // The visits listed with the tabs move to the history.
+            if on.history {
+                if let Ok(history) = storage::cloud_merge::history_json(&state.conn) {
+                    old.upload(Kind::History, history);
+                }
+            }
+            // This device's open tabs belong to it, so they leave the account with it.
+            let gone = storage::cloud_merge::device_json(&state.conn, "", None, false, false);
+            old.upload(Kind::Tabs, gone);
+            old.finish();
         }
-        cloud::push_blobs(session, bookmarks, history, settings).await;
-    }));
+    }
+    let Some(session) = &state.auth else {
+        return;
+    };
+    match engine {
+        Some(engine) => {
+            if session_changed {
+                engine.use_session(session.clone());
+            }
+            if engine.wanted != wanted {
+                engine.want(wanted);
+            }
+        }
+        None => {
+            let proxy = proxy.clone();
+            let uid = session.uid.clone();
+            let tell = move |news| {
+                let _ = proxy.send_event(AppEvent::Synced { uid: uid.clone(), news });
+            };
+            *engine = Some(Engine::start(rt, session.clone(), wanted, main_window, tell));
+        }
+    }
+}
+
+/// The pages open in this window, without the private ones.
+fn open_tabs(state: &AppState) -> Vec<storage::cloud_merge::SavedTab> {
+    let tabs = state.tab_manager.tabs.iter();
+    tabs.filter(|tab| !state.tab_manager.tab_is_incognito(&tab.id))
+        .map(|tab| storage::cloud_merge::SavedTab {
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            favicon: tab.favicon.clone(),
+            pinned: tab.pinned || tab.is_essential,
+            last_active_at: tab.last_active_at,
+        })
+        .collect()
+}
+
+/// Hands everything marked dirty to the engine and clears the marks.
+fn push_cloud_sync(
+    state: &AppState,
+    dirty: &mut cloud::engine::Kinds<bool>,
+    engine: Option<&cloud::engine::Engine>,
+    main_window: bool,
+) {
+    use cloud::engine::Kind;
+    use storage::cloud_merge;
+    let Some(engine) = engine else {
+        return;
+    };
+    let [bookmarks, history, settings, passwords, tabs] = std::mem::take(dirty);
+    let on = &state.settings.sync;
+    let send = |kind, json: anyhow::Result<String>| match json {
+        Ok(json) => engine.upload(kind, json),
+        Err(error) => tracing::warn!(target: "ventus::sync", %error, "nothing to upload"),
+    };
+    if bookmarks && on.bookmarks {
+        send(Kind::Bookmarks, cloud_merge::bookmarks_json(&state.conn));
+    }
+    let many = || cloud_merge::waiting_visits(&state.conn) > cloud_merge::LIVE_VISITS;
+    if on.history && (history || tabs && many()) {
+        send(Kind::History, cloud_merge::history_json(&state.conn));
+    }
+    if settings && on.settings {
+        send(Kind::Settings, serde_json::to_string(&state.settings).map_err(Into::into));
+    }
+    if passwords {
+        let upload = storage::password_vault::upload;
+        if let Some(upload) = upload(&state.conn, &state.pwd_key, &engine.uid).transpose() {
+            send(Kind::Passwords, upload);
+        }
+    }
+    // Other windows have their own tabs. The main one speaks for this device.
+    if tabs && main_window {
+        let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Computer".into());
+        let tabs = on.tabs.then(|| open_tabs(state));
+        // After a deletion the page must not stay listed with the tabs.
+        let device = cloud_merge::device_json(&state.conn, &name, tabs, on.history, history);
+        engine.upload(Kind::Tabs, device);
+    }
 }
 
 /// Lets the upload started on close finish, so other devices see the last edits. Capped: Ventus
@@ -479,7 +565,7 @@ fn save_window_size(window: &tao::window::Window, state: &mut AppState, maxed: b
 mod cloud_sync_tests {
     use super::*;
 
-    fn kinds(cmd: serde_json::Value) -> Option<(bool, bool, bool)> {
+    fn kinds(cmd: serde_json::Value) -> cloud::engine::Kinds<bool> {
         cloud_sync_kinds(&AppEvent::Chrome(serde_json::from_value(cmd).unwrap()))
     }
 
@@ -502,16 +588,16 @@ mod cloud_sync_tests {
             serde_json::json!({"cmd": "bookmark_folder_delete", "folder_id": "f"}),
             serde_json::json!({"cmd": "bookmark_new_folder"}),
         ] {
-            assert_eq!(kinds(cmd.clone()), Some((true, false, false)), "{cmd}");
+            assert_eq!(kinds(cmd.clone()), [true, false, false, false, false], "{cmd}");
         }
         for cmd in [
             serde_json::json!({"cmd": "history_clear"}),
             serde_json::json!({"cmd": "delete_history_entry", "id": 1}),
             serde_json::json!({"cmd": "delete_history_day", "start": 0, "end": 1}),
         ] {
-            assert_eq!(kinds(cmd.clone()), Some((false, true, false)), "{cmd}");
+            assert_eq!(kinds(cmd.clone()), [false, true, false, false, true], "{cmd}");
         }
-        assert_eq!(kinds(serde_json::json!({"cmd": "reload"})), None);
+        assert_eq!(kinds(serde_json::json!({"cmd": "reload"})), [false; 5]);
     }
 
     #[test]

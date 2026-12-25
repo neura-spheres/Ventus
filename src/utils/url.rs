@@ -129,6 +129,16 @@ pub fn is_droppable_link(raw: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
+/// The web address to keep for a bookmark. A bare `example.com`, as dragged text often is, gets
+/// `https://`: without it the bookmark opens nowhere else and never syncs.
+pub fn web_address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if is_valid_url(raw) {
+        return Some(raw.to_string());
+    }
+    is_droppable_link(raw).then(|| format!("https://{raw}"))
+}
+
 pub fn extract_domain(url: &str) -> String {
     Url::parse(url)
         .ok()
