@@ -16,7 +16,7 @@ Everything is in Firestore under `users/{uid}/sync/{name}`. Each record has `dat
 | Name | Content |
 | --- | --- |
 | `bookmarks` | Bookmarks, folders, their order, and markers for deleted ones |
-| `history` | The newest 1,000 visits, at most 600,000 bytes, and the spans of time that were deleted |
+| `history` | The newest 1,000 visits with the device each was made on, at most 600,000 bytes, and the newest 4,000 spans of time that were deleted (Ventus 1.0.48 and older, and Ventus Mobile, keep 500) |
 | `settings` | The app settings. Mobile changes only the theme, search engine and suggestions in it |
 | `tabs` | One entry per device: its name, open tabs (at most 200, never private ones) and newest visits (at most 40) |
 | `passwords` | The locked password list. See below |

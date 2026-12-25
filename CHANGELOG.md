@@ -6,6 +6,13 @@ This project uses simple version sections. Dates use `YYYY-MM-DD`.
 
 ## Unreleased
 
+- Redesigned History in Settings. Filter by date, your own dates, device and site, sort by newest, oldest or most visited, and select several pages to open, copy or remove. Your filters stay after restarts and updates.
+- History now remembers which device a page was opened on. Visits from before this version show as "Unknown device".
+- Fixed Today, 7 days and 30 days in History leaving out pages that were not loaded yet.
+- Fixed account sync shortening the history of this computer to 1,000 pages. The account still carries the newest 1,000.
+- Made the sound icon on tabs bigger.
+- Fixed updates turning settings back to their defaults, such as Developer mode, beta updates, AI apps, privacy and downloads. One setting that cannot be read no longer resets the others.
+- With transparent glass on, the new tab search box is glass too, like the menus.
 - Added bookmark import, under Settings, Bookmarks. Ventus finds Chrome, Edge, Brave, Vivaldi, Opera, Firefox, Zen and other browsers on this computer, and reads the HTML file that any browser can export. If you are signed in, imported bookmarks sync to your other devices right away. The welcome screen offers it too.
 - Added bookmark export, next to Import. It saves an HTML file that Chrome, Edge, Firefox and other browsers can import.
 - Ventus now says so when there are more bookmarks than an account can hold, instead of failing to sync without a word.

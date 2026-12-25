@@ -2305,10 +2305,19 @@ fn download_dir_from_settings(settings: &config::AppSettings) -> std::path::Path
 }
 
 fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
-    let stored_present = settings_store::get::<config::AppSettings>(conn, "app_settings")
-        .unwrap_or(None);
-    let mut dirty = stored_present.is_none();
-    let mut settings = stored_present.unwrap_or_default();
+    let raw = settings_store::get_raw(conn, "app_settings");
+    if let Err(err) = &raw {
+        tracing::error!("settings: read failed: {err}");
+    }
+    // After a failed read the stored copy may be fine, so it is not written over.
+    let may_write = raw.is_ok();
+    let stored: serde_json::Value = raw
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let mut dirty = <config::AppSettings as serde::Deserialize>::deserialize(&stored).is_err();
+    let mut settings = config::AppSettings::from_stored(&stored);
     if let Some(v) = settings_store::get::<String>(conn, "homepage").unwrap_or(None) {
         let norm = app::normalize_homepage(&v);
         if settings.homepage != norm {
@@ -2374,7 +2383,7 @@ fn load_settings(conn: &rusqlite::Connection) -> config::AppSettings {
         settings.homepage = normalized_home;
         dirty = true;
     }
-    if dirty {
+    if dirty && may_write {
         let _ = settings_store::set(conn, "app_settings", &settings);
     }
     settings
@@ -2397,6 +2406,36 @@ mod load_settings_tests {
         // Chosen after the update.
         settings_store::set(&conn, "app_settings", &settings).unwrap();
         assert!(matches!(mode(), config::SidebarMode::AutoHide));
+    }
+
+    #[test]
+    fn one_unreadable_setting_does_not_reset_the_others() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        settings_store::set(&conn, "new_tab_background_default_migrated", &true).unwrap();
+        let mut settings = config::AppSettings::default();
+        settings.beta_channel = true;
+        settings.dev.enabled = true;
+        settings.ai.system_prompt = "Be brief".into();
+        settings.sidebar_width = 300;
+        let permissions = &mut settings.privacy.site_permissions;
+        permissions.insert("https://a.test".into(), Default::default());
+        settings.privacy.ad_blocker_exceptions = vec!["b.test".into()];
+        let mut stored = serde_json::to_value(&settings).unwrap();
+        // Versions up to 1.0.48 left nulls behind. An older version may not know a newer choice.
+        stored["sync"] = serde_json::Value::Null;
+        stored["ai"]["outside"] = serde_json::Value::Null;
+        stored["appearance"]["sidebar_mode"] = "from_the_future".into();
+        stored["privacy"]["site_permissions"]["https://c.test"] = 5.into();
+        let sites = &mut stored["privacy"]["ad_blocker_exceptions"];
+        sites.as_array_mut().unwrap().insert(0, 5.into());
+        settings_store::set(&conn, "app_settings", &stored).unwrap();
+
+        let loaded = serde_json::to_value(load_settings(&conn)).unwrap();
+        assert_eq!(loaded, serde_json::to_value(&settings).unwrap());
+        // The stored copy is repaired too.
+        let stored = settings_store::get::<config::AppSettings>(&conn, "app_settings").unwrap();
+        assert_eq!(serde_json::to_value(stored).unwrap(), loaded);
     }
 }
 

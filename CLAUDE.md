@@ -171,7 +171,7 @@ Key `window.__neura` methods: `setState`, `setLayout`, `appendAiChunk`, `setUrl`
 
 ## Settings Persistence
 
-Settings saved via `SaveSettings{key, value}` → `handle_save_settings()` in `app.rs`. The full `AppSettings` struct is persisted as JSON under `app_settings`, and saves only write keys changed since this window last loaded them (`settings_saved`) so windows don't overwrite each other. Layout-affecting keys (`sidebar_mode`, `theme`, tab layout, etc.) return `SyncViews`.
+Settings saved via `SaveSettings{key, value}` → `handle_save_settings()` in `app.rs`. The full `AppSettings` struct is persisted as JSON under `app_settings`, and saves only write keys changed since this window last loaded them (`settings_saved`) so windows don't overwrite each other. The filters of the History page are not in it: they have their own `history_view` row (`SaveHistoryView`), which updates and sync leave alone. Layout-affecting keys (`sidebar_mode`, `theme`, tab layout, etc.) return `SyncViews`.
 
 ---
 
@@ -183,7 +183,9 @@ Settings saved via `SaveSettings{key, value}` → `handle_save_settings()` in `a
 4. Explorer reveal needs a single arg: `.arg(format!("/select,{}", path))`.
 5. Sidebar stuck open: fixed by content-page `sidebar_auto_close` IPC (see above).
 6. Clip halos must match the element's actual shadow variable, or the shadow is hard-cut.
-7. Wry injects `window.ipc` into every page. It must stay `configurable: true` (patched in `vendor/wry-0.38.2/src/webview2/mod.rs`): a non-configurable global turns any page script with a top-level `let/const/class ipc` into a SyntaxError (broke Google Docs). Always call it as `window.ipc`, never bare `ipc`. Test: `node --test scripts/test-ipc-bridge.cjs`.
+7. Settings reset after updates: a setting that came with the update was saved as `null`, so the next start could not read the copy and used defaults for everything. The account only restores synced settings, so Developer mode, beta, AI apps, privacy and downloads stayed lost. Read the stored copy with `AppSettings::from_stored`, which gives up only the unreadable value.
+8. Glass needs the page behind it: a `filter`, `backdrop-filter` or `opacity` on a parent hides it. Over a website the blur is a picture (`#popup-blur-stage`), so a new glass popup needs an entry in `_popupBlurRects`.
+9. Wry injects `window.ipc` into every page. It must stay `configurable: true` (patched in `vendor/wry-0.38.2/src/webview2/mod.rs`): a non-configurable global turns any page script with a top-level `let/const/class ipc` into a SyntaxError (broke Google Docs). Always call it as `window.ipc`, never bare `ipc`. Test: `node --test scripts/test-ipc-bridge.cjs`.
 
 ---
 

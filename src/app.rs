@@ -19,6 +19,7 @@ use crate::storage::{
 };
 use crate::ui::events::{AppEvent, ChromeCommand, PageTextEdit};
 
+const HISTORY_VIEW_KEY: &str = "history_view";
 const WEB_ERROR_UNKNOWN: i32 = 0;
 const WEB_ERROR_CONNECTION_ABORTED: i32 = 9;
 const WEB_ERROR_CANNOT_CONNECT: i32 = 12;
@@ -206,6 +207,8 @@ pub struct AppState {
     pub cached_history: Vec<repositories::HistoryEntry>,
     pub auth: Option<crate::cloud::AuthSession>,
     pub user_profile: Option<crate::cloud::UserProfile>,
+    /// The filters and sorting of the History page, saved in a row of their own.
+    pub history_view: repositories::HistoryView,
     /// Per-tab: (url, row_id) of the last history entry saved for the current page.
     /// Cleared on ContentLoadStart so the same URL can be re-saved after a reload/re-navigate.
     /// Used to deduplicate the multiple ContentMetadata events fired per page load and to
@@ -387,25 +390,21 @@ impl AppState {
     }
 
     fn adopt_settings(&mut self, merged: serde_json::Value) {
-        match serde_json::from_value::<AppSettings>(merged.clone()) {
-            Ok(mut settings) => {
-                migrate_retired_ai_model(&mut settings.ai);
-                self.settings = settings;
-                self.trust.lock().unwrap().https_only = self.settings.privacy.https_only;
-                self.settings_saved = merged;
-                // uBOL site exceptions come from the engine; a stale list here would overwrite other windows' exceptions.
-                self.ad_block_engine
-                    .set_enabled(self.settings.privacy.ad_blocker_enabled);
-                self.ad_block_engine
-                    .set_exceptions(self.settings.privacy.ad_blocker_exceptions.clone());
-            }
-            Err(err) => tracing::error!("settings: stored copy unreadable: {}", err),
-        }
+        self.settings = AppSettings::from_stored(&merged);
+        migrate_retired_ai_model(&mut self.settings.ai);
+        self.trust.lock().unwrap().https_only = self.settings.privacy.https_only;
+        self.settings_saved = merged;
+        // uBOL site exceptions come from the engine; a stale list here would overwrite other windows' exceptions.
+        self.ad_block_engine
+            .set_enabled(self.settings.privacy.ad_blocker_enabled);
+        self.ad_block_engine
+            .set_exceptions(self.settings.privacy.ad_blocker_exceptions.clone());
     }
 }
 
 /// `stored` with every value this window changed (`ours` differs from `base`) laid on top.
 /// Objects merge per key; anything else (numbers, strings, lists) is replaced whole.
+/// A key `stored` lacks, such as a setting that came with an update, is taken from `ours`.
 fn merge_setting_changes(
     base: &serde_json::Value,
     ours: &serde_json::Value,
@@ -418,11 +417,12 @@ fn merge_setting_changes(
     match (base, ours, stored) {
         (Value::Object(base), Value::Object(ours), Value::Object(mut stored)) => {
             for (key, value) in ours {
-                let merged = merge_setting_changes(
-                    base.get(key).unwrap_or(&Value::Null),
-                    value,
-                    stored.remove(key).unwrap_or(Value::Null),
-                );
+                let merged = match stored.remove(key) {
+                    Some(stored) => {
+                        merge_setting_changes(base.get(key).unwrap_or(&Value::Null), value, stored)
+                    }
+                    None => value.clone(),
+                };
                 stored.insert(key.clone(), merged);
             }
             Value::Object(stored)
@@ -457,6 +457,10 @@ impl AppState {
             repositories::list_bookmark_folders(&conn).unwrap_or_default();
         let bookmark_bar_order = cloud_merge::saved_bar_order(&conn).unwrap_or_default();
         let cached_history = repositories::list_history(&conn, 30).unwrap_or_default();
+        let history_view = settings_store::get(&conn, HISTORY_VIEW_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let omnibox = crate::browser::omnibox::load(&conn);
         let existing_seed = settings_store::get::<String>(&conn, "fingerprint_seed")
             .ok()
@@ -544,6 +548,7 @@ impl AppState {
             cached_bookmark_folders,
             bookmark_bar_order,
             cached_history,
+            history_view,
             auth: None,
             user_profile: None,
             history_last_saved: HashMap::new(),
@@ -1095,6 +1100,7 @@ impl AppState {
             bookmark_folders: &'a [repositories::BookmarkFolder],
             bar_order: &'a [crate::ui::events::BarOrderRef],
             history: &'a [repositories::HistoryEntry],
+            history_view: &'a repositories::HistoryView,
             downloads: Vec<&'a crate::browser::downloads::Download>,
             ai_key_status: CachedAiKeyStatus,
             ad_blocker_active: bool,
@@ -1161,6 +1167,7 @@ impl AppState {
             bookmark_folders: &self.cached_bookmark_folders,
             bar_order: &self.bookmark_bar_order,
             history: &self.cached_history,
+            history_view: &self.history_view,
             downloads: self.listed_downloads(),
             ai_key_status: self.cached_ai_key_status,
             ad_blocker_active,
@@ -2532,28 +2539,15 @@ pub fn handle_chrome_command(
             ));
             None
         }
-        ChromeCommand::GetHistoryPage { q, offset } => {
-            const PAGE: i64 = 100;
-            let mut entries =
-                repositories::list_history_page(&state.conn, &q, offset, PAGE).unwrap_or_default();
-            let has_more = entries.len() as i64 == PAGE;
-            if !entries.is_empty() {
-                let domains: Vec<String> = entries
-                    .iter()
-                    .map(|e| crate::utils::url::extract_domain(&e.url))
-                    .collect();
-                let favmap = repositories::favicons_for_domains(
-                    &state.conn,
-                    domains.iter().map(String::as_str),
-                );
-                for (e, domain) in entries.iter_mut().zip(domains.iter()) {
-                    e.favicon = favmap.get(&domain.to_ascii_lowercase()).cloned();
-                }
-            }
-            let json = serde_json::to_string(&entries).unwrap_or_else(|_| "[]".to_string());
+        ChromeCommand::GetHistoryPage {
+            query,
+            offset,
+            reply,
+            choices,
+        } => {
+            let page = history_page(state, &query, offset, &reply, choices).to_string();
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.setHistoryPage({}, {}, {})",
-                json, offset, has_more
+                "window.__neura && window.__neura.setHistoryPage({page})"
             ));
             None
         }
@@ -2598,14 +2592,16 @@ pub fn handle_chrome_command(
             None
         }
         ChromeCommand::RefreshTrends => None,
-        ChromeCommand::DeleteHistoryEntry { id } => {
-            delete_browsing_history_entry(state, id);
+        ChromeCommand::DeleteMatchingHistory { query } => {
+            delete_matching_browsing_history(state, &query);
             sync_history_after_delete(state, chrome);
             None
         }
-        ChromeCommand::DeleteHistoryDay { start, end } => {
-            delete_browsing_history_range(state, start, end);
-            sync_history_after_delete(state, chrome);
+        ChromeCommand::SaveHistoryView { view } => {
+            if let Err(error) = settings_store::set(&state.conn, HISTORY_VIEW_KEY, &view) {
+                tracing::warn!(target: "ventus::settings", %error, "history filters not saved");
+            }
+            state.history_view = view;
             None
         }
         ChromeCommand::OpenFile { path } => {
@@ -3263,31 +3259,89 @@ fn sync_history_after_delete(state: &AppState, chrome: &WebView) {
     );
 }
 
-fn delete_browsing_history_entry(state: &mut AppState, id: i64) {
-    let deleted = repositories::delete_history_entry(&state.conn, id)
-        .ok()
-        .flatten();
-    if let Some(url) = deleted {
-        crate::browser::omnibox::prune_learned_urls(&state.conn, &[url]);
-    }
+fn delete_matching_browsing_history(state: &mut AppState, query: &repositories::HistoryQuery) {
+    let deleted = match repositories::delete_matching_history(&state.conn, query) {
+        Ok(deleted) => deleted,
+        Err(error) => {
+            tracing::warn!(target: "ventus::history", %error, "history not deleted");
+            return;
+        }
+    };
+    let (ids, mut urls): (HashSet<i64>, Vec<String>) = deleted.into_iter().unzip();
+    urls.sort_unstable();
+    urls.dedup();
+    crate::browser::omnibox::prune_learned_urls(&state.conn, &urls);
     state
         .history_last_saved
-        .retain(|_, (_, row_id)| *row_id != id);
+        .retain(|_, (_, id)| !ids.contains(id));
     state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
 }
 
-fn delete_browsing_history_range(state: &mut AppState, start: i64, end: i64) {
-    let deleted = repositories::delete_history_range(&state.conn, start, end).unwrap_or_default();
-    let _ = cloud_merge::note_history_deleted(&state.conn, start, end);
-    crate::browser::omnibox::prune_learned_urls(&state.conn, &deleted);
-    if !deleted.is_empty() {
-        let deleted_set: std::collections::HashSet<&str> =
-            deleted.iter().map(String::as_str).collect();
-        state
-            .history_last_saved
-            .retain(|_, (url, _)| !deleted_set.contains(url.as_str()));
+/// What the History page and the history menu show, for `setHistoryPage` in chrome.html.
+fn history_page(
+    state: &AppState,
+    query: &repositories::HistoryQuery,
+    offset: i64,
+    reply: &str,
+    choices: bool,
+) -> serde_json::Value {
+    const PAGE: i64 = 100;
+    let mut items = repositories::list_history_page(&state.conn, query, offset, PAGE)
+        .unwrap_or_else(|error| {
+            tracing::warn!(target: "ventus::history", %error, "history not read");
+            Vec::new()
+        });
+    let domains: Vec<String> = items
+        .iter()
+        .map(|row| crate::utils::url::extract_domain(&row.entry.url))
+        .collect();
+    let icons = repositories::favicons_for_domains(&state.conn, domains.iter().map(String::as_str));
+    for (row, domain) in items.iter_mut().zip(&domains) {
+        row.entry.favicon = icons.get(&domain.to_ascii_lowercase()).cloned();
     }
-    state.cached_history = repositories::list_history(&state.conn, 30).unwrap_or_default();
+    let (total, visits) = match reply.starts_with("panel:") {
+        true => (0, 0),
+        false => repositories::count_history(&state.conn, query).unwrap_or_default(),
+    };
+    let mut page = serde_json::json!({
+        "reply": reply,
+        "offset": offset,
+        "has_more": offset + (items.len() as i64) < total,
+        "total": total,
+        "visits": visits,
+        "items": items,
+    });
+    if choices {
+        let (devices, sites) =
+            repositories::history_devices_and_sites(&state.conn).unwrap_or_default();
+        page["devices"] = history_devices(state, devices);
+        page["sites"] = serde_json::json!(sites);
+    }
+    page
+}
+
+/// This computer first, then every device with visits here or in the account.
+fn history_devices(state: &AppState, mut visits: Vec<(String, i64)>) -> serde_json::Value {
+    let mine = cloud_merge::device_id(&state.conn);
+    let names = cloud_merge::device_names(&state.conn);
+    let known = state.other_devices.iter().map(|device| &device.id);
+    for id in known.chain([&mine]) {
+        if !visits.iter().any(|(seen, _)| seen == id) {
+            visits.push((id.clone(), 0));
+        }
+    }
+    visits.sort_by_key(|(id, _)| *id != mine);
+    let devices = visits.into_iter().map(|(id, count)| {
+        let known = names.get(&id).cloned().unwrap_or_default();
+        serde_json::json!({
+            "this": id == mine,
+            "name": known.name,
+            "platform": known.platform,
+            "visits": count,
+            "id": id,
+        })
+    });
+    devices.collect()
 }
 
 fn clear_native_nav(state: &mut AppState, tab_id: &str) {
@@ -6319,6 +6373,7 @@ pub fn handle_app_event_inner(
                                         workspace_id: None,
                                         visited_at: chrono::Utc::now().timestamp_millis(),
                                         favicon: None,
+                                        device: String::new(),
                                     },
                                 );
                                 state.cached_history.truncate(30);
@@ -7086,6 +7141,9 @@ fn apply_synced(
             let devices = cloud_merge::other_devices(&state.conn, &data);
             if state.settings.sync.history {
                 apply_synced_history(state, &cloud_merge::visits_of(&devices));
+            }
+            if let Err(error) = cloud_merge::remember_devices(&state.conn, &devices) {
+                tracing::warn!(target: "ventus::sync", %error, "device names not saved");
             }
             state.other_devices = devices;
             state.push_devices(chrome);
@@ -8642,6 +8700,34 @@ mod held_content_tests {
     }
 
     #[test]
+    fn the_first_save_after_an_update_keeps_every_setting() {
+        let mut state = test_state();
+        state.settings.beta_channel = true;
+        state.settings.dev.enabled = true;
+        // What an older version stored: it did not know these settings yet.
+        let mut old = serde_json::to_value(&state.settings).unwrap();
+        old.as_object_mut().unwrap().remove("sync");
+        old["ai"].as_object_mut().unwrap().remove("outside");
+        old["dev"].as_object_mut().unwrap().remove("opaque_chrome");
+        super::settings_store::set(&state.conn, "app_settings", &old).unwrap();
+        state.settings_saved = serde_json::to_value(&state.settings).unwrap();
+
+        state.settings.ai.allow_browser_actions = !state.settings.ai.allow_browser_actions;
+        state.settings.dev.verbose_logging = true;
+        state.save_settings();
+
+        let next_start =
+            super::settings_store::get::<crate::config::AppSettings>(&state.conn, "app_settings")
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&next_start).unwrap(),
+            serde_json::to_value(&state.settings).unwrap()
+        );
+        assert!(next_start.beta_channel && next_start.dev.enabled);
+    }
+
+    #[test]
     fn a_tab_layout_from_another_window_unpins_the_sidebar() {
         let mut state = test_state();
         state.save_settings();
@@ -9048,6 +9134,52 @@ mod held_content_tests {
         }
     }
 
+    /// What the page sends and what it gets back.
+    #[test]
+    fn history_page_lists_this_computer_first_and_keeps_its_filters() {
+        use crate::storage::{cloud_merge, repositories::*, settings_store};
+        let mut state = test_state();
+        add_history(&state.conn, "https://www.one.test/a", "One", None).unwrap();
+        state
+            .conn
+            .execute(
+                "INSERT INTO history(url, title, visited_at, device) VALUES('https://two.test/', 'Two', 5, 'phone')",
+                [],
+            )
+            .unwrap();
+        settings_store::set(
+            &state.conn,
+            "device_names",
+            &serde_json::json!({"phone": {"name": "Pixel", "platform": "android"}}),
+        )
+        .unwrap();
+        let ask: crate::ui::events::ChromeCommand = serde_json::from_str(
+            r#"{"cmd":"get_history_page","reply":"page:1","offset":0,"choices":true,
+                "query":{"q":"","start":null,"end":null,"view":{"device":"phone","sort":"newest"}}}"#,
+        )
+        .unwrap();
+        let crate::ui::events::ChromeCommand::GetHistoryPage { query, .. } = ask else {
+            panic!("another command");
+        };
+        let page = super::history_page(&state, &query, 0, "page:1", true);
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["title"], "Two");
+        assert_eq!(page["items"][0]["device"], "phone");
+        let devices = page["devices"].as_array().unwrap();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0]["id"], cloud_merge::device_id(&state.conn));
+        assert_eq!(
+            (&devices[0]["this"], &devices[0]["visits"]),
+            (&true.into(), &1.into())
+        );
+        assert_eq!(devices[1]["name"], "Pixel");
+        assert!(page["sites"].to_string().contains(r#"["one.test",1]"#));
+
+        super::delete_matching_browsing_history(&mut state, &query);
+        assert_eq!(state.cached_history.len(), 1);
+        assert_eq!(state.cached_history[0].title, "One");
+    }
+
     #[test]
     fn stale_nav_id_matches_zero_or_mismatched_tracked_nav() {
         let mut state = test_state();
@@ -9115,6 +9247,7 @@ mod held_content_tests {
                 workspace_id: None,
                 visited_at: 1,
                 favicon: None,
+                device: String::new(),
             },
         );
 
@@ -9657,7 +9790,11 @@ mod held_content_tests {
             &[],
         ));
 
-        super::delete_browsing_history_entry(&mut state, alpha_id);
+        let query = crate::storage::repositories::HistoryQuery {
+            ids: Some(vec![alpha_id]),
+            ..Default::default()
+        };
+        super::delete_matching_browsing_history(&mut state, &query);
         let alpha_items =
             crate::browser::omnibox::suggest(&state.conn, &state.omnibox, "al", &[], 8);
         assert!(!alpha_items.iter().any(|i| i.url.contains("alpha.example")));

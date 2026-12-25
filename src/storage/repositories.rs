@@ -1,5 +1,5 @@
 use super::cloud_merge::{
-    bar_order, bookmark_key, bookmarks_json, note_history_deleted, note_order_changed,
+    bar_order, bookmark_key, bookmarks_json, device_id, note_history_deleted, note_order_changed,
     save_bar_order, saved_bar_order,
 };
 use crate::browser::{
@@ -805,8 +805,12 @@ pub struct HistoryEntry {
     pub visited_at: i64,
     #[serde(default)]
     pub favicon: Option<String>,
+    /// The device it was visited on. Empty: not recorded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device: String,
 }
 
+/// How many visits travel through the account. This computer keeps all of its own.
 pub const HISTORY_LIMIT: i64 = 1000;
 
 pub fn add_history(
@@ -817,8 +821,8 @@ pub fn add_history(
 ) -> Result<i64> {
     let now = chrono::Utc::now().timestamp_millis();
     conn.execute(
-        "INSERT INTO history(url, title, workspace_id, visited_at) VALUES(?1,?2,?3,?4)",
-        params![url, title, workspace_id, now],
+        "INSERT INTO history(url, title, workspace_id, visited_at, device) VALUES(?1,?2,?3,?4,?5)",
+        params![url, title, workspace_id, now, device_id(conn)],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -955,53 +959,191 @@ pub fn all_favicons(conn: &Connection) -> Result<std::collections::HashMap<Strin
     Ok(map)
 }
 
+/// How the History page is filtered and sorted. It is saved as it is, so every field has a default
+/// and an unknown word means the default too.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HistoryView {
+    /// "today", "yesterday", "week", "month" or "custom". Anything else is all time.
+    pub range: String,
+    /// The first and last day of a custom range, as YYYY-MM-DD.
+    pub from: String,
+    pub to: String,
+    /// None: every device. Empty: visits without a recorded device.
+    pub device: Option<String>,
+    pub site: String,
+    /// "oldest" or "visits". Anything else is newest first.
+    pub sort: String,
+}
+
+/// Which visits to show or delete. `start` up to but not including `end` is what `view.range` means
+/// in the person's time zone, which only the page knows.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HistoryQuery {
+    pub q: String,
+    pub view: HistoryView,
+    pub start: Option<i64>,
+    pub end: Option<i64>,
+    /// Only these visits, or only these pages. None: no such limit.
+    pub ids: Option<Vec<i64>>,
+    pub urls: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct HistoryRow {
+    #[serde(flatten)]
+    pub entry: HistoryEntry,
+    /// How many of the matching visits this row stands for.
+    pub visits: i64,
+}
+
+/// Takes the values of `HistoryQuery::values` in that order.
+const HISTORY_MATCHES: &str = "visited_at >= ?1 AND visited_at < ?2
+    AND url NOT LIKE 'neura://%' AND url NOT LIKE 'about:%'
+    AND (?3 IS NULL OR device = ?3)
+    AND (?4 = '' OR site_of(url) = ?4)
+    AND (?5 IS NULL OR id IN (SELECT value FROM json_each(?5)))
+    AND (?6 IS NULL OR url IN (SELECT value FROM json_each(?6)))
+    AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE instr(lower(title || ' ' || url), value) = 0)";
+
+impl HistoryQuery {
+    fn values(&self) -> [rusqlite::types::Value; 7] {
+        // Every word has to be somewhere in the title or the address.
+        let words: Vec<String> = self
+            .q
+            .split_whitespace()
+            .map(str::to_ascii_lowercase)
+            .collect();
+        [
+            self.start.unwrap_or(i64::MIN).into(),
+            self.end.unwrap_or(i64::MAX).into(),
+            self.view.device.clone().into(),
+            self.view.site.clone().into(),
+            self.ids.as_ref().map(|ids| json(ids)).into(),
+            self.urls.as_ref().map(|urls| json(urls)).into(),
+            json(&words).into(),
+        ]
+    }
+
+    /// Whether only the time decides.
+    fn is_span(&self) -> bool {
+        let view = &self.view;
+        self.q.trim().is_empty()
+            && view.device.is_none()
+            && view.site.is_empty()
+            && self.ids.is_none()
+            && self.urls.is_none()
+    }
+}
+
+fn json<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "[]".into())
+}
+
+fn history_entry(row: &rusqlite::Row) -> rusqlite::Result<HistoryEntry> {
+    Ok(HistoryEntry {
+        id: row.get(0)?,
+        url: row.get(1)?,
+        title: row.get(2)?,
+        workspace_id: row.get(3)?,
+        visited_at: row.get(4)?,
+        device: row.get(5)?,
+        favicon: None,
+    })
+}
+
 pub fn list_history_page(
     conn: &Connection,
-    q: &str,
+    query: &HistoryQuery,
     offset: i64,
     limit: i64,
-) -> Result<Vec<HistoryEntry>> {
-    let trimmed = q.trim();
-    if trimmed.is_empty() {
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, url, title, workspace_id, visited_at FROM history
-             WHERE url NOT LIKE 'neura://%'
-               AND url NOT LIKE 'about:%'
-             ORDER BY visited_at DESC
-             LIMIT ?1 OFFSET ?2",
-        )?;
-        let rows = stmt.query_map(params![limit, offset], |row| {
-            Ok(HistoryEntry {
-                id: row.get(0)?,
-                url: row.get(1)?,
-                title: row.get(2)?,
-                workspace_id: row.get(3)?,
-                visited_at: row.get(4)?,
-                favicon: None,
-            })
-        })?;
-        return Ok(rows.collect::<rusqlite::Result<_>>()?);
-    }
-    let pattern = format!("%{}%", trimmed);
-    let mut stmt = conn.prepare_cached(
-        "SELECT id, url, title, workspace_id, visited_at FROM history
-         WHERE (url LIKE ?1 OR title LIKE ?1)
-           AND url NOT LIKE 'neura://%'
-           AND url NOT LIKE 'about:%'
-         ORDER BY visited_at DESC
-         LIMIT ?2 OFFSET ?3",
-    )?;
-    let rows = stmt.query_map(params![pattern, limit, offset], |row| {
-        Ok(HistoryEntry {
-            id: row.get(0)?,
-            url: row.get(1)?,
-            title: row.get(2)?,
-            workspace_id: row.get(3)?,
-            visited_at: row.get(4)?,
-            favicon: None,
+) -> Result<Vec<HistoryRow>> {
+    let (at, visits, rest) = match query.view.sort.as_str() {
+        // The other columns come from the row with the newest visit.
+        "visits" => (
+            "MAX(visited_at)",
+            "COUNT(*)",
+            "GROUP BY url ORDER BY COUNT(*) DESC, MAX(visited_at) DESC",
+        ),
+        "oldest" => ("visited_at", "1", "ORDER BY visited_at, id"),
+        _ => ("visited_at", "1", "ORDER BY visited_at DESC, id DESC"),
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, url, title, workspace_id, {at}, device, {visits} FROM history
+         WHERE {HISTORY_MATCHES} {rest} LIMIT {limit} OFFSET {offset}"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(query.values()), |row| {
+        Ok(HistoryRow {
+            entry: history_entry(row)?,
+            visits: row.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How many rows `list_history_page` has in all, and how many visits they stand for.
+pub fn count_history(conn: &Connection, query: &HistoryQuery) -> Result<(i64, i64)> {
+    let rows = match query.view.sort.as_str() {
+        "visits" => "COUNT(DISTINCT url)",
+        _ => "COUNT(*)",
+    };
+    let sql = format!("SELECT {rows}, COUNT(*) FROM history WHERE {HISTORY_MATCHES}");
+    let counts = conn
+        .prepare_cached(&sql)?
+        .query_row(rusqlite::params_from_iter(query.values()), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    Ok(counts)
+}
+
+/// Every device and the most visited sites, each with its number of visits.
+pub fn history_devices_and_sites(
+    conn: &Connection,
+) -> Result<(Vec<(String, i64)>, Vec<(String, i64)>)> {
+    let list = |column: &str, order: &str| -> Result<Vec<(String, i64)>> {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {column}, COUNT(*) FROM history
+             WHERE url NOT LIKE 'neura://%' AND url NOT LIKE 'about:%'
+             GROUP BY 1 ORDER BY {order} DESC LIMIT 100"
+        ))?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    let mut sites = list("site_of(url)", "COUNT(*)")?;
+    // Files on this computer have none.
+    sites.retain(|(site, _)| !site.is_empty());
+    Ok((list("device", "MAX(visited_at)")?, sites))
+}
+
+/// Deletes what the query matches, here and in the account. Returns the ids and the addresses.
+/// A query without any limit deletes nothing: `clear_history` is for that.
+pub fn delete_matching_history(
+    conn: &Connection,
+    query: &HistoryQuery,
+) -> Result<Vec<(i64, String)>> {
+    if query.is_span() && query.start.is_none() && query.end.is_none() {
+        return Ok(Vec::new());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let deleted: Vec<(i64, String, i64)> = tx
+        .prepare_cached(&format!(
+            "DELETE FROM history WHERE {HISTORY_MATCHES} RETURNING id, url, visited_at"
+        ))?
+        .query_map(rusqlite::params_from_iter(query.values()), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if query.is_span() {
+        // One marker for the whole time, which also covers visits that have not arrived here yet.
+        note_history_deleted(&tx, query.start.unwrap_or(0), query.end.unwrap_or(i64::MAX))?;
+    } else {
+        for (_, _, at) in &deleted {
+            note_history_deleted(&tx, *at, at + 1)?;
+        }
+    }
+    tx.commit()?;
+    Ok(deleted.into_iter().map(|(id, url, _)| (id, url)).collect())
 }
 
 pub fn delete_history_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<String>> {
@@ -1029,36 +1171,9 @@ pub fn update_history_title(conn: &Connection, id: i64, title: &str) -> Result<(
 
 pub fn list_history(conn: &Connection, limit: usize) -> Result<Vec<HistoryEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT id, url, title, workspace_id, visited_at FROM history ORDER BY visited_at DESC LIMIT ?1"
+        "SELECT id, url, title, workspace_id, visited_at, device FROM history ORDER BY visited_at DESC LIMIT ?1"
     )?;
-    let rows = stmt.query_map([limit as i64], |row| {
-        Ok(HistoryEntry {
-            id: row.get(0)?,
-            url: row.get(1)?,
-            title: row.get(2)?,
-            workspace_id: row.get(3)?,
-            visited_at: row.get(4)?,
-            favicon: None,
-        })
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-pub fn search_history(conn: &Connection, q: &str) -> Result<Vec<HistoryEntry>> {
-    let pattern = format!("%{}%", q);
-    let mut stmt = conn.prepare(
-        "SELECT id, url, title, workspace_id, visited_at FROM history WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY visited_at DESC LIMIT 50"
-    )?;
-    let rows = stmt.query_map([&pattern], |row| {
-        Ok(HistoryEntry {
-            id: row.get(0)?,
-            url: row.get(1)?,
-            title: row.get(2)?,
-            workspace_id: row.get(3)?,
-            visited_at: row.get(4)?,
-            favicon: None,
-        })
-    })?;
+    let rows = stmt.query_map([limit as i64], history_entry)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1073,7 +1188,7 @@ pub fn search_history_frecency(
         let mut stmt = conn.prepare_cached(
             "SELECT MAX(id), url,
                     COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
-                    NULL, MAX(visited_at)
+                    NULL, MAX(visited_at), ''
              FROM history
              WHERE url NOT LIKE 'neura://%'
                AND url NOT LIKE 'about:%'
@@ -1081,23 +1196,14 @@ pub fn search_history_frecency(
              ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
              LIMIT ?1",
         )?;
-        let rows = stmt.query_map([limit as i64], |row| {
-            Ok(HistoryEntry {
-                id: row.get(0)?,
-                url: row.get(1)?,
-                title: row.get(2)?,
-                workspace_id: row.get(3)?,
-                visited_at: row.get(4)?,
-                favicon: None,
-            })
-        })?;
+        let rows = stmt.query_map([limit as i64], history_entry)?;
         return Ok(rows.collect::<rusqlite::Result<_>>()?);
     }
     let pattern = format!("%{}%", q);
     let mut stmt = conn.prepare_cached(
         "SELECT MAX(id), url,
                 COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
-                NULL, MAX(visited_at)
+                NULL, MAX(visited_at), ''
          FROM history
          WHERE (url LIKE ?1 OR title LIKE ?1)
            AND url NOT LIKE 'neura://%'
@@ -1106,16 +1212,7 @@ pub fn search_history_frecency(
          ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
          LIMIT ?2",
     )?;
-    let rows = stmt.query_map(rusqlite::params![pattern, limit as i64], |row| {
-        Ok(HistoryEntry {
-            id: row.get(0)?,
-            url: row.get(1)?,
-            title: row.get(2)?,
-            workspace_id: row.get(3)?,
-            visited_at: row.get(4)?,
-            favicon: None,
-        })
-    })?;
+    let rows = stmt.query_map(rusqlite::params![pattern, limit as i64], history_entry)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1245,21 +1342,6 @@ pub fn history_stats(conn: &Connection, url: &str) -> Result<Option<HistoryCandi
 pub fn clear_history(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM history", [])?;
     note_history_deleted(conn, 0, i64::MAX)
-}
-
-pub fn delete_history_entry(conn: &Connection, id: i64) -> Result<Option<String>> {
-    let deleted: Option<(String, i64)> = conn
-        .query_row(
-            "DELETE FROM history WHERE id = ?1 RETURNING url, visited_at",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((url, at)) = deleted else {
-        return Ok(None);
-    };
-    note_history_deleted(conn, at, at + 1)?;
-    Ok(Some(url))
 }
 
 fn download_status_to_str(status: &DownloadStatus) -> &'static str {
@@ -1464,6 +1546,81 @@ pub fn set_default_search_engine(conn: &Connection, id: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::storage::{database, migrations};
+
+    fn titles(conn: &Connection, query: &HistoryQuery) -> String {
+        let rows = list_history_page(conn, query, 0, 100).unwrap();
+        assert_eq!(count_history(conn, query).unwrap().0, rows.len() as i64);
+        rows.into_iter().map(|row| row.entry.title).collect()
+    }
+
+    #[test]
+    fn history_filters_work_alone_and_together() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        for (title, url, at, device) in [
+            ("A", "https://www.shop.test/red-shoes", 10, "pc"),
+            ("B", "https://shop.test/blue_shoes", 20, "phone"),
+            ("C", "https://news.test/100%25", 30, "phone"),
+            ("D", "https://m.shop.test/red", 40, ""),
+            ("A", "https://www.shop.test/red-shoes", 50, "phone"),
+            ("X", "neura://settings", 60, "pc"),
+        ] {
+            conn.execute(
+                "INSERT INTO history(url, title, visited_at, device) VALUES(?1,?2,?3,?4)",
+                params![url, title, at, device],
+            )
+            .unwrap();
+        }
+        let all = HistoryQuery::default();
+        let with = |change: &dyn Fn(&mut HistoryQuery)| {
+            let mut query = all.clone();
+            change(&mut query);
+            query
+        };
+        let sorted = |sort: &str| with(&|q| q.view.sort = sort.into());
+        assert_eq!(titles(&conn, &all), "ADCBA");
+        assert_eq!(titles(&conn, &sorted("a newer word")), "ADCBA");
+        assert_eq!(titles(&conn, &sorted("oldest")), "ABCDA");
+        assert_eq!(titles(&conn, &sorted("visits")), "ADCB");
+        let top = &list_history_page(&conn, &sorted("visits"), 0, 1).unwrap()[0];
+        assert_eq!((top.visits, top.entry.visited_at), (2, 50));
+
+        let find = |words: &str| with(&|q| q.q = words.into());
+        assert_eq!(titles(&conn, &find("SHOES  shop")), "ABA");
+        assert_eq!(titles(&conn, &find("%")), "C");
+        assert_eq!(titles(&conn, &find("e_s")), "B");
+        let device = |id: &str| with(&|q| q.view.device = Some(id.into()));
+        assert_eq!(titles(&conn, &device("phone")), "ACB");
+        assert_eq!(titles(&conn, &device("")), "D");
+        let site = with(&|q| q.view.site = "shop.test".into());
+        assert_eq!(titles(&conn, &site), "ABA");
+        let some = with(&|q| {
+            q.view = HistoryView {
+                device: Some("phone".into()),
+                ..site.view.clone()
+            };
+            (q.start, q.end) = (Some(20), Some(50));
+        });
+        assert_eq!(titles(&conn, &some), "B");
+
+        // Deleting takes only what is shown, and one marker covers a plain time span.
+        assert!(delete_matching_history(&conn, &all).unwrap().is_empty());
+        let none = with(&|q| q.ids = Some(vec![]));
+        assert!(delete_matching_history(&conn, &none).unwrap().is_empty());
+        assert_eq!(delete_matching_history(&conn, &some).unwrap().len(), 1);
+        assert_eq!(titles(&conn, &all), "ADCA");
+        let day = with(&|q| (q.start, q.end) = (Some(25), Some(45)));
+        assert_eq!(delete_matching_history(&conn, &day).unwrap().len(), 2);
+        let page = with(&|q| q.urls = Some(vec!["https://www.shop.test/red-shoes".into()]));
+        assert_eq!(delete_matching_history(&conn, &page).unwrap().len(), 2);
+        assert_eq!(titles(&conn, &all), "");
+        let mut stmt = conn
+            .prepare("SELECT start_ms, end_ms FROM history_deletions ORDER BY 1")
+            .unwrap();
+        let marks = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let marks: Vec<(i64, i64)> = marks.map(|m| m.unwrap()).collect();
+        assert_eq!(marks, [(10, 11), (20, 21), (25, 45), (50, 51)]);
+    }
 
     #[test]
     fn save_session_writes_workspace_table_read_at_startup() {

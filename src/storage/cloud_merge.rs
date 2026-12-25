@@ -17,7 +17,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 
 const BAR_KEY: &str = "bookmark_bar_order";
 const BAR_TIME_KEY: &str = "bookmark_bar_order_at";
@@ -37,7 +37,10 @@ const LONGEST_TITLE: usize = 200;
 const LONGEST_URL: usize = 2000;
 const FORGET_DEVICE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const RESTATE_MS: i64 = 24 * 60 * 60 * 1000;
-const MAX_HISTORY_DELETIONS: usize = 500;
+/// About 70 bytes each, so they fit in the record beside the visits. chrome.html warns past this.
+const MAX_HISTORY_DELETIONS: usize = 4000;
+const DEVICE_NAMES_KEY: &str = "device_names";
+const LONGEST_DEVICE_ID: usize = 64;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -335,8 +338,15 @@ impl History {
     fn parse(json: &str) -> Self {
         let v: Value = serde_json::from_str(json).unwrap_or_default();
         let span = |line: &Value| Some((line["visited_at"].as_i64()?, line["until"].as_i64()?));
+        let mut entries: Vec<HistoryEntry> = list(&v);
+        for e in entries
+            .iter_mut()
+            .filter(|e| e.device.len() > LONGEST_DEVICE_ID)
+        {
+            e.device.clear();
+        }
         Self {
-            entries: list(&v),
+            entries,
             deleted: v
                 .as_array()
                 .into_iter()
@@ -375,17 +385,28 @@ impl History {
         self.deleted
             .extend(theirs.map(|(from, until)| (from, until.min(now + 1))));
         self.deleted = join_spans(std::mem::take(&mut self.deleted));
-        let mut seen: HashSet<(String, i64)> = self
-            .entries
-            .iter()
-            .map(|e| (e.url.clone(), e.visited_at))
-            .collect();
-        self.entries.extend(
-            other
-                .entries
-                .into_iter()
-                .filter(|e| is_valid_url(&e.url) && seen.insert((e.url.clone(), e.visited_at))),
-        );
+        let mut seen: HashMap<(String, i64), usize> = HashMap::new();
+        for (at, e) in self.entries.iter().enumerate() {
+            seen.entry((e.url.clone(), e.visited_at)).or_insert(at);
+        }
+        for e in other.entries {
+            if !is_valid_url(&e.url) {
+                continue;
+            }
+            match seen.entry((e.url.clone(), e.visited_at)) {
+                // An older Ventus saves the history without the devices.
+                Entry::Occupied(at) => {
+                    let mine = &mut self.entries[*at.get()];
+                    if mine.device.is_empty() {
+                        mine.device = e.device;
+                    }
+                }
+                Entry::Vacant(new) => {
+                    new.insert(self.entries.len());
+                    self.entries.push(e);
+                }
+            }
+        }
         let deleted = &self.deleted;
         self.entries.retain(|e| {
             let gone = |(from, until): &Span| (*from..*until).contains(&e.visited_at);
@@ -472,9 +493,9 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
     // All in one transaction: a commit per row froze the window for seconds.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let entries = repositories::list_history(&tx, HISTORY_LIMIT as usize)?;
-    let known: HashSet<(String, i64)> = entries
+    let known: HashMap<(String, i64), String> = entries
         .iter()
-        .map(|e| (e.url.clone(), e.visited_at))
+        .map(|e| ((e.url.clone(), e.visited_at), e.device.clone()))
         .collect();
     let mut merged = History {
         entries,
@@ -492,18 +513,21 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
     }
     let mut inserted = 0;
     for e in merged.entries.iter().take(HISTORY_LIMIT as usize) {
-        if known.contains(&(e.url.clone(), e.visited_at)) {
+        if let Some(device) = known.get(&(e.url.clone(), e.visited_at)) {
+            if *device != e.device {
+                tx.execute(
+                    "UPDATE history SET device = ?1 WHERE url = ?2 AND visited_at = ?3 AND device = ''",
+                    params![e.device, e.url, e.visited_at],
+                )?;
+            }
             continue;
         }
+        // `known` ends at the newest 1,000. This computer can have the visit further back.
         inserted += tx.execute(
-            "INSERT INTO history(url, title, workspace_id, visited_at, synced) VALUES(?1,?2,?3,?4,1)",
-            params![e.url, e.title, e.workspace_id, e.visited_at],
-        )?;
-    }
-    if inserted > 0 {
-        tx.execute(
-            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY visited_at DESC LIMIT ?1)",
-            [HISTORY_LIMIT],
+            "INSERT INTO history(url, title, workspace_id, visited_at, device, synced)
+             SELECT ?1,?2,?3,?4,?5,1
+             WHERE NOT EXISTS (SELECT 1 FROM history WHERE url = ?1 AND visited_at = ?4)",
+            params![e.url, e.title, e.workspace_id, e.visited_at, e.device],
         )?;
     }
     tx.commit()?;
@@ -569,10 +593,43 @@ pub fn other_devices(conn: &Connection, cloud: &str) -> Vec<Device> {
 
 /// The visits that came with the other devices' tabs, in the form `apply_history` reads.
 pub fn visits_of(devices: &[Device]) -> String {
-    let visits = devices.iter().flat_map(|device| &device.visits);
-    let lines = visits
-        .map(|v| json!({"id": 0, "url": v.url, "title": v.title, "visited_at": v.visited_at}));
+    let visits = devices
+        .iter()
+        .flat_map(|device| device.visits.iter().map(move |visit| (device, visit)));
+    let lines = visits.map(|(device, v)| {
+        json!({"id": 0, "url": v.url, "title": v.title, "visited_at": v.visited_at, "device": device.id})
+    });
     Value::from_iter(lines).to_string()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceName {
+    pub name: String,
+    pub platform: String,
+}
+
+/// The names of the other devices, by id. The account forgets a device after a while, but its visits
+/// stay in the history.
+pub fn device_names(conn: &Connection) -> BTreeMap<String, DeviceName> {
+    settings_store::get(conn, DEVICE_NAMES_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+pub fn remember_devices(conn: &Connection, devices: &[Device]) -> Result<()> {
+    let mut names = device_names(conn);
+    let before = names.clone();
+    for device in devices {
+        let name = device.name.chars().take(LONGEST_TITLE).collect();
+        let platform = device.platform.chars().take(LONGEST_DEVICE_ID).collect();
+        names.insert(device.id.clone(), DeviceName { name, platform });
+    }
+    if names != before {
+        settings_store::set(conn, DEVICE_NAMES_KEY, &names)?;
+    }
+    Ok(())
 }
 
 pub fn device_id(conn: &Connection) -> String {
@@ -1051,8 +1108,8 @@ mod tests {
         b.visit("https://b.test/", now - 1000);
         let one = list_history(&a.0, 9).unwrap()[1].id;
         assert_eq!(
-            delete_history_entry(&a.0, one).unwrap().as_deref(),
-            Some("https://one.test/")
+            delete_matching_history(&a.0, &only(one)).unwrap(),
+            [(one, "https://one.test/".to_string())]
         );
         a.upload(&mut c);
         assert!(!c.1.contains("one.test"));
@@ -1217,6 +1274,100 @@ mod tests {
         assert!(merge_tabs(&device_json(&a.0, "PC", None, false, false), &gone).is_none());
     }
 
+    fn only(id: i64) -> HistoryQuery {
+        HistoryQuery {
+            ids: Some(vec![id]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_deletion_in_a_long_history_neither_repeats_nor_returns_visits() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        for n in 0..HISTORY_LIMIT + 500 {
+            for device in [&a, &b] {
+                device.visit(&format!("https://a.test/{n}"), 1000 + n);
+            }
+        }
+        a.sync(&mut c);
+        b.sync(&mut c);
+        for at in [5, 700, 1300] {
+            let id = list_history(&b.0, 9999).unwrap()[at].id;
+            delete_matching_history(&b.0, &only(id)).unwrap();
+        }
+        for _ in 0..2 {
+            b.sync(&mut c);
+            a.sync(&mut c);
+        }
+        for device in [&a, &b] {
+            let all = list_history(&device.0, 9999).unwrap();
+            let once: HashSet<i64> = all.iter().map(|e| e.visited_at).collect();
+            assert_eq!(all.len() as i64, HISTORY_LIMIT + 497);
+            assert_eq!(once.len(), all.len());
+        }
+    }
+
+    fn devices(d: &Device) -> Vec<(String, String)> {
+        let all = list_history(&d.0, 100).unwrap().into_iter();
+        all.map(|e| (e.title, e.device)).collect()
+    }
+
+    #[test]
+    fn a_visit_keeps_its_device_everywhere() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let (a_id, b_id) = (device_id(&a.0), device_id(&b.0));
+        add_history(&a.0, "https://a.test/", "A", None).unwrap();
+        a.sync(&mut c);
+        wait();
+        add_history(&b.0, "https://b.test/", "B", None).unwrap();
+        b.sync(&mut c);
+        a.sync(&mut c);
+        let both = [("B", &b_id), ("A", &a_id)].map(|(t, d)| (t.to_string(), d.clone()));
+        assert_eq!(devices(&a), both);
+        assert_eq!(devices(&b), both);
+
+        // An older Ventus saves the history without the devices. Nothing is lost here, and a new
+        // device learns them from the next upload or from the visits that come with the tabs.
+        let mut stripped: Value = serde_json::from_str(&c.1).unwrap();
+        for line in stripped.as_array_mut().unwrap() {
+            line.as_object_mut().unwrap().remove("device");
+        }
+        c.1 = stripped.to_string();
+        assert!(
+            merge_history(&history_json(&a.0).unwrap(), &c.1).is_none(),
+            "not worth an upload, or old and new versions would answer each other"
+        );
+        a.sync(&mut c);
+        assert_eq!(devices(&a), both);
+        let new = Device::new();
+        apply_history(&new.0, &c.1).unwrap();
+        assert!(devices(&new).iter().all(|(_, device)| device.is_empty()));
+        let tabs = merge_tabs(&device_json(&a.0, "PC", None, true, false), "").unwrap();
+        let seen = other_devices(&new.0, &tabs);
+        apply_history(&new.0, &visits_of(&seen)).unwrap();
+        assert_eq!(devices(&new)[1], both[1]);
+
+        // The name stays known after the device left the account.
+        remember_devices(&new.0, &seen).unwrap();
+        remember_devices(&new.0, &[]).unwrap();
+        assert_eq!(device_names(&new.0)[&a_id].name, "PC");
+    }
+
+    #[test]
+    fn sync_does_not_shorten_the_history_of_this_computer() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        for n in 0..HISTORY_LIMIT + 200 {
+            a.visit(&format!("https://a.test/{n}"), 1000 + n);
+        }
+        b.visit("https://b.test/", 5000);
+        b.upload(&mut c);
+        for _ in 0..2 {
+            a.sync(&mut c);
+            let all = list_history(&a.0, 9999).unwrap();
+            assert_eq!(all.len() as i64, HISTORY_LIMIT + 201);
+        }
+    }
+
     #[test]
     fn tabs_from_the_cloud_are_web_pages_only() {
         let a = Device::new();
@@ -1240,7 +1391,7 @@ mod tests {
             join_spans(vec![(5, 9), (1, 3), (3, 4), (6, 7), (8, 8)]),
             [(1, 4), (5, 9)]
         );
-        let mut many: Vec<Span> = (0..600).map(|n| (1000 + n * 2, 1001 + n * 2)).collect();
+        let mut many: Vec<Span> = (0..4100).map(|n| (1000 + n * 2, 1001 + n * 2)).collect();
         many.push((0, 900));
         let kept = join_spans(many);
         assert_eq!(kept.len(), MAX_HISTORY_DELETIONS);

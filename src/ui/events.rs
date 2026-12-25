@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cloud::{AuthSession, UserProfile};
+use crate::storage::repositories::{HistoryQuery, HistoryView};
 
 fn default_corner_alpha() -> u8 {
     255
@@ -405,8 +406,16 @@ pub enum ChromeCommand {
         q: String,
     },
     GetHistoryPage {
-        q: String,
+        query: HistoryQuery,
         offset: i64,
+        /// Comes back with the answer, so the page can tell which question it belongs to.
+        reply: String,
+        /// Also send the devices and sites to choose from.
+        #[serde(default)]
+        choices: bool,
+    },
+    SaveHistoryView {
+        view: HistoryView,
     },
     OmniboxSuggest {
         q: String,
@@ -439,12 +448,8 @@ pub enum ChromeCommand {
         q: String,
     },
     RefreshTrends,
-    DeleteHistoryEntry {
-        id: i64,
-    },
-    DeleteHistoryDay {
-        start: i64,
-        end: i64,
+    DeleteMatchingHistory {
+        query: HistoryQuery,
     },
     PwdSaveConfirm,
     PwdSaveDismiss,
@@ -807,9 +812,9 @@ impl ChromeCommand {
             ChromeCommand::OmniboxPick { .. } => Some("omnibox_pick"),
             ChromeCommand::OmniboxSetPref { .. } => Some("omnibox_set_pref"),
             ChromeCommand::RefreshTrends => Some("refresh_trends"),
-            ChromeCommand::DeleteHistoryEntry { .. } => Some("delete_history_entry"),
             ChromeCommand::GetHistoryPage { .. } => Some("get_history_page"),
-            ChromeCommand::DeleteHistoryDay { .. } => Some("delete_history_day"),
+            ChromeCommand::SaveHistoryView { .. } => Some("save_history_view"),
+            ChromeCommand::DeleteMatchingHistory { .. } => Some("delete_matching_history"),
             ChromeCommand::PwdSaveConfirm => Some("password_save_confirm"),
             ChromeCommand::PwdSaveDismiss => Some("password_save_dismiss"),
             ChromeCommand::PwdList => Some("password_list"),

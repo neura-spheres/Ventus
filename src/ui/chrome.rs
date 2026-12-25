@@ -167,6 +167,24 @@ mod tests {
         assert!(html.contains("group: 'Search suggestions'"));
     }
 
+    /// A blur on the element around the card would hide the page from the card's own glass.
+    #[test]
+    fn spotlight_glass_is_not_inside_another_blur() {
+        let html = chrome_html();
+        let rule = |start: &str| {
+            let from = html.find(start).unwrap() + start.len();
+            &html[from..from + html[from..].find('}').unwrap()]
+        };
+        for around in [
+            "\n#tab-spotlight-overlay{",
+            "\n#tab-spotlight-overlay.open{",
+        ] {
+            let rule = rule(around);
+            assert!(!rule.contains("filter") && !rule.contains("animation"));
+        }
+        assert!(rule("\n#tab-spotlight-overlay::before{").contains("backdrop-filter"));
+    }
+
     #[test]
     fn onboarding_includes_ecosia_search_engine() {
         let html = chrome_html();

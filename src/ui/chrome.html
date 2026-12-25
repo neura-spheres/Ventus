@@ -1180,7 +1180,7 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 
 /* ── Tab audio indicator ────────────────────────────────────────────────────â”€ */
 .tab-audio-btn{
-  width:18px;height:18px;border-radius:4px;
+  width:20px;height:20px;border-radius:5px;
   display:flex;align-items:center;justify-content:center;
   border:none;background:transparent;color:var(--accent);
   cursor:pointer;flex-shrink:0;opacity:0;transition:all var(--transition);
@@ -2709,6 +2709,8 @@ html:not([data-theme="light"]) .aia-segments label:has(:checked){background:#454
 .vsel-item.active{color:var(--accent-text);background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .vsel-item svg{margin-left:auto;flex-shrink:0;visibility:hidden}
 .vsel-item.active svg{visibility:visible}
+.vsel-item small{margin-left:auto;padding-left:18px;font-size:11.5px;color:var(--text-dim);font-variant-numeric:tabular-nums}
+.vsel-item small + svg{margin-left:0}
 .vsel-item.disabled{opacity:.45;pointer-events:none}
 /* Unified date picker: matches .vsel-menu and replaces the native WebView2 calendar popup */
 input[type="date"]{
@@ -4095,15 +4097,22 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   display:none;flex-direction:column;
   align-items:center;justify-content:flex-start;
   padding-top:clamp(60px,12vh,140px);
-  background:var(--overlay-bg-soft);
-  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
   cursor:default;
 }
-#tab-spotlight-overlay.open{
-  display:flex;
+#tab-spotlight-overlay.open{display:flex}
+/* Beside the card, not around it: a blur on a parent hides the page from the card's own glass. */
+#tab-spotlight-overlay::before{
+  content:'';position:absolute;inset:0;z-index:-1;
+  background:var(--overlay-bg-soft);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
   animation:tspIn 0.18s ease;
 }
+#tab-spotlight-overlay>#popup-blur-stage{z-index:0}
+#tab-spotlight-overlay .popup-blur-tile{animation:tspIn 0.18s ease}
+/* Popups under the dark layer would show their picture on top of it. */
+#tab-spotlight-overlay .popup-blur-tile:not([data-owner="spotlight"],[data-owner="context-menu"]){display:none}
 #tab-spotlight{
+  position:relative;z-index:1;
   width:min(640px,calc(100vw - 64px));
   background:var(--modal-bg);
   border:1px solid var(--modal-border);
@@ -4508,27 +4517,35 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .fm-empty{color:var(--text-muted);font-size:12px;text-align:center;padding:18px 0}
 .fm-footer{padding:10px 14px;border-top:1px solid var(--border-subtle)}
 
-.history-tools{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-.history-search{height:38px;flex:1;min-width:0;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid var(--modal-border);border-radius:8px;background:var(--modal-bg-2);transition:border-color var(--transition),box-shadow var(--transition),background var(--transition)}
-.history-search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim);background:var(--modal-bg)}
-.history-search svg{color:var(--text-muted);flex-shrink:0}
+#section-history .settings-section-head{margin-bottom:0;padding-bottom:10px}
+.history-tools{margin:18px -32px 0 0}
+.history-top{display:flex;align-items:center;gap:6px}
+.history-search{height:36px;flex:1;min-width:0;display:flex;align-items:center;gap:9px;padding:0 6px 0 12px;border:1px solid transparent;border-radius:10px;background:var(--soft-btn-bg);transition:border-color var(--transition),background var(--transition)}
+.history-search:focus-within{border-color:color-mix(in srgb,var(--accent) 60%,transparent)}
+.history-search>svg{color:var(--text-dim);flex-shrink:0}
 .history-search input{flex:1;min-width:0;border:none;outline:none;background:transparent;color:var(--text);font-family:var(--font);font-size:13px}
-.history-search input::placeholder{color:var(--text-muted)}
-.history-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
-.history-icon-btn,.history-clear-btn{height:32px;border:1px solid var(--modal-border);border-radius:8px;background:var(--modal-bg-2);color:var(--text-muted);display:flex;align-items:center;justify-content:center;cursor:pointer;font-family:var(--font);transition:background var(--transition),border-color var(--transition),color var(--transition),opacity var(--transition)}
-.history-icon-btn{width:32px;padding:0}
-.history-icon-btn:hover:not(:disabled),.history-clear-btn:hover:not(:disabled){background:var(--bg-hover);border-color:var(--border);color:var(--text)}
-.history-icon-btn:disabled,.history-clear-btn:disabled{opacity:.45;cursor:default}
-.history-search-clear{display:none}
-.history-search-clear.show{display:flex}
-.history-clear-btn{padding:0 12px;font-size:12px;font-weight:600;color:var(--danger);border-color:color-mix(in srgb,var(--danger) 32%,var(--modal-border))}
-.history-clear-btn:hover:not(:disabled){background:var(--danger-dim);border-color:color-mix(in srgb,var(--danger) 45%,var(--modal-border));color:var(--danger)}
-.history-filter{display:flex;align-items:center;gap:4px;margin-bottom:8px;padding:3px;width:max-content;max-width:100%;border:1px solid var(--modal-border);border-radius:8px;background:var(--modal-bg-2);overflow:auto;scrollbar-width:none}
-.history-filter::-webkit-scrollbar{display:none}
-.history-chip{height:26px;padding:0 10px;border:none;border-radius:6px;background:transparent;color:var(--text-muted);font-family:var(--font);font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background var(--transition),color var(--transition)}
-.history-chip:hover{color:var(--text);background:var(--bg-hover)}
-.history-chip.active{background:var(--bg);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.18)}
-.history-summary{min-height:16px;margin:0 0 12px;color:var(--text-muted);font-size:11.5px}
+.history-search input::placeholder{color:var(--text-dim)}
+.hist-ghost{width:28px;height:28px;flex-shrink:0;display:flex;align-items:center;justify-content:center;border:none;border-radius:8px;background:transparent;color:var(--text-muted);cursor:pointer;transition:background var(--transition),color var(--transition)}
+.hist-ghost:hover,.hist-ghost:focus-visible{background:var(--bg-hover);color:var(--text);outline:none}
+.history-search .hist-ghost{width:24px;height:24px;border-radius:7px;visibility:hidden}
+.history-search .hist-ghost.show{visibility:visible}
+/* Filters read as plain text until one is used. */
+.history-filters{display:flex;align-items:center;gap:2px;margin:8px 0 0 -10px}
+.hist-filter{position:relative;display:flex;align-items:center;min-width:0;height:28px;border-radius:8px;color:var(--text-muted);transition:background var(--transition),color var(--transition)}
+.hist-filter:hover{background:var(--bg-hover);color:var(--text)}
+.hist-filter select{appearance:none;field-sizing:content;min-width:0;max-width:168px;height:100%;padding:0 26px 0 10px;border:none;outline:none;border-radius:inherit;background:transparent;color:inherit;font-family:var(--font);font-size:12.5px;font-weight:500;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.hist-filter select:focus-visible:not([data-mouse]){box-shadow:inset 0 0 0 1.5px var(--accent)}
+.hist-filter>svg{position:absolute;right:9px;pointer-events:none;opacity:.6}
+.hist-filter button{display:none;position:absolute;right:3px;width:22px;height:22px;align-items:center;justify-content:center;padding:0;border:none;border-radius:6px;background:transparent;color:inherit;opacity:.7;cursor:pointer}
+.hist-filter button:hover,.hist-filter button:focus-visible{opacity:1;background:color-mix(in srgb,currentColor 14%,transparent);outline:none}
+.hist-filter.on:first-child{margin-left:10px}
+.hist-filter.on{margin-right:4px;background:var(--accent-dim);color:var(--accent-text)}
+.hist-filter.on>svg{display:none}
+.hist-filter.on button{display:flex}
+.hist-filter-sort{margin:0 -9px 0 auto}
+.history-dates{display:flex;align-items:center;gap:8px;margin-top:8px;color:var(--text-dim);font-size:12px}
+.history-dates[hidden],.history-picked[hidden]{display:none}
+.history-dates input[type=date]{width:132px;height:28px;padding:0 9px;border:none;border-radius:8px;background-color:var(--soft-btn-bg);font-size:12px}
 .history-confirm-backdrop{position:fixed;inset:0;z-index:9120;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.42);backdrop-filter:blur(4px)}
 .history-confirm-backdrop.open{display:flex}
 .history-confirm{width:330px;max-width:calc(100vw - 48px);padding:18px;border:1px solid var(--modal-border);border-radius:8px;background:var(--modal-bg);box-shadow:var(--modal-shadow)}
@@ -4540,23 +4557,40 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .history-confirm-btn:hover{background:var(--bg-hover)}
 .history-confirm-btn.danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 36%,var(--modal-border))}
 .history-confirm-btn.danger:hover{background:var(--danger-dim);border-color:color-mix(in srgb,var(--danger) 48%,var(--modal-border))}
-.hist-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border-radius:var(--radius-sm);transition:background var(--transition);cursor:pointer}
+/* Rows reach 10px past the text edge, so icons and headings line up with the title. */
+#history-list{display:flex;flex-direction:column;gap:1px;margin:0 -10px}
+.hist-item{position:relative;display:flex;align-items:center;gap:12px;height:36px;padding:0 10px;border-radius:9px;cursor:pointer}
 .hist-item:hover{background:var(--bg-hover)}
-.hist-item-info{flex:1;min-width:0}
-.hist-item-title{font-size:12px;font-weight:500;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hist-item-url{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hist-item-time{font-size:11px;color:var(--text-dim);flex-shrink:0;white-space:nowrap}
-.hist-item-del{width:24px;height:24px;border:none;background:transparent;color:var(--text-dim);cursor:pointer;border-radius:3px;display:flex;align-items:center;justify-content:center;transition:all var(--transition);flex-shrink:0;opacity:0}
-.hist-item:hover .hist-item-del{opacity:1}
-.hist-item-del:hover{background:var(--danger-dim);color:var(--danger)}
-.hist-day-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:16px 4px 7px;font-size:11.5px;font-weight:650;color:var(--text-muted);letter-spacing:.02em}
-.hist-day-header:first-child{padding-top:4px}
-.hist-day-clear{border:none;background:transparent;color:var(--text-dim);cursor:pointer;font-size:11px;font-weight:500;padding:2px 7px;border-radius:5px;opacity:0;transition:all var(--transition)}
-.hist-day-header:hover .hist-day-clear{opacity:1}
-.hist-day-clear:hover{background:var(--danger-dim);color:var(--danger)}
-.hist-fav{width:20px;height:20px;flex-shrink:0;border-radius:5px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--bg-active);color:var(--text-muted);font-size:10px;font-weight:700;text-transform:uppercase;position:relative}
+.hist-item-title{min-width:0;font-size:13px;font-weight:450;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hist-item-site{flex:1 0 0;min-width:84px;margin-left:-3px;font-size:12px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hist-item-device{display:flex;align-items:center;gap:5px;flex-shrink:0;max-width:130px;font-size:11.5px;color:var(--text-dim);overflow:hidden;white-space:nowrap}
+.hist-item-time{flex-shrink:0;min-width:52px;text-align:right;font-size:11.5px;font-variant-numeric:tabular-nums;color:var(--text-dim);white-space:nowrap}
+.hist-item-del{position:absolute;right:6px;width:26px;height:26px;display:flex;align-items:center;justify-content:center;border:none;border-radius:7px;background:transparent;color:var(--text-muted);cursor:pointer;opacity:0}
+.hist-item:hover .hist-item-del,.hist-item-del:focus-visible{opacity:1}
+.hist-item:hover .hist-item-time,.hist-item:has(.hist-item-del:focus-visible) .hist-item-time{visibility:hidden}
+.hist-item-del:hover,.hist-item-del:focus-visible{background:var(--danger-dim);color:var(--danger);outline:none}
+.hist-day-header{display:flex;align-items:center;justify-content:space-between;height:28px;margin-top:18px;padding:0 10px;font-size:12px;font-weight:600;color:var(--text-muted)}
+.hist-day-header:first-child{margin-top:4px}
+.hist-day-clear{border:none;background:transparent;color:var(--text-dim);cursor:pointer;font-family:var(--font);font-size:11.5px;font-weight:500;padding:3px 8px;margin-right:-8px;border-radius:6px;opacity:0;transition:opacity var(--transition),color var(--transition)}
+.hist-day-header:hover .hist-day-clear,.hist-day-clear:focus-visible{opacity:1}
+.hist-day-clear:hover,.hist-day-clear:focus-visible{background:var(--danger-dim);color:var(--danger);outline:none}
+.hist-mark{position:relative;width:18px;height:18px;flex-shrink:0}
+.hist-fav{position:relative;width:18px;height:18px;border-radius:5px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:var(--bg-active);color:var(--text-muted);font-size:10px;font-weight:700;text-transform:uppercase}
 .hist-fav img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--bg-active)}
-.hist-empty-state{color:var(--text-muted);font-size:12px;text-align:center;padding:36px 0}
+.hist-pick{position:absolute;inset:-9px;display:flex;align-items:center;justify-content:center;padding:0;border:none;background:transparent;cursor:pointer;opacity:0;outline:none}
+.hist-pick span{width:17px;height:17px;border-radius:5px;border:1.5px solid var(--text-dim);display:flex;align-items:center;justify-content:center;color:transparent}
+.hist-pick:hover span{border-color:var(--accent)}
+.hist-pick:focus-visible span{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim)}
+.hist-item:hover .hist-pick,.hist-pick:focus-visible,#history-list.picking .hist-pick{opacity:1}
+.hist-item:hover .hist-fav,.hist-mark:has(.hist-pick:focus-visible) .hist-fav,#history-list.picking .hist-fav{visibility:hidden}
+.hist-item.picked{background:var(--accent-dim)}
+.hist-item.picked .hist-pick span{background:var(--accent);border-color:var(--accent);color:#fff}
+.history-picked{position:sticky;bottom:0;z-index:9;display:flex;align-items:center;gap:2px;width:max-content;margin:14px auto 0;padding:5px 6px 5px 16px;border:1px solid var(--modal-border);border-radius:14px;background:var(--bg-elevated);box-shadow:var(--popover-shadow);animation:vsel-in .16s ease}
+.history-picked b{margin-right:12px;font-size:12.5px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums}
+.history-picked .text{width:auto;padding:0 10px;font-family:var(--font);font-size:12.5px;font-weight:500;color:var(--text)}
+.history-picked .text.danger{color:var(--danger)}
+.history-picked .text.danger:hover{background:var(--danger-dim)}
+.hist-empty-state{display:flex;flex-direction:column;align-items:center;gap:14px;max-width:320px;margin:0 auto;padding:72px 0;color:var(--text-muted);font-size:13px;line-height:1.5;text-align:center}
 #history-sentinel{height:1px;width:100%}
 
 .dl-panel-item[data-dl-file-path]{cursor:pointer}
@@ -5031,14 +5065,14 @@ input.settings-input,.settings-select,.acct-fields input,.acct-field input,.acct
   &:hover:not(:disabled){background:var(--btn-p-hov);border-color:var(--accent);color:var(--btn-p-txt);box-shadow:0 0 0 3px var(--accent-dim);opacity:1}
   &:active:not(:disabled){background:var(--btn-p-act);transform:scale(.98);opacity:1}
 }
-:is(.vbtn-danger,.acct-signout,.dev-action-danger,.history-clear-btn,.history-confirm-btn.danger,.pwd-row-btn.danger){
+:is(.vbtn-danger,.acct-signout,.dev-action-danger,.history-confirm-btn.danger,.pwd-row-btn.danger){
   color:var(--danger);background:transparent;
   border:1px solid color-mix(in srgb,var(--danger) 35%,transparent);box-shadow:none;
   transition:background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease;
   &:hover:not(:disabled){background:var(--danger-dim);border-color:color-mix(in srgb,var(--danger) 55%,transparent);color:var(--danger)}
   &:active:not(:disabled){transform:scale(.98)}
 }
-:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-primary,.acct-secondary,.acct-google,.acct-photo-btn,.acct-signout,.ob-btn-primary,.ob-acct-google,.dev-action-btn,.workspace-btn,.workspace-btn-primary,.delete-btn,.perm-prompt-btn,.native-dialog-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn,.ut-btn-later,.ut-btn-update,.zm-reset,.history-clear-btn,.history-confirm-btn,.apps-add-btn,.about-card-export-btn):focus-visible{
+:is(.vbtn,.settings-btn,.settings-btn-sm,.acct-primary,.acct-secondary,.acct-google,.acct-photo-btn,.acct-signout,.ob-btn-primary,.ob-acct-google,.dev-action-btn,.workspace-btn,.workspace-btn-primary,.delete-btn,.perm-prompt-btn,.native-dialog-btn,.pwd-save-btn,.pwd-row-btn,.error-btn,.add-app-btn,.app-add-go,.mm-custom-btn,.nt-link-add-btn,.auc-btn,.ut-btn-later,.ut-btn-update,.zm-reset,.history-confirm-btn,.apps-add-btn,.about-card-export-btn):focus-visible{
   border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-dim);
 }
 
@@ -5240,7 +5274,7 @@ html.transparent-glass #content-loading{
   left:var(--sidebar-w);
   background:var(--glass-newtab-bg);
 }
-html.transparent-glass :is(#url-suggestions,#newtab-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover),
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover,#tab-spotlight),
 html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
   background:var(--glass-popup-bg);
   border-color:var(--glass-popup-border);
@@ -5274,6 +5308,7 @@ html.transparent-glass[data-theme="light"] :is(#url-suggestions,#newtab-suggesti
 html.transparent-glass :is(#url-suggestions,#newtab-suggestions) .suggestion-item-icon{
   background:var(--soft-btn-bg);
 }
+html.transparent-glass #tab-spotlight{--bg:var(--soft-btn-bg);--bg-elevated:var(--glass-tab-lift)}
 /* A filter on an ancestor hides the wallpaper from backdrop-filter, so shade the hero's parts instead. */
 html.transparent-glass .newtab-hero{filter:none}
 html.transparent-glass .newtab-hero>:not(.newtab-search-wrap){filter:drop-shadow(var(--nt-hero-shadow))}
@@ -6659,32 +6694,53 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
       <div class="settings-section" id="section-history">
         <div class="settings-section-head">
           <h2>History</h2>
-          <p class="subtitle">Pages you have visited</p>
-        </div>
-        <div class="history-tools">
-          <div class="history-search">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-            <input id="history-search" placeholder="Search history" oninput="searchHistory(this.value)">
-            <button class="history-icon-btn history-search-clear" id="history-search-clear" onclick="clearHistorySearch()" title="Clear search">
-              <svg class="x-ico" width="13" height="13" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg>
-            </button>
+          <p class="subtitle" id="history-summary" role="status">Pages you have visited</p>
+          <div class="history-tools">
+            <div class="history-top">
+              <div class="history-search">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                <input id="history-search" placeholder="Search titles and addresses" aria-label="Search history" oninput="searchHistory(this.value)">
+                <button class="hist-ghost" id="history-search-clear" onclick="clearHistorySearch()" aria-label="Clear search"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
+              </div>
+              <button class="hist-ghost" onclick="historyMoreMenu(event)" title="More" aria-label="More">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+              </button>
+            </div>
+            <div class="history-filters">
+              <div class="hist-filter">
+                <select id="history-range" aria-label="Date" onchange="setHistoryRange(this.value)"><option value="">Any time</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option><option value="custom">Custom dates</option></select>
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                <button onclick="clearHistoryFilter('range')" aria-label="Clear date"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
+              </div>
+              <div class="hist-filter">
+                <select id="history-device" aria-label="Device" onchange="changeHistoryView({device: this.value === 'all' ? null : this.value.slice(1)})"></select>
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                <button onclick="clearHistoryFilter('device')" aria-label="Clear device"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
+              </div>
+              <div class="hist-filter">
+                <select id="history-site" aria-label="Site" onchange="changeHistoryView({site: this.value})"></select>
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                <button onclick="clearHistoryFilter('site')" aria-label="Clear site"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
+              </div>
+              <div class="hist-filter hist-filter-sort">
+                <select id="history-sort" aria-label="Sort" onchange="changeHistoryView({sort: this.value})"><option value="">Newest first</option><option value="oldest">Oldest first</option><option value="visits">Most visited</option></select>
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </div>
+            </div>
+            <div class="history-dates" id="history-dates" hidden>
+              <input type="date" class="settings-input" id="history-from" aria-label="First day" onchange="changeHistoryView({from: this.value})">
+              to
+              <input type="date" class="settings-input" id="history-to" aria-label="Last day" onchange="changeHistoryView({to: this.value})">
+            </div>
           </div>
-          <div class="history-actions">
-            <button class="history-icon-btn" id="history-copy-btn" onclick="copyHistoryLinks()" title="Copy visible links">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            </button>
-            <button class="history-clear-btn" id="history-clear-btn" onclick="clearHistory()">Clear</button>
-          </div>
         </div>
-        <div class="history-filter" id="history-filter">
-          <button class="history-chip active" data-history-filter="all" onclick="setHistoryFilter('all')">All</button>
-          <button class="history-chip" data-history-filter="today" onclick="setHistoryFilter('today')">Today</button>
-          <button class="history-chip" data-history-filter="week" onclick="setHistoryFilter('week')">7 days</button>
-          <button class="history-chip" data-history-filter="month" onclick="setHistoryFilter('month')">30 days</button>
-        </div>
-        <div class="history-summary" id="history-summary"></div>
-        <div id="history-list" style="display:flex;flex-direction:column;gap:2px">
-          <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:24px 0">No history yet.</div>
+        <div id="history-list"></div>
+        <div class="history-picked" id="history-picked" role="toolbar" aria-label="Selected pages" hidden>
+          <b id="history-picked-count"></b>
+          <button class="hist-ghost text" onclick="openPickedHistory()">Open</button>
+          <button class="hist-ghost text" onclick="copyPickedHistory()">Copy links</button>
+          <button class="hist-ghost text danger" onclick="removeHistory(pickedHistory())">Remove</button>
+          <button class="hist-ghost" onclick="clearHistoryPicks()" title="Cancel selection" aria-label="Cancel selection"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
         </div>
         <div class="history-confirm-backdrop" id="history-clear-confirm" onclick="handleHistoryConfirmClick(event)">
           <div class="history-confirm" role="dialog" aria-modal="true" aria-labelledby="history-clear-title">
@@ -6692,10 +6748,10 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
             </div>
             <h3 id="history-clear-title">Clear all history?</h3>
-            <p>This removes every saved page from this browser. You cannot undo this.</p>
+            <p id="history-clear-text"></p>
             <div class="history-confirm-actions">
               <button class="history-confirm-btn" onclick="closeHistoryClearConfirm()">Cancel</button>
-              <button class="history-confirm-btn danger" onclick="confirmClearHistory()">Clear history</button>
+              <button class="history-confirm-btn danger" id="history-clear-yes" onclick="confirmClearHistory()">Clear history</button>
             </div>
           </div>
         </div>
@@ -8086,9 +8142,8 @@ function setChromeOverlayForEl(owner, el, opts = {}) {
     if (isAnchoredWs) {
       _popupBlurRects.set(owner, { x, y, width, height, radius, flat_top: !!opts.flatTop });
       requestPopupContentBlur(false);
-    } else if (_popupBlurRects.delete(owner)) {
-      if (!_popupBlurRects.size && !isChromeRenderedPage()) clearAllPopupBlur(false);
-      else syncPopupBlurStage();
+    } else {
+      dropPopupBlur(owner);
     }
   }
 }
@@ -8096,10 +8151,13 @@ function setChromeOverlayForEl(owner, el, opts = {}) {
 function clearChromeOverlay(owner) {
   _cancelOverlayAnim(owner);
   setChromeOverlay(owner, null);
-  if (_popupBlurRects.delete(owner)) {
-    if (!_popupBlurRects.size && !isChromeRenderedPage()) clearAllPopupBlur(false);
-    else syncPopupBlurStage();
-  }
+  dropPopupBlur(owner);
+}
+
+function dropPopupBlur(owner) {
+  if (!_popupBlurRects.delete(owner)) return;
+  if (!_popupBlurRects.size && !isChromeRenderedPage()) clearAllPopupBlur(false);
+  else syncPopupBlurStage();
 }
 
 const GLASS_BLUR_OWNERS = new Set([
@@ -8426,7 +8484,7 @@ function clearAllPopupBlur(keepRects) {
   }
 }
 
-const GLASS_PRECAPTURE_SELECTOR = '#address-bar,#url-input,#btn-more,#btn-toolbar-downloads,#btn-toolbar-history,#site-info-btn,#btn-adblock,#btn-translate,#btn-zoom,#horizontal-workspace-btn,#sb-history-btn,#bm-bar-overflow-btn,.bm-folder-btn,.sb-ws-dot';
+const GLASS_PRECAPTURE_SELECTOR = '.sidebar-brand-add,#address-bar,#url-input,#btn-more,#btn-toolbar-downloads,#btn-toolbar-history,#site-info-btn,#btn-adblock,#btn-translate,#btn-zoom,#horizontal-workspace-btn,#sb-history-btn,#bm-bar-overflow-btn,.bm-folder-btn,.sb-ws-dot';
 let _lastPreCaptureHoverEl = null;
 document.addEventListener('pointerover', (e) => {
   const t = e.target && e.target.closest ? e.target.closest(GLASS_PRECAPTURE_SELECTOR) : null;
@@ -8472,7 +8530,7 @@ function openSelectMenu(sel) {
   const menu = document.createElement('div');
   menu.className = 'vsel-menu';
   menu.innerHTML = Array.from(sel.options).map((o, i) => o.hidden ? '' :
-    `<div class="vsel-item${i === sel.selectedIndex ? ' active hl' : ''}${o.disabled ? ' disabled' : ''}" data-i="${i}">${escHtml(o.textContent)}${SELECT_CHECK_SVG}</div>`).join('');
+    `<div class="vsel-item${i === sel.selectedIndex ? ' active hl' : ''}${o.disabled ? ' disabled' : ''}" data-i="${i}">${escHtml(o.textContent)}${o.dataset.note ? `<small>${escHtml(o.dataset.note)}</small>` : ''}${SELECT_CHECK_SVG}</div>`).join('');
   menu.addEventListener('mousedown', e => e.preventDefault());
   menu.addEventListener('mouseover', e => {
     const item = e.target.closest('.vsel-item');
@@ -8500,6 +8558,8 @@ document.addEventListener('mousedown', e => {
   const sel = e.target.closest && e.target.closest('select');
   if (sel) {
     e.preventDefault();
+    // Focus from a script counts as :focus-visible, also after a click.
+    sel.dataset.mouse = '';
     if (_selTarget === sel) closeSelectMenu(); else openSelectMenu(sel);
   } else if (_selMenu && !_selMenu.contains(e.target)) {
     closeSelectMenu();
@@ -8507,6 +8567,7 @@ document.addEventListener('mousedown', e => {
 }, true);
 
 document.addEventListener('keydown', e => {
+  if (e.target instanceof HTMLSelectElement) delete e.target.dataset.mouse;
   if (_selMenu) {
     const items = Array.from(_selMenu.querySelectorAll('.vsel-item:not(.disabled)'));
     let i = items.findIndex(x => x.classList.contains('hl'));
@@ -8681,8 +8742,7 @@ function openDateMenu(inp) {
     if (act === 'day') { pickDateValue(btn.dataset.v); return; }
     if (act === 'clear') { pickDateValue(''); return; }
     if (act === 'today') {
-      const d = new Date();
-      pickDateValue(formatIsoDate(d.getFullYear(), d.getMonth(), d.getDate()));
+      pickDateValue(isoDay(0));
       return;
     }
     if (act === 'mode') {
@@ -9255,9 +9315,7 @@ window.__neura = {
     renderSuggestionPanels();
     refreshSpotlightSuggestions();
   },
-  setHistoryPage(items, offset, hasMore) {
-    setHistoryPage(items, offset, hasMore);
-  },
+  setHistoryPage: page => setHistoryPage(page),
   setOmnibox(payload) {
     const reqQ = payload && typeof payload.q === 'string' ? payload.q.trim().toLowerCase() : null;
     if (reqQ !== null && (activeSuggestionTarget || spotlightOpen) && reqQ !== currentOmniboxQuery().trim().toLowerCase()) return;
@@ -10146,8 +10204,8 @@ function tabRowHtml(tab, activeId, entering) {
   const showAudioBtn = tab.is_media_active || tab.is_audio_playing || tab.is_muted;
   const audioTitle = tab.is_muted ? 'Unmute tab' : 'Mute tab';
   const audioSvg = tab.is_muted
-    ? `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`
-    : `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`;
+    ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`
+    : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`;
   const audioBtn = showAudioBtn
     ? `<button class="tab-audio-btn" onclick="muteTab(event,'${tab.id}')" title="${audioTitle}">${audioSvg}</button>`
     : '';
@@ -17251,7 +17309,8 @@ function switchSettings(sec) {
   if (sec === 'history') {
     const searchEl = document.getElementById('history-search');
     historyQuery = searchEl ? searchEl.value.trim() : '';
-    loadHistoryPage(true);
+    historyView = historyView || readHistoryView(state.history_view);
+    loadHistoryPage(true, true);
   }
   if (sec === 'bookmarks') renderBookmarks();
   if (sec === 'downloads') renderDownloads();
@@ -17894,6 +17953,31 @@ function renderTspAiThread() {
   }).join('');
   thread.scrollTop = thread.scrollHeight;
 }
+
+// Spotlight owns the whole window, so it needs no clip of its own, only the picture behind its card.
+// The card grows and shrinks with its results; closing it any way at all leaves it without a size.
+const spotlightGlass = new ResizeObserver(() => {
+  const overlay = document.getElementById('tab-spotlight-overlay');
+  const card = document.getElementById('tab-spotlight');
+  const stage = document.getElementById('popup-blur-stage');
+  if (!card.offsetWidth) {
+    if (stage.parentNode === overlay) document.body.append(stage);
+    dropPopupBlur('spotlight');
+    return;
+  }
+  if (stage.parentNode !== overlay) overlay.prepend(stage);
+  // Computed sizes keep their fractions and ignore the opening animation. A rounded one lets the
+  // picture show past the card's edge.
+  const cs = getComputedStyle(card);
+  const width = parseFloat(cs.width);
+  _popupBlurRects.set('spotlight', {
+    x: (overlay.getBoundingClientRect().width - width) / 2, y: parseFloat(getComputedStyle(overlay).paddingTop),
+    width, height: parseFloat(cs.height), radius: parseFloat(cs.borderTopLeftRadius) || 0,
+  });
+  requestPopupContentBlur(false);
+});
+spotlightGlass.observe(document.getElementById('tab-spotlight-overlay'));
+spotlightGlass.observe(document.getElementById('tab-spotlight'));
 
 function openNewTabSpotlight() {
   if (spotlightOpen) { closeSpotlight(); } else { openSpotlight(); }
@@ -19090,46 +19174,111 @@ function bmMoveItem(id, kind, dir) {
   send('SetBarOrder', {order: entries});
 }
 
+const HISTORY_RANGES = {today: 'today', yesterday: 'yesterday', week: 'the last 7 days', month: 'the last 30 days', custom: 'these dates'};
 let historyItems = [];
+/** How many rows were asked for so far. Not the length: rows that came twice are left out. */
 let historyOffset = 0;
+let historyTotal = 0;
+let historyVisits = 0;
 let historyQuery = '';
-let historyFilter = 'all';
+/** The filters and sorting, `HistoryView` in repositories.rs. Rust saves them. */
+let historyView = null;
+let historyDevices = [];
+let historySites = [];
 let historyHasMore = true;
 let historyLoading = false;
+let historyAsked = 0;
 let historySearchTimer = null;
 let historyObserver = null;
+const historyPicked = new Set();
+let historyLastPick = -1;
 
-function loadHistoryPage(reset) {
-  if (reset) {
-    historyItems = [];
-    historyOffset = 0;
-    historyHasMore = true;
-  }
-  if (historyLoading || !historyHasMore) return;
-  historyLoading = true;
-  if (reset) renderHistory();
-  send('GetHistoryPage', {q: historyQuery, offset: historyOffset});
+function readHistoryView(saved) {
+  const v = saved || {};
+  const date = value => parseIsoDate(value) ? value : '';
+  return {
+    range: HISTORY_RANGES[v.range] ? v.range : '',
+    from: date(v.from),
+    to: date(v.to),
+    device: typeof v.device === 'string' ? v.device : null,
+    site: String(v.site || ''),
+    sort: ['oldest', 'visits'].includes(v.sort) ? v.sort : '',
+  };
 }
 
-function setHistoryPage(items, offset, hasMore) {
-  const arr = Array.isArray(items) ? items : [];
-  if (_histPanelPending > 0) {
-    _histPanelPending -= 1;
-    const histPanel = document.getElementById('history-panel');
-    if (histPanel && histPanel.classList.contains('open')) {
-      _histPanelLoading = _histPanelPending > 0;
-      _histPanelItems = arr;
-      renderHistoryPanel();
-    } else if (_histPanelPending === 0) {
-      _histPanelLoading = false;
+/** Midnight `n` days after the day of `at`. Not always 24 hours apart. */
+function dayStart(n, at = Date.now()) {
+  const d = new Date(at);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n).getTime();
+}
+
+function isoDay(n) {
+  const d = new Date(dayStart(n));
+  return formatIsoDate(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+/** From when up to when `view` reaches, in this computer's time. null: no end on that side. */
+function historySpan(view) {
+  const date = (value, n) => {
+    const d = parseIsoDate(value);
+    return d ? new Date(d.y, d.m, d.d + n).getTime() : null;
+  };
+  switch (view.range) {
+    case 'today': return {start: dayStart(0), end: null};
+    case 'yesterday': return {start: dayStart(-1), end: dayStart(0)};
+    case 'week': return {start: dayStart(-6), end: null};
+    case 'month': return {start: dayStart(-29), end: null};
+    case 'custom': {
+      const swap = view.from && view.to && view.from > view.to;
+      return {start: date(swap ? view.to : view.from, 0), end: date(swap ? view.from : view.to, 1)};
     }
+    default: return {start: null, end: null};
+  }
+}
+
+function historyAsk(more) {
+  return {q: historyQuery, view: historyView, ...historySpan(historyView), ...more};
+}
+
+/** `choices` also asks for the devices and sites to choose from. */
+function loadHistoryPage(reset, choices = false) {
+  if (!reset && (historyLoading || !historyHasMore)) return;
+  if (reset) clearHistoryPicks();
+  historyLoading = true;
+  historyAsked += 1;
+  if (reset) renderHistory();
+  send('GetHistoryPage', {query: historyAsk(), offset: reset ? 0 : historyOffset, reply: 'page:' + historyAsked, choices});
+}
+
+function setHistoryPage(page) {
+  if (page.reply.startsWith('panel:')) {
+    setHistoryPanelPage(page);
+    return;
+  }
+  if (page.devices) {
+    historyDevices = page.devices;
+    historySites = page.sites;
+  }
+  if (page.reply === 'count:' + historyAsked) {
+    historyTotal = page.total;
+    historyVisits = page.visits;
+  }
+  // Only the counts and choices, or the answer to an older question.
+  if (page.reply !== 'page:' + historyAsked) {
+    syncHistoryTools();
     return;
   }
   historyLoading = false;
-  if (!offset) historyItems = arr;
-  else historyItems = historyItems.concat(arr);
-  historyOffset = historyItems.length;
-  historyHasMore = !!hasMore;
+  historyOffset = page.offset + page.items.length;
+  if (!page.offset) historyItems = page.items;
+  else {
+    // Pages visited meanwhile move the rest down.
+    const seen = new Set(historyItems.map(h => h.id));
+    historyItems = historyItems.concat(page.items.filter(h => !seen.has(h.id)));
+  }
+  historyTotal = page.total;
+  historyVisits = page.visits;
+  historyHasMore = page.has_more && page.items.length > 0;
   renderHistory();
 }
 
@@ -19182,125 +19331,287 @@ function historyDayLabel(ms) {
   return label;
 }
 
-function historyDayBounds(ms) {
-  const d = new Date(ms);
-  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return {start, end: start + 86400000};
+function historyFiltered() {
+  const {start, end} = historySpan(historyView);
+  return !!(historyQuery || historyView.device !== null || historyView.site || start !== null || end !== null);
 }
 
-function historyFilterStart() {
-  const now = new Date();
-  const dayMs = 86400000;
-  if (historyFilter === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (historyFilter === 'week') return Date.now() - 7 * dayMs;
-  if (historyFilter === 'month') return Date.now() - 30 * dayMs;
-  return 0;
+/** The filters in words: "youtube.com, Pixel 7, the last 7 days". */
+function historyFilterText() {
+  const {start, end} = historySpan(historyView);
+  return [
+    historyQuery && `“${historyQuery}”`,
+    historyView.site,
+    historyView.device !== null && historyDeviceName(historyView.device),
+    (start !== null || end !== null) && HISTORY_RANGES[historyView.range],
+  ].filter(Boolean).join(', ');
 }
 
-function historyFilterName() {
-  if (historyFilter === 'today') return 'today';
-  if (historyFilter === 'week') return 'the last 7 days';
-  if (historyFilter === 'month') return 'the last 30 days';
-  return '';
+function historyDeviceName(id) {
+  const device = historyDevices.find(d => d.id === id);
+  if (device && device.this) return 'This computer';
+  if (!id) return 'Unknown device';
+  return (device && device.name) || 'Another device';
 }
 
-function historyShownItems() {
-  const arr = historyItems || [];
-  if (historyFilter === 'all') return arr;
-  const start = historyFilterStart();
-  return arr.filter(h => Number(h.visited_at || 0) >= start);
-}
-
-function setHistoryFilter(filter) {
-  historyFilter = ['all', 'today', 'week', 'month'].includes(filter) ? filter : 'all';
-  renderHistory();
-}
-
-function syncHistoryTools(hist) {
-  const count = Array.isArray(hist) ? hist.length : 0;
-  document.querySelectorAll('[data-history-filter]').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.historyFilter === historyFilter);
-  });
-  const clearSearch = document.getElementById('history-search-clear');
-  if (clearSearch) clearSearch.classList.toggle('show', !!historyQuery);
-  const copyBtn = document.getElementById('history-copy-btn');
-  if (copyBtn) copyBtn.disabled = count === 0;
-  const clearBtn = document.getElementById('history-clear-btn');
-  if (clearBtn) clearBtn.disabled = !historyQuery && !historyHasMore && !(historyItems || []).length;
-  const summary = document.getElementById('history-summary');
-  if (!summary) return;
-  let text = '';
-  if (count) {
-    text = `Showing ${count} page${count === 1 ? '' : 's'}`;
-    if (historyQuery) text += ` for "${historyQuery}"`;
-    const name = historyFilterName();
-    if (name) text += ` from ${name}`;
-  } else if (historyLoading) {
-    text = 'Loading...';
-  } else if (historyQuery || historyFilter !== 'all') {
-    text = 'Nothing matches this view';
+function setHistoryRange(range) {
+  const change = {range};
+  if (range === 'custom' && !historyView.from && !historyView.to) {
+    Object.assign(change, {from: isoDay(-6), to: isoDay(0)});
   }
-  summary.textContent = text;
+  changeHistoryView(change);
 }
 
-function historyRowClick(el, e) {
-  if (e && e.target && e.target.closest && e.target.closest('.hist-item-del')) return;
-  const url = el && el.dataset ? el.dataset.navUrl : '';
-  if (url) navigateToUrl(url);
+function clearHistoryFilter(key) {
+  changeHistoryView({[key]: key === 'device' ? null : ''});
 }
 
-function deleteHistoryItem(e, id) {
-  if (e) { e.stopPropagation(); e.preventDefault(); }
-  historyItems = historyItems.filter(h => h.id !== id);
+function historyMoreMenu(event) {
+  event.stopPropagation();
+  const box = event.currentTarget.getBoundingClientRect();
+  const some = historyFiltered();
+  const none = historyLoading || !historyItems.length;
+  const items = [{label: 'Copy links', disabled: none, action: () => copyHistoryLinks()}];
+  if (some) items.push({label: 'Clear filters', action: resetHistoryFilters});
+  items.push({sep: true});
+  items.push({label: some ? 'Remove these pages…' : 'Clear all history…', danger: true, disabled: none, action: clearHistory});
+  showContextMenu(box.right, box.bottom + 6, items);
+}
+
+function changeHistoryView(change) {
+  settingsContent.scrollTop = 0;
+  historyView = readHistoryView({...historyView, ...change});
+  send('SaveHistoryView', {view: historyView});
+  loadHistoryPage(true);
+}
+
+function resetHistoryFilters() {
+  const search = document.getElementById('history-search');
+  if (search) search.value = '';
+  historyQuery = '';
+  clearTimeout(historySearchTimer);
+  changeHistoryView({range: '', from: '', to: '', device: null, site: ''});
+}
+
+/** `options`: [value, label, note]. */
+function fillHistorySelect(id, options, value) {
+  const select = document.getElementById(id);
+  // Redrawing it would close its open menu.
+  const html = options.map(([v, label, note]) => `<option value="${escAttr(v)}" data-note="${escAttr(note || '')}">${escHtml(label)}</option>`).join('');
+  if (select._shown !== html) {
+    select._shown = html;
+    select.innerHTML = html;
+  }
+  select.value = value;
+}
+
+function syncHistoryTools() {
+  const view = historyView;
+  const number = n => Number(n).toLocaleString();
+  const devices = historyDevices.map(d => ['=' + d.id, historyDeviceName(d.id), number(d.visits)]);
+  if (view.device !== null && !historyDevices.some(d => d.id === view.device)) {
+    devices.push(['=' + view.device, historyDeviceName(view.device)]);
+  }
+  // The device without a name comes last.
+  devices.sort((a, b) => (a[0] === '=') - (b[0] === '='));
+  fillHistorySelect('history-device', [['all', 'All devices'], ...devices], view.device === null ? 'all' : '=' + view.device);
+  const sites = historySites.map(([site, visits]) => [site, site, number(visits)]);
+  if (view.site && !historySites.some(([site]) => site === view.site)) sites.unshift([view.site, view.site]);
+  fillHistorySelect('history-site', [['', 'All sites'], ...sites], view.site);
+  document.getElementById('history-range').value = view.range;
+  document.getElementById('history-sort').value = view.sort;
+  const used = {range: view.range, device: view.device !== null, site: view.site};
+  for (const key in used) document.getElementById('history-' + key).parentElement.classList.toggle('on', !!used[key]);
+
+  document.getElementById('history-dates').hidden = view.range !== 'custom';
+  for (const side of ['from', 'to']) {
+    const input = document.getElementById('history-' + side);
+    input.max = isoDay(0);
+    if (input.value !== view[side]) input.value = view[side];
+  }
+  document.getElementById('history-search-clear').classList.toggle('show', !!historyQuery);
+  if (historyLoading) return;
+  let text = historyFiltered() ? 'No pages found' : 'Pages you have visited';
+  if (historyItems.length) {
+    text = `${number(historyTotal)} page${historyTotal === 1 ? '' : 's'}`;
+    if (view.sort === 'visits') text += `, ${number(historyVisits)} visit${historyVisits === 1 ? '' : 's'}`;
+  }
+  document.getElementById('history-summary').textContent = text;
+}
+
+function historyRowClick(i, e) {
+  if (e.target.closest('button')) return;
+  if (historyPicked.size) { pickHistory(i, e); return; }
+  navigateToUrl(historyItems[i].url);
+}
+
+/** Selects or deselects a row. With Shift, every row from the last one up to it. */
+function pickHistory(i, e) {
+  const on = !historyPicked.has(historyItems[i].id);
+  const from = e.shiftKey && historyLastPick >= 0 ? historyLastPick : i;
+  for (let n = Math.min(from, i); n <= Math.max(from, i); n++) {
+    if (on) historyPicked.add(historyItems[n].id);
+    else historyPicked.delete(historyItems[n].id);
+  }
+  historyLastPick = i;
+  syncHistoryPicks();
+}
+
+function pickedHistory() {
+  return historyItems.filter(h => historyPicked.has(h.id));
+}
+
+function clearHistoryPicks() {
+  historyPicked.clear();
+  historyLastPick = -1;
+  syncHistoryPicks();
+}
+
+function syncHistoryPicks() {
+  const count = historyPicked.size;
+  document.getElementById('history-picked').hidden = !count;
+  document.getElementById('history-picked-count').textContent = `${count} selected`;
+  const list = document.getElementById('history-list');
+  list.classList.toggle('picking', !!count);
+  list.querySelectorAll('.hist-item').forEach(row => {
+    const on = historyPicked.has(historyItems[row.dataset.i]?.id);
+    row.classList.toggle('picked', on);
+    row.querySelector('.hist-pick').setAttribute('aria-checked', String(on));
+  });
+}
+
+function openPickedHistory() {
+  const urls = [...new Set(pickedHistory().map(h => h.url))];
+  if (urls.length > 20) {
+    toast('Select 20 pages or fewer to open them at once');
+    return;
+  }
+  closeSettings();
+  urls.forEach(url => send('OpenInNewTab', {url}));
+}
+
+function copyPickedHistory() {
+  copyHistoryLinks(pickedHistory());
+  clearHistoryPicks();
+}
+
+/** Deletes what `query` matches. `gone` says whether that includes a row of the list. */
+function deleteHistory(query, gone) {
+  send('DeleteMatchingHistory', {query});
+  const left = historyItems.filter(h => !gone(h));
+  historyOffset -= historyItems.length - left.length;
+  historyItems = left;
+  clearHistoryPicks();
+  if (!historyItems.length) {
+    loadHistoryPage(true, true);
+    return;
+  }
   renderHistory();
-  send('DeleteHistoryEntry', {id});
+  send('GetHistoryPage', {query: historyAsk(), offset: 0, reply: 'count:' + historyAsked, choices: true});
 }
 
-function clearHistoryDay(start, end) {
-  historyItems = historyItems.filter(h => !(h.visited_at >= start && h.visited_at < end));
-  renderHistory();
-  send('DeleteHistoryDay', {start, end});
+/** Removes rows of the list. In "Most visited" a row stands for every matching visit to its page. */
+function removeHistory(rows) {
+  if (!rows.length) return;
+  const ids = rows.map(h => h.id);
+  const query = historyView.sort === 'visits' ? historyAsk({urls: rows.map(h => h.url)}) : {ids};
+  deleteHistory(query, h => ids.includes(h.id));
+}
+
+/** Removes what is shown of one day. */
+function clearHistoryDay(ms) {
+  const span = historySpan(historyView);
+  const start = Math.max(dayStart(0, ms), span.start ?? 0);
+  const end = Math.min(dayStart(1, ms), span.end ?? Infinity);
+  deleteHistory(historyAsk({start, end}), h => h.visited_at >= start && h.visited_at < end);
+}
+
+function historyRowMenu(event, i) {
+  event.preventDefault();
+  event.stopPropagation();
+  const h = historyItems[i];
+  const site = siteDomain(h.url);
+  const items = [
+    {label: 'Open', action: () => navigateToUrl(h.url)},
+    {label: 'Open in new tab', action: () => send('OpenInNewTab', {url: h.url})},
+    {label: 'Copy link', action: () => copyHistoryLinks([h])},
+    {sep: true},
+  ];
+  if (site) items.push({label: `Only ${site}`, action: () => changeHistoryView({site})});
+  if (h.device && historyView.sort !== 'visits') {
+    items.push({label: `Only ${historyDeviceName(h.device).replace('This', 'this')}`, action: () => changeHistoryView({device: h.device})});
+  }
+  items.push({label: 'Select', action: () => pickHistory(i, {})});
+  items.push({sep: true});
+  items.push({label: h.visits > 1 ? `Remove ${h.visits} visits` : 'Remove', danger: true, action: () => removeHistory([h])});
+  showContextMenu(event.clientX, event.clientY, items);
+}
+
+const _histClockFmt = new Intl.DateTimeFormat(undefined, {hour: 'numeric', minute: '2-digit'});
+const _histExactFmt = new Intl.DateTimeFormat(undefined, {dateStyle: 'full', timeStyle: 'short'});
+const HISTORY_PHONE_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>';
+const HISTORY_COMPUTER_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8"/></svg>';
+
+function historyRowHtml(h, i) {
+  const dom = siteDomain(h.url);
+  const letter = escHtml(String(dom || h.title || '?').charAt(0) || '?');
+  const favImg = h.favicon ? `<img src="${escAttr(h.favicon)}" onerror="this.remove()" alt="">` : '';
+  const byVisits = historyView.sort === 'visits';
+  // Only what another device did needs saying, and only while devices are mixed.
+  const other = !byVisits && historyView.device === null && historyDevices.find(d => d.id === h.device && d.id && !d.this);
+  const device = other
+    ? `<span class="hist-item-device">${other.platform === 'android' ? HISTORY_PHONE_SVG : HISTORY_COMPUTER_SVG}${escHtml(historyDeviceName(h.device))}</span>`
+    : '';
+  const time = byVisits
+    ? `${h.visits.toLocaleString()} visit${h.visits === 1 ? '' : 's'}`
+    : _histClockFmt.format(h.visited_at);
+  const title = h.title || friendlySiteName(h.url, h.title);
+  return `<div class="hist-item" draggable="true" data-i="${i}" data-nav-url="${escAttr(h.url)}" onclick="historyRowClick(${i},event)" oncontextmenu="historyRowMenu(event,${i})">
+      <span class="hist-mark"><span class="hist-fav">${letter}${favImg}</span>
+        <button class="hist-pick" role="checkbox" aria-checked="false" aria-label="Select ${escAttr(title)}" onclick="pickHistory(${i},event)"><span>${SELECT_CHECK_SVG}</span></button>
+      </span>
+      <span class="hist-item-title" title="${escAttr(h.url)}">${escHtml(title)}</span>
+      <span class="hist-item-site">${escHtml(dom)}</span>
+      ${device}
+      <span class="hist-item-time" title="${escAttr(_histExactFmt.format(h.visited_at))}">${escHtml(time)}</span>
+      <button class="hist-item-del" title="Remove from history" onclick="removeHistory([historyItems[${i}]])">
+        ${xIcon(12)}
+      </button>
+    </div>`;
+}
+
+function historyEmptyText() {
+  if (historyLoading) return 'Loading…';
+  if (!historyFiltered()) return 'No history yet.';
+  const device = historyDevices.find(d => d.id === historyView.device);
+  if (device && !device.visits) return `No pages from ${historyDeviceName(device.id)} yet. Pages opened there show up here once it syncs.`;
+  return `Nothing found for ${historyFilterText()}.`;
 }
 
 function renderHistory() {
   const list = document.getElementById('history-list');
-  if (!list) return;
-  const hist = historyShownItems();
-  syncHistoryTools(hist);
-  if (!hist.length) {
+  if (!list || !historyView) return;
+  syncHistoryTools();
+  if (!historyItems.length) {
     if (historyObserver) { historyObserver.disconnect(); historyObserver = null; }
-    if (historyLoading) list.innerHTML = '<div class="hist-empty-state">Loading...</div>';
-    else if (historyQuery) list.innerHTML = '<div class="hist-empty-state">No history matches "' + escHtml(historyQuery) + '".</div>';
-    else if (historyFilter !== 'all') list.innerHTML = '<div class="hist-empty-state">No history in this range.</div>';
-    else list.innerHTML = '<div class="hist-empty-state">No history yet.</div>';
+    const reset = !historyLoading && historyFiltered() ? '<button class="vbtn vbtn-sm" onclick="resetHistoryFilters()">Clear filters</button>' : '';
+    list.innerHTML = `<div class="hist-empty-state">${escHtml(historyEmptyText())}${reset}</div>`;
     return;
   }
+  const byDay = historyView.sort !== 'visits';
   let html = '';
   let lastDay = null;
-  for (const h of hist) {
-    const label = historyDayLabel(h.visited_at);
+  historyItems.forEach((h, i) => {
+    const label = byDay ? historyDayLabel(h.visited_at) : null;
     if (label !== lastDay) {
       lastDay = label;
-      const b = historyDayBounds(h.visited_at);
-      html += `<div class="hist-day-header"><span>${escHtml(label)}</span><button class="hist-day-clear" onclick="clearHistoryDay(${b.start},${b.end})">Remove</button></div>`;
+      html += `<div class="hist-day-header"><span>${escHtml(label)}</span><button class="hist-day-clear" onclick="clearHistoryDay(${Number(h.visited_at)})">Remove</button></div>`;
     }
-    const dom = siteDomain(h.url);
-    const letter = escHtml(String(dom || h.title || '?').replace(/^www\./, '').charAt(0) || '?');
-    const favImg = h.favicon ? `<img src="${escAttr(h.favicon)}" onerror="this.remove()" alt="">` : '';
-    html += `<div class="hist-item" draggable="true" data-nav-url="${escAttr(h.url)}" onclick="historyRowClick(this,event)">
-      <span class="hist-fav">${letter}${favImg}</span>
-      <div class="hist-item-info">
-        <div class="hist-item-title">${escHtml(h.title || friendlySiteName(h.url, h.title))}</div>
-        <div class="hist-item-url">${escHtml(dom)}</div>
-      </div>
-      <span class="hist-item-time">${formatRelativeTime(h.visited_at)}</span>
-      <button class="hist-item-del" title="Remove from history" onclick="deleteHistoryItem(event,${h.id})">
-        ${xIcon(12)}
-      </button>
-    </div>`;
-  }
+    html += historyRowHtml(h, i);
+  });
   if (historyHasMore) html += '<div id="history-sentinel"></div>';
   list.innerHTML = html;
+  syncHistoryPicks();
   observeHistorySentinel();
 }
 
@@ -20071,7 +20382,7 @@ let _histPanelAnchor = 'toolbar';
 let _histPanelQuery = '';
 let _histPanelItems = [];
 let _histPanelLoading = false;
-let _histPanelPending = 0;
+let _histPanelAsked = 0;
 let _histPanelSearchTimer = null;
 let _histPanelView = 'recent';
 
@@ -20182,9 +20493,16 @@ function closeHistoryPanel() {
 }
 
 function _fetchHistoryPanel(q) {
-  _histPanelPending += 1;
+  _histPanelAsked += 1;
   _histPanelLoading = true;
-  send('GetHistoryPage', {q: q || '', offset: 0});
+  send('GetHistoryPage', {query: {q: q || ''}, offset: 0, reply: 'panel:' + _histPanelAsked});
+}
+
+function setHistoryPanelPage(page) {
+  if (page.reply !== 'panel:' + _histPanelAsked) return;
+  _histPanelLoading = false;
+  _histPanelItems = page.items;
+  if (document.getElementById('history-panel').classList.contains('open')) renderHistoryPanel();
 }
 
 function onHistoryPanelSearch(val) {
@@ -20266,9 +20584,8 @@ document.getElementById('history-panel').addEventListener('click', e => {
     e.stopPropagation();
     const id = Number(delBtn.dataset.histDelId);
     _histPanelItems = _histPanelItems.filter(h => h.id !== id);
-    historyItems = historyItems.filter(h => h.id !== id);
     renderHistoryPanel();
-    send('DeleteHistoryEntry', {id});
+    send('DeleteMatchingHistory', {query: {ids: [id]}});
     return;
   }
   const item = e.target.closest('.hist-panel-item');
@@ -20682,10 +20999,6 @@ function navigateToUrl(url) {
   const overlay = document.getElementById('settings-overlay');
   if (overlay) overlay.classList.remove('open');
   send('NavigateFromOverlay', {url});
-}
-
-function deleteHistoryEntry(id) {
-  send('DeleteHistoryEntry', {id});
 }
 
 function removeBookmarkByUrl(url) {
@@ -21192,13 +21505,22 @@ function _bmDrop(e) {
 }
 
 function clearHistory() {
-  const hasLoaded = (historyItems || []).length > 0;
-  if (!hasLoaded && !historyHasMore && !historyQuery) {
+  if (historyLoading) return;
+  if (!historyItems.length) {
     toast('No history to clear');
     return;
   }
-  const modal = document.getElementById('history-clear-confirm');
-  if (modal) modal.classList.add('open');
+  const some = historyFiltered();
+  const visits = `${historyVisits.toLocaleString()} visit${historyVisits === 1 ? '' : 's'}`;
+  const synced = state.account?.signed_in && state.settings?.sync?.history;
+  document.getElementById('history-clear-title').textContent = some ? `Remove ${visits}?` : 'Clear all history?';
+  document.getElementById('history-clear-text').textContent =
+    (some ? `This removes what you see for ${historyFilterText()}.` : 'This removes every saved page.')
+    + (synced ? ' It also goes away on your other devices.' : '')
+    // MAX_HISTORY_DELETIONS in cloud_merge.rs
+    + (synced && some && historyVisits > 4000 ? ' They may keep some of the oldest visits, because this is a lot at once.' : '') + ' You cannot undo this.';
+  document.getElementById('history-clear-yes').textContent = some ? 'Remove' : 'Clear history';
+  document.getElementById('history-clear-confirm').classList.add('open');
 }
 
 function closeHistoryClearConfirm() {
@@ -21212,24 +21534,24 @@ function handleHistoryConfirmClick(e) {
 
 function confirmClearHistory() {
   closeHistoryClearConfirm();
-  historyItems = [];
-  historyOffset = 0;
-  historyQuery = '';
-  historyFilter = 'all';
-  historyHasMore = false;
-  historyLoading = false;
-  const search = document.getElementById('history-search');
-  if (search) search.value = '';
-  renderHistory();
-  send('HistoryClear');
-  toast('History cleared');
+  if (historyFiltered()) {
+    send('DeleteMatchingHistory', {query: historyAsk()});
+    toast('Removed from history');
+  } else {
+    send('HistoryClear');
+  }
+  loadHistoryPage(true, true);
 }
 
 function searchHistory(q) {
   historyQuery = (q || '').trim();
-  if (historySearchTimer) clearTimeout(historySearchTimer);
-  syncHistoryTools(historyShownItems());
-  historySearchTimer = setTimeout(() => loadHistoryPage(true), 180);
+  // Until the answer is here, the rows and their count belong to the old search.
+  historyLoading = true;
+  clearTimeout(historySearchTimer);
+  historySearchTimer = setTimeout(() => {
+    settingsContent.scrollTop = 0;
+    loadHistoryPage(true);
+  }, 180);
 }
 
 function clearHistorySearch() {
@@ -21238,24 +21560,9 @@ function clearHistorySearch() {
   searchHistory('');
 }
 
-function historyVisibleUrls() {
-  const seen = new Set();
-  const urls = [];
-  historyShownItems().forEach(h => {
-    const url = h && h.url ? h.url : '';
-    if (!url || seen.has(url)) return;
-    seen.add(url);
-    urls.push(url);
-  });
-  return urls;
-}
-
-function copyHistoryLinks() {
-  const urls = historyVisibleUrls();
-  if (!urls.length) {
-    toast('No visible links to copy');
-    return;
-  }
+function copyHistoryLinks(rows = historyItems) {
+  const urls = [...new Set(rows.map(h => h.url))];
+  if (!urls.length) return;
   copyToClipboard(urls.join('\n'));
   toast(`Copied ${urls.length} link${urls.length === 1 ? '' : 's'}`);
 }
@@ -21482,13 +21789,6 @@ function handleDelegatedListClick(e) {
     e.preventDefault();
     e.stopPropagation();
     send('BookmarkRemoveById', {id: removeBookmarkById.dataset.removeBookmarkId});
-    return;
-  }
-  const deleteHistory = e.target.closest('[data-delete-history-id]');
-  if (deleteHistory) {
-    e.preventDefault();
-    e.stopPropagation();
-    deleteHistoryEntry(Number(deleteHistory.dataset.deleteHistoryId));
     return;
   }
   const unblockAiSite = e.target.closest('[data-unblock-ai-site]');
@@ -22347,6 +22647,7 @@ document.addEventListener('keydown', e => {
   else if (ctrl && e.key === '0') { e.preventDefault(); zoomReset(); }
   else if (e.key === 'Escape') {
     if (nativeDialogActive) { e.preventDefault(); cancelNativeDialog(); }
+    else if (_ctxOverlayActive) _hideCtxMenu();
     else if (pwdFillTabId) hideFillPasswordBanner();
     else if (pwdGenTabId) hideGeneratedPasswordBanner();
     else if (document.getElementById('pwd-save-bar')?.style.display !== 'none') closeSavePasswordPopover();
@@ -22372,6 +22673,7 @@ document.addEventListener('keydown', e => {
     else if (siteInfoOpen) closeSiteInfo();
     else if (document.getElementById('update-modal').classList.contains('open')) minimizeUpdateModal();
     else if (bookmarkImportOpen()) closeBookmarkImport();
+    else if (historyPicked.size) clearHistoryPicks();
     else if (document.getElementById('settings-overlay').classList.contains('open')) closeSettings();
     else if (document.getElementById('tab-search-modal').classList.contains('open')) closeTabSearch();
     else if (document.getElementById('update-toast').classList.contains('visible')) dismissUpdateToast();

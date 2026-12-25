@@ -2,6 +2,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 pub fn run(conn: &Connection) -> Result<()> {
+    add_functions(conn)?;
     conn.execute_batch(SCHEMA)?;
     // Add is_incognito column if it doesn't exist (existing databases).
     let _ = conn.execute_batch(
@@ -13,7 +14,18 @@ pub fn run(conn: &Connection) -> Result<()> {
     let _ = conn.execute_batch("ALTER TABLE favicons ADD COLUMN data_uri TEXT;");
     add_missing_https(conn)?;
     // Whether the synced history has this visit. See cloud_merge.rs.
-    let _ = conn.execute_batch("ALTER TABLE history ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;");
+    let synced =
+        conn.execute_batch("ALTER TABLE history ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;");
+    // Which device the page was visited on. Empty: visited before this was recorded.
+    let device =
+        conn.execute_batch("ALTER TABLE history ADD COLUMN device TEXT NOT NULL DEFAULT '';");
+    if device.is_ok() && synced.is_err() {
+        // What still waits for its first upload was visited here.
+        conn.execute(
+            "UPDATE history SET device = ?1 WHERE synced = 0",
+            [super::cloud_merge::device_id(conn)],
+        )?;
+    }
     // When the user last changed it, for sync. 0: not since this column exists.
     for table in ["bookmarks", "bookmark_folders"] {
         let _ = conn.execute_batch(&format!(
@@ -24,6 +36,17 @@ pub fn run(conn: &Connection) -> Result<()> {
         "ALTER TABLE ai_chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';",
     );
     Ok(())
+}
+
+/// `site_of(url)`: the site of a page as the History page names it, without `www.`.
+fn add_functions(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    Ok(conn.create_scalar_function("site_of", 1, flags, |ctx| {
+        let url = url::Url::parse(&ctx.get::<String>(0)?);
+        let host = url.as_ref().ok().and_then(|u| u.host_str()).unwrap_or("");
+        Ok(host.strip_prefix("www.").unwrap_or(host).to_string())
+    })?)
 }
 
 /// Bookmarks saved from dragged text could lack `https://`, which kept them from opening and syncing.
@@ -219,3 +242,41 @@ CREATE INDEX IF NOT EXISTS idx_tabs_workspace ON tabs(workspace_id, position);
 CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_session ON ai_chat_messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_omnibox_learn_rank ON omnibox_learn(picks DESC, last_pick DESC);
 "#;
+
+#[cfg(test)]
+mod tests {
+    use crate::storage::{database, repositories::*, settings_store};
+
+    /// The history of Ventus 1.0.48, and settings a newer or older Ventus may have left.
+    #[test]
+    fn an_update_keeps_the_history_and_its_filters() {
+        let conn = database::in_memory().unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+            CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', workspace_id TEXT, visited_at INTEGER NOT NULL,
+                synced INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO settings VALUES('sync_device', '"me"'),
+                ('history_view', '{"range":"week","site":"a.test","from_a_newer_ventus":1}');
+            INSERT INTO history(url, title, visited_at, synced)
+                VALUES('https://a.test/', 'A', 1, 1), ('https://b.test/', 'B', 2, 0);"#,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            super::run(&conn).unwrap();
+            let kept: Vec<_> = list_history(&conn, 9)
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.title, e.device))
+                .collect();
+            let expected = [("B", "me"), ("A", "")].map(|(t, d)| (t.into(), d.into()));
+            assert_eq!(kept, expected);
+        }
+        let view: HistoryView = settings_store::get(&conn, "history_view").unwrap().unwrap();
+        assert_eq!(
+            (view.range.as_str(), view.site.as_str()),
+            ("week", "a.test")
+        );
+        assert_eq!(view.device, None);
+    }
+}

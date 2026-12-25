@@ -68,8 +68,7 @@ fn cloud_sync_kinds(event: &AppEvent) -> cloud::engine::Kinds<bool> {
             | ChromeCommand::BookmarkFolderRename { .. }
             | ChromeCommand::BookmarkFolderDelete { .. } => [true, false, false, false, false],
             ChromeCommand::HistoryClear
-            | ChromeCommand::DeleteHistoryEntry { .. }
-            | ChromeCommand::DeleteHistoryDay { .. } => [false, true, false, false, true],
+            | ChromeCommand::DeleteMatchingHistory { .. } => [false, true, false, false, true],
             ChromeCommand::SaveSettings { .. } => [false, false, true, false, true],
             ChromeCommand::PwdSaveConfirm
             | ChromeCommand::PwdImportCsv
@@ -593,8 +592,7 @@ mod cloud_sync_tests {
         }
         for cmd in [
             serde_json::json!({"cmd": "history_clear"}),
-            serde_json::json!({"cmd": "delete_history_entry", "id": 1}),
-            serde_json::json!({"cmd": "delete_history_day", "start": 0, "end": 1}),
+            serde_json::json!({"cmd": "delete_matching_history", "query": {"start": 0, "end": 1}}),
         ] {
             assert_eq!(kinds(cmd.clone()), [false, true, false, false, true], "{cmd}");
         }

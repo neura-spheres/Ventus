@@ -946,6 +946,14 @@ pub struct ChromeAppSettings<'a> {
 }
 
 impl AppSettings {
+    /// Reads a stored copy. A value this version cannot read falls back to its default alone,
+    /// never the whole copy: some settings exist only on this device and nothing restores them.
+    pub fn from_stored(stored: &serde_json::Value) -> Self {
+        let mut readable = serde_json::to_value(Self::default()).unwrap_or_default();
+        keep_readable(&mut readable, "", stored);
+        Self::deserialize(&readable).unwrap_or_default()
+    }
+
     pub fn for_chrome(&self) -> ChromeAppSettings<'_> {
         let nt = &self.new_tab;
         ChromeAppSettings {
@@ -983,6 +991,55 @@ impl AppSettings {
             settings_rev: self.settings_rev,
             beta_channel: self.beta_channel,
             dev: &self.dev,
+        }
+    }
+}
+
+/// Copies `stored` into `settings` at `path`, leaving out only what cannot be read.
+fn keep_readable(settings: &mut serde_json::Value, path: &str, stored: &serde_json::Value) {
+    let Some(slot) = settings.pointer_mut(path) else {
+        return;
+    };
+    let default = std::mem::replace(slot, stored.clone());
+    if AppSettings::deserialize(&*settings).is_ok() {
+        return;
+    }
+    let same_kind =
+        (default.is_object() && stored.is_object()) || (default.is_array() && stored.is_array());
+    if let Some(slot) = settings.pointer_mut(path) {
+        *slot = default;
+    }
+    if !same_kind {
+        tracing::warn!("settings: {path} unreadable, using its default");
+        return;
+    }
+    for (key, value) in stored.as_object().into_iter().flatten() {
+        // A key without a default, such as a site in a list of permissions, stays only if readable.
+        let slot = settings.pointer_mut(path).and_then(|v| v.as_object_mut());
+        let Some(group) = slot else { return };
+        if group.contains_key(key) {
+            keep_readable(settings, &format!("{path}/{key}"), value);
+            continue;
+        }
+        group.insert(key.clone(), value.clone());
+        if AppSettings::deserialize(&*settings).is_err() {
+            let slot = settings.pointer_mut(path).and_then(|v| v.as_object_mut());
+            slot.and_then(|group| group.remove(key));
+        }
+    }
+    if let Some(items) = stored.as_array() {
+        let mut kept = Vec::new();
+        for item in items {
+            kept.push(item.clone());
+            if let Some(slot) = settings.pointer_mut(path) {
+                *slot = kept.clone().into();
+            }
+            if AppSettings::deserialize(&*settings).is_err() {
+                kept.pop();
+            }
+        }
+        if let Some(slot) = settings.pointer_mut(path) {
+            *slot = kept.into();
         }
     }
 }
