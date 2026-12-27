@@ -439,6 +439,8 @@ pub struct SitePermissions {
     pub midi: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_management: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_pip: Option<String>,
 }
 
 impl Default for SitePermissions {
@@ -456,6 +458,7 @@ impl Default for SitePermissions {
             local_fonts: None,
             midi: None,
             window_management: None,
+            auto_pip: None,
         }
     }
 }
@@ -475,6 +478,7 @@ impl SitePermissions {
             "local_fonts" => self.local_fonts.as_deref(),
             "midi" => self.midi.as_deref(),
             "window_management" => self.window_management.as_deref(),
+            "auto_pip" => self.auto_pip.as_deref(),
             _ => None,
         }
     }
@@ -497,6 +501,7 @@ impl SitePermissions {
             "local_fonts" => self.local_fonts = value,
             "midi" => self.midi = value,
             "window_management" => self.window_management = value,
+            "auto_pip" => self.auto_pip = value,
             _ => return false,
         }
         true
@@ -505,7 +510,7 @@ impl SitePermissions {
 
 pub type SitePermissionMap = BTreeMap<String, SitePermissions>;
 
-pub const SITE_PERMISSION_KEYS: [&str; 12] = [
+pub const SITE_PERMISSION_KEYS: [&str; 13] = [
     "camera",
     "microphone",
     "geolocation",
@@ -518,6 +523,7 @@ pub const SITE_PERMISSION_KEYS: [&str; 12] = [
     "local_fonts",
     "midi",
     "window_management",
+    "auto_pip",
 ];
 
 pub fn valid_site_permission_key(key: &str) -> bool {

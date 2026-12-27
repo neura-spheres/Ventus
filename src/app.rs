@@ -1303,6 +1303,9 @@ pub enum TabAction {
         editor_id: String,
         action: PageTextEdit,
     },
+    ToggleVideoPip {
+        tab_id: String,
+    },
     ReadBlockedCount {
         tab_id: String,
     },
@@ -2904,6 +2907,12 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::ContextMenuSaveImage { url } => Some(TabAction::SaveImageAs { url }),
         ChromeCommand::CopyImage { url } => Some(TabAction::CopyImageToClipboard { url }),
+        ChromeCommand::ToggleVideoPip { tab_id } => {
+            if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
+                return None;
+            }
+            Some(TabAction::ToggleVideoPip { tab_id })
+        }
         ChromeCommand::ClearDownloads => {
             state.clear_listed_downloads();
             state.push_state_to_chrome(chrome);
@@ -4799,6 +4808,9 @@ fn set_site_permission(
     state.push_state_to_chrome(chrome);
     let _ = chrome
         .evaluate_script("window.__neura && window.__neura.showSuccess('Site permission saved')");
+    if permission == "auto_pip" {
+        return None;
+    }
     let Some(tab_id) = state.tab_manager.active_tab_id.clone() else {
         return None;
     };
@@ -4840,6 +4852,9 @@ fn set_default_permission(
     let _ = chrome.evaluate_script(
         "window.__neura && window.__neura.showSuccess('Default permission saved')",
     );
+    if permission == "auto_pip" {
+        return None;
+    }
     let tab_id = state.tab_manager.active_tab_id.clone()?;
     let tab = state.tab_manager.get_tab(&tab_id)?;
     let url = tab.url.clone();
@@ -6863,6 +6878,8 @@ pub fn handle_app_event_inner(
             can_back,
             editor,
             from_subframe: _,
+            has_video,
+            video_in_pip,
         } => {
             if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                 return None;
@@ -6889,8 +6906,8 @@ pub fn handle_app_event_inner(
             let adj_x = off_x + x * zoom;
             let adj_y = off_y + y * zoom;
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{},editor:{}}})",
-                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd, editor_js
+                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{},editor:{},hasVideo:{},videoInPip:{}}})",
+                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd, editor_js, has_video, video_in_pip
             ));
             None
         }

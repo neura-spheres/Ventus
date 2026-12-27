@@ -1938,6 +1938,65 @@ fn nc_resize_hit_test(
 }
 
 #[cfg(windows)]
+fn keep_pip_frameless(window: &tao::window::Window) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX,
+            WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        },
+    };
+    unsafe {
+        let hwnd = HWND(window.hwnd());
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let remove = WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+        let add = WS_CAPTION | WS_THICKFRAME | WS_SYSMENU;
+        let next = (style & !(remove.0 as isize)) | (add.0 as isize);
+        if next != style {
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND(0),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn monitor_work_area(window: &tao::window::Window) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::{
+        Foundation::HWND,
+        Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        },
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(HWND(window.hwnd()), MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            let r = info.rcWork;
+            return Some((r.left, r.top, r.right, r.bottom));
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+struct ResizeSubclassData {
+    fullscreen: Arc<AtomicBool>,
+    is_main: bool,
+}
+
+#[cfg(windows)]
 unsafe extern "system" fn resize_border_subclass_proc(
     hwnd: windows::Win32::Foundation::HWND,
     msg: u32,
@@ -1961,7 +2020,9 @@ unsafe extern "system" fn resize_border_subclass_proc(
         },
     };
 
-    let fullscreen = ref_data != 0 && (*(ref_data as *const AtomicBool)).load(Ordering::SeqCst);
+    let data = (ref_data != 0).then(|| &*(ref_data as *const ResizeSubclassData));
+    let fullscreen = data.is_some_and(|d| d.fullscreen.load(Ordering::SeqCst));
+    let is_main = data.is_none_or(|d| d.is_main);
 
     match msg {
         WM_ERASEBKGND => {
@@ -1970,7 +2031,7 @@ unsafe extern "system" fn resize_border_subclass_proc(
             let hdc = HDC(wparam.0 as isize);
             let mut rc = RECT::default();
             if hdc.0 != 0 && GetClientRect(hwnd, &mut rc).is_ok() {
-                if GLASS_ACTIVE.with(|g| g.get()) {
+                if is_main && GLASS_ACTIVE.with(|g| g.get()) {
                     let _ = FillRect(hdc, &rc, HBRUSH(GetStockObject(BLACK_BRUSH).0));
                 } else {
                     let color = if MAIN_BG_DARK.with(|d| d.get()) {
@@ -2023,7 +2084,7 @@ unsafe extern "system" fn resize_border_subclass_proc(
         WM_NCDESTROY => {
             let _ = RemoveWindowSubclass(hwnd, Some(resize_border_subclass_proc), id);
             if ref_data != 0 {
-                drop(Arc::from_raw(ref_data as *const AtomicBool));
+                drop(Box::from_raw(ref_data as *mut ResizeSubclassData));
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
@@ -2032,7 +2093,11 @@ unsafe extern "system" fn resize_border_subclass_proc(
 }
 
 #[cfg(windows)]
-fn install_resize_border_subclass(window: &tao::window::Window, fullscreen: Arc<AtomicBool>) {
+fn install_resize_border_subclass(
+    window: &tao::window::Window,
+    fullscreen: Arc<AtomicBool>,
+    is_main: bool,
+) {
     use windows::Win32::{
         Foundation::HWND,
         UI::{
@@ -2045,7 +2110,10 @@ fn install_resize_border_subclass(window: &tao::window::Window, fullscreen: Arc<
     };
 
     let hwnd = HWND(window.hwnd());
-    let raw = Arc::into_raw(fullscreen) as usize;
+    let raw = Box::into_raw(Box::new(ResizeSubclassData {
+        fullscreen,
+        is_main,
+    })) as usize;
     unsafe {
         if !SetWindowSubclass(
             hwnd,
@@ -2055,7 +2123,7 @@ fn install_resize_border_subclass(window: &tao::window::Window, fullscreen: Arc<
         )
         .as_bool()
         {
-            drop(Arc::from_raw(raw as *const AtomicBool));
+            drop(Box::from_raw(raw as *mut ResizeSubclassData));
             return;
         }
         let _ = SetWindowPos(

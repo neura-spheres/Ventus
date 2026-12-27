@@ -4,6 +4,7 @@ fn content_initialization_script(
     fingerprint: bool,
     fingerprint_seed: &str,
     pwd_key: &str,
+    pip_key: &str,
 ) -> std::borrow::Cow<'static, str> {
     let ad_prefix = if ad_block_script.is_empty() {
         String::new()
@@ -121,6 +122,180 @@ fn content_initialization_script(
     // permission, requestPermission and maxActions fall through to the native constructor.
     const construct = (_, args) => Object.setPrototypeOf(new VN(...args), Native.prototype);
     try { window.Notification = new Proxy(Native, {construct}); } catch (_) {}
+  })();
+  // Shared across mediaSession, Document PiP, and Auto-PiP tab lifecycle.
+  const __mediaActions = new Map();
+  let __autoPipUntil = 0;
+  let __sharePipTrack = null;
+  const clearSharePip = e => { if (e.isTrusted) __sharePipTrack = null; };
+  window.addEventListener('pointerdown', clearSharePip, true);
+  window.addEventListener('keydown', clearSharePip, true);
+  let __autoVideoPip = null;
+  let __videoRequest = null;
+  const __liveCaptureTracks = new Set();
+  const __trackStream = (stream) => {
+    try {
+      if (!stream || typeof stream.getTracks !== 'function') return;
+      for (const track of stream.getTracks()) {
+        if (!track || track.readyState === 'ended') continue;
+        __liveCaptureTracks.add(track);
+        track.addEventListener('ended', () => __liveCaptureTracks.delete(track), {once: true});
+      }
+    } catch (_) {}
+  };
+  const __hasLiveCapture = () => {
+    for (const track of __liveCaptureTracks) {
+      if (track && track.readyState === 'live') return true;
+      __liveCaptureTracks.delete(track);
+    }
+    return false;
+  };
+  try {
+    if (navigator.mediaDevices) {
+      for (const method of ['getUserMedia', 'getDisplayMedia']) {
+        if (typeof navigator.mediaDevices[method] === 'function') {
+          wrapNative(navigator.mediaDevices, method, (orig, self, args) => {
+            const p = Reflect.apply(orig, self, args);
+            if (p && typeof p.then === 'function') p.then(stream => {
+              __trackStream(stream);
+              if (method === 'getDisplayMedia') {
+                const track = stream.getVideoTracks()[0];
+                const surface = track?.getSettings().displaySurface;
+                __sharePipTrack = surface === 'window' || surface === 'monitor' ? track : null;
+              }
+            }, () => {});
+            return p;
+          });
+        }
+      }
+    }
+  } catch (_) {}
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) window.__neuraAutoPipExit?.();
+  });
+  (() => {
+    // WebView2 drops Document PiP options from WindowFeatures (HasSize=false, Toolbar=true).
+    // Forward sanitized size & opener preference right before the native requestWindow call so
+    // Rust wraps the matching about:blank NewWindowRequested as an always-on-top PiP window.
+    const pipKey = __PIP_KEY__;
+    const reportVideo = active => post({cmd: 'pip_video', key: pipKey, active});
+    // A handler may return void and finish native entry after we switch back.
+    // Retain the request until the actual entry event, not a fixed polling delay.
+    if (window.HTMLVideoElement) {
+      wrapNative(window.HTMLVideoElement.prototype, 'requestPictureInPicture', (orig, self, args) => {
+        const request = Date.now() <= __autoPipUntil ? {video: self, stale: false} : null;
+        __autoPipUntil = 0;
+        __videoRequest = request;
+        const result = Reflect.apply(orig, self, args);
+        if (request) result.catch(() => {
+          if (__videoRequest === request) __videoRequest = null;
+        });
+        return result;
+      });
+    }
+    document.addEventListener('enterpictureinpicture', e => {
+      if (!e.isTrusted || !document.pictureInPictureElement) return;
+      reportVideo(true);
+      if (__videoRequest?.video !== e.target) return;
+      const stale = __videoRequest.stale;
+      __videoRequest = null;
+      __autoVideoPip = document.pictureInPictureElement;
+      if (stale || !document.hidden) window.__neuraAutoPipExit?.();
+    }, true);
+    document.addEventListener('leavepictureinpicture', e => {
+      if (!e.isTrusted) return;
+      __autoVideoPip = null;
+      reportVideo(false);
+    }, true);
+    window.addEventListener('pagehide', () => reportVideo(false));
+    try {
+      const dpip = window.documentPictureInPicture;
+      if (dpip && typeof dpip.requestWindow === 'function') {
+        // WebView2 suspends the hidden opener's animation frames. A conference
+        // app can be waiting on one of them to mount the entire PiP interface.
+        // Keep the opener's real frame ID so cancellation and return still work.
+        const frames = new Map();
+        const cancel = window.cancelAnimationFrame.bind(window);
+        const mirror = (pip, id, callback) => {
+          pip.requestAnimationFrame(time => {
+            if (!document.hidden || pip.closed || !frames.delete(id)) return;
+            cancel(id);
+            callback.call(window, time + (pip.performance.timeOrigin - performance.timeOrigin));
+          });
+        };
+        document.addEventListener('visibilitychange', () => {
+          const pip = dpip.window;
+          if (document.hidden && pip && !pip.closed)
+            frames.forEach((callback, id) => mirror(pip, id, callback));
+        });
+        wrapNative(window, 'requestAnimationFrame', (orig, self, args) => {
+          const callback = args[0];
+          if (typeof callback !== 'function' || (!__mediaActions.has('enterpictureinpicture') && !dpip.window))
+            return Reflect.apply(orig, self, args);
+          const id = Reflect.apply(orig, self, [time => {
+            if (frames.delete(id)) callback.call(window, time);
+          }]);
+          frames.set(id, callback);
+          if (document.hidden && dpip.window) mirror(dpip.window, id, callback);
+          return id;
+        });
+        wrapNative(window, 'cancelAnimationFrame', (orig, self, args) => {
+          frames.delete(Number(args[0]));
+          return Reflect.apply(orig, self, args);
+        });
+        // WebView2 can keep a moved stream's player attached to the hidden
+        // opener's compositor. Only watch live videos present before requestWindow.
+        const hasLiveVideo = v => v.srcObject?.getVideoTracks?.().some(t => t.readyState === 'live');
+        const watchMovedStreams = (pip, videos) => {
+          const doc = pip.document;
+          const observer = new MutationObserver(check);
+          function check() {
+            for (const video of videos) {
+              if (video.ownerDocument !== doc || !video.isConnected) continue;
+              videos.delete(video);
+              if (!hasLiveVideo(video)) continue;
+              const {parentNode, nextSibling, paused} = video;
+              // An inert document forces Blink to release the old player without
+              // replacing the element, its event listeners or its MediaStream.
+              doc.implementation.createHTMLDocument().adoptNode(video);
+              parentNode.insertBefore(video, nextSibling);
+              if (!paused) video.play().catch(() => {});
+            }
+            if (!videos.size) observer.disconnect();
+          }
+          observer.observe(doc, {childList: true, subtree: true});
+          pip.addEventListener('pagehide', () => observer.disconnect(), {once: true});
+          check();
+        };
+        wrapNative(dpip, 'requestWindow', (orig, self, args) => {
+          const videos = new Set(Array.from(document.querySelectorAll('video')).filter(hasLiveVideo));
+          try {
+            const opts = (args && args[0] && typeof args[0] === 'object') ? args[0] : {};
+            const dim = v => (typeof v === 'number' && Number.isFinite(v) && v > 0)
+              ? Math.min(Math.round(v), 10000) : 0;
+            const autoEntered = Date.now() <= __autoPipUntil;
+            const fromShare = __sharePipTrack?.readyState === 'live';
+            __sharePipTrack = null;
+            if (autoEntered) __autoPipUntil = 0;
+            post({
+              cmd: 'pip_request',
+              key: pipKey,
+              width: dim(opts.width),
+              height: dim(opts.height),
+              disallow_return_to_opener: Boolean(opts.disallowReturnToOpener),
+              auto_entered: autoEntered,
+              from_share: fromShare,
+            });
+          } catch (_) {}
+          const request = Reflect.apply(orig, self, args);
+          request.then(pip => {
+            if (document.hidden) frames.forEach((callback, id) => mirror(pip, id, callback));
+            if (videos.size) watchMovedStreams(pip, videos);
+          }).catch(() => {});
+          return request;
+        });
+      }
+    } catch (_) {}
   })();
   (() => {
     if (location.origin !== 'https://chatgpt.com') return;
@@ -699,10 +874,8 @@ fn content_initialization_script(
     const tag = el && el.tagName;
     if (tag === 'IMG') {
       imageSrc = el.currentSrc || el.src || '';
-    } else if (tag === 'VIDEO' || tag === 'AUDIO') {
-      imageSrc = el.src || el.currentSrc || '';
     } else if (el && !textField && !linkUrl
-        && !['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'CANVAS', 'SVG'].includes(tag)
+        && !['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'CANVAS', 'SVG', 'VIDEO', 'AUDIO'].includes(tag)
         && !(el.closest && el.closest('svg, button, [role="button"]'))
         && ![...el.childNodes].some(n => n.nodeType === 3 && n.data.trim())) {
       // Like Chrome, see through an empty overlay to the image under it (WhatsApp, Instagram).
@@ -716,6 +889,17 @@ fn content_initialization_script(
         }
       }
     }
+    let pipVideo = el && el.closest ? el.closest('video') : null;
+    if (!pipVideo) {
+      for (const n of document.elementsFromPoint(e.clientX, e.clientY)) {
+        if (n.tagName === 'VIDEO') { pipVideo = n; break; }
+      }
+    }
+    const hasVideo = !!(pipVideo && document.pictureInPictureEnabled
+      && !pipVideo.disablePictureInPicture
+      && (pipVideo.readyState >= 1 || pipVideo.videoWidth > 0));
+    window.__ventusPipTarget = hasVideo ? pipVideo : null;
+    const videoInPip = !!(hasVideo && document.pictureInPictureElement === pipVideo);
     contextTextEdit = captureContextTextEdit(textField, e);
     const editor = contextTextEdit && {
       id: contextTextEdit.id, writable: contextTextEdit.writable, canCopy: contextTextEdit.canCopy,
@@ -732,7 +916,9 @@ fn content_initialization_script(
       selected_text: sel.slice(0, 300).replace(/[\ud800-\udbff]$/, ''),
       editor,
       page_url: location.href,
-      can_back: history.length > 1
+      can_back: history.length > 1,
+      has_video: hasVideo,
+      video_in_pip: videoInPip
     });
   };
   // A site that stops the event before it reaches window owns this menu.
@@ -752,7 +938,6 @@ fn content_initialization_script(
     let __mediaActive = false;
     let __hadMediaPlayback = false;
     let __lastMediaKey = '';
-    const __mediaActions = new Map();
     const __trackedMedia = new Set();
     try {
       if (window.HTMLMediaElement && HTMLMediaElement.prototype) {
@@ -856,6 +1041,50 @@ fn content_initialization_script(
         }
         setTimeout(() => __syncMediaSession(__collectMedia()), 120);
       } catch (_) {}
+    };
+    window.__neuraCanAutoPip = () => {
+      if (!document.hidden || !__mediaActions.has('enterpictureinpicture')
+          || window.documentPictureInPicture?.window || document.pictureInPictureElement
+          || __videoRequest) return false;
+      return __hasLiveCapture()
+        || __collectMedia().some(m => !m.paused && !m.ended && m.readyState > 1)
+        || navigator.mediaSession?.playbackState === 'playing';
+    };
+    // Tao can finish switching before WebView2 delivers visibilitychange.
+    window.__neuraPrepareAutoPip = () => {
+      if (!__mediaActions.has('enterpictureinpicture')) return false;
+      if (document.hidden) return window.__neuraCanAutoPip();
+      return new Promise(resolve => {
+        const finish = () => {
+          if (!document.hidden) return;
+          clearTimeout(expiry);
+          document.removeEventListener('visibilitychange', finish);
+          resolve(window.__neuraCanAutoPip());
+        };
+        const expiry = setTimeout(() => {
+          document.removeEventListener('visibilitychange', finish);
+          resolve(false);
+        }, 2000);
+        document.addEventListener('visibilitychange', finish);
+      });
+    };
+    window.__neuraAutoPipEnter = () => {
+      try {
+        if (!window.__neuraCanAutoPip()) return false;
+        const fn = __mediaActions.get('enterpictureinpicture');
+        __autoPipUntil = Date.now() + 2000;
+        const ret = fn({action: 'enterpictureinpicture', reason: 'contentoccluded'});
+        if (ret && typeof ret.then === 'function') ret.then(undefined, () => {});
+        return true;
+      } catch (_) { __autoPipUntil = 0; return false; }
+    };
+    window.__neuraAutoPipExit = () => {
+      __autoPipUntil = 0;
+      if (__videoRequest) __videoRequest.stale = true;
+      if (!__autoVideoPip || document.pictureInPictureElement !== __autoVideoPip) return false;
+      __autoVideoPip = null;
+      document.exitPictureInPicture().catch(() => {});
+      return true;
     };
     const __checkAudio = function() {
       const all = __collectMedia();
@@ -1070,7 +1299,10 @@ fn content_initialization_script(
 })();
 "#;
     let pwd_key_json = serde_json::to_string(pwd_key).unwrap_or_else(|_| "\"\"".to_string());
-    let script = script.replace("__PWD_KEY__", &pwd_key_json);
+    let pip_key_json = serde_json::to_string(pip_key).unwrap_or_else(|_| "\"\"".to_string());
+    let script = script
+        .replace("__PWD_KEY__", &pwd_key_json)
+        .replace("__PIP_KEY__", &pip_key_json);
     if ad_prefix.is_empty() && privacy_prefix.is_empty() {
         return std::borrow::Cow::Owned(script);
     }
@@ -1185,7 +1417,22 @@ mod content_menu_tests {
     use super::*;
 
     fn script() -> String {
-        content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key").into_owned()
+        content_initialization_script(1.0, "", false, "test-seed", "test-pwd-key", "test-pip-key")
+            .into_owned()
+    }
+
+    #[test]
+    fn content_script_hooks_document_pip_and_video_context_menu() {
+        let script = script();
+        assert!(script.contains("window.documentPictureInPicture"));
+        assert!(script.contains("cmd: 'pip_request'"));
+        assert!(script.contains("auto_entered: autoEntered"));
+        assert!(script.contains("window.__neuraAutoPipEnter"));
+        assert!(script.contains("window.__neuraAutoPipExit"));
+        assert!(script.contains("'getUserMedia', 'getDisplayMedia'"));
+        assert!(script.contains("has_video: hasVideo"));
+        assert!(script.contains("window.__ventusPipTarget"));
+        assert!(!script.contains("__PIP_KEY__"));
     }
 
     #[test]
