@@ -63,6 +63,8 @@ pub enum News {
     UpToDate,
     /// The account now has every visit up to this time.
     HistorySaved { until: i64 },
+    /// There are more bookmarks than the account can hold, so they stay here. Said once.
+    TooManyBookmarks,
 }
 
 enum Ask {
@@ -103,6 +105,7 @@ impl Engine {
             saves: VecDeque::new(),
             retry: Default::default(),
             told: false,
+            too_many: false,
         };
         let task = rt.spawn(work.run(heard, listen));
         Self {
@@ -173,6 +176,7 @@ struct Work<T> {
     saves: VecDeque<Instant>,
     retry: Kinds<Retry>,
     told: bool,
+    too_many: bool,
 }
 
 impl<T: Fn(News) + Send + 'static> Work<T> {
@@ -366,6 +370,17 @@ impl<T: Fn(News) + Send + 'static> Work<T> {
                 None => self.read(kind).await?,
             };
             if let Some(data) = kind.merge(local, known.data.as_deref().unwrap_or_default()) {
+                if kind == Kind::Bookmarks {
+                    // The account would refuse it every time. The next edit tries again.
+                    let too_many = data.len() > cloud_merge::MOST_BOOKMARK_BYTES;
+                    if too_many && !std::mem::replace(&mut self.too_many, true) {
+                        (self.tell)(News::TooManyBookmarks);
+                    }
+                    self.too_many = too_many;
+                    if too_many {
+                        return Ok(());
+                    }
+                }
                 self.freshen().await?;
                 let session = &self.session;
                 let (token, uid) = (&session.id_token, &session.uid);
@@ -499,10 +514,15 @@ mod tests {
         while b_news.try_recv().is_ok() {}
         a.upload(Kind::Bookmarks, all);
         assert!(b_news.recv_timeout(Duration::from_secs(2)).is_err());
-        // One kind that the database refuses, here because it is too long, holds back no other.
-        a.upload(Kind::Bookmarks, bookmark(&"x".repeat(600_000)));
+        // More bookmarks than the account can hold are said once, and hold back nothing else.
+        for _ in 0..2 {
+            a.upload(Kind::Bookmarks, bookmark(&"x".repeat(600_000)));
+        }
         a.upload(Kind::Settings, r#"{"settings_rev":4}"#.into());
         assert_eq!(changed(&b_news).0, Kind::Settings);
+        let said = a_news.try_iter();
+        let said = said.filter(|news| matches!(news, News::TooManyBookmarks));
+        assert_eq!(said.count(), 1);
         // Closing sends what waits.
         let task = quiet.finish();
         let last = device(false).0;

@@ -123,7 +123,7 @@ if ( $hasRegexes$ ) {
 
 // Execute scriptlets
 if ( todo.size && todo.has(0) === false ) {
-    const arglists = /* 6 */ ["","26","11,0,1","11,2,3","11,4,5","11,6,7"];
+    const arglists = /* 6 */ ["","27","11,0,1","11,2,3","11,4,5","11,6,7"];
     const args = /* 8 */ ["window.LIEPAJNIEKIEM_ADBLOCK","null","window.LIEPAJNIEKIEM_ADBLOCK_COUNTER","999","window.LIEPAJNIEKIEM_HAS_ADBLOCK","0","window.liepajniekiemStats.event","function() {}"];
     const { functionRefs } = scriptletGlobals;
     for ( const ref of todo ) {
@@ -139,6 +139,6 @@ if ( todo.size && todo.has(0) === false ) {
 /******************************************************************************/
 
 // End of local scope
-})("94d728e6-923f-488b-8f11-a622f68460bc");
+})("e0f2eae4-d8e3-4584-98d4-c8cbed04882a");
 
 void 0;

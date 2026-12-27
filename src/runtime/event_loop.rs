@@ -344,6 +344,101 @@
                     ));
                 }
             }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::BookmarkImportSources)) => {
+                let proxy = proxy_main.clone();
+                rt.spawn_blocking(move || {
+                    let sources = browser::bookmark_import::sources();
+                    let _ = proxy.send_event(AppEvent::BookmarkSources(sources));
+                });
+            }
+            Event::UserEvent(AppEvent::BookmarkSources(sources)) => {
+                if let Ok(list) = serde_json::to_string(&sources) {
+                    let _ = chrome.evaluate_script(&format!(
+                        "window.__neura&&window.__neura.setBookmarkSources({list})"
+                    ));
+                }
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::GetHistoryPage {
+                query,
+                offset,
+                reply,
+                choices,
+            })) => {
+                let proxy = proxy_main.clone();
+                rt.spawn_blocking(move || {
+                    let path = utils::platform::data_dir().join("neura.db");
+                    let read = database::open(&path).and_then(|conn| {
+                        migrations::add_functions(&conn)?;
+                        Ok(app::history_page(&conn, &query, offset, &reply, choices))
+                    });
+                    // The page waits for an answer, so it always gets one.
+                    let page = read.unwrap_or_else(|error| {
+                        tracing::warn!(target: "ventus::history", %error, "history not read");
+                        serde_json::json!({"reply": reply, "offset": offset, "items": [], "total": 0, "visits": 0, "has_more": false})
+                    });
+                    let _ = proxy.send_event(AppEvent::HistoryPage(page.to_string()));
+                });
+            }
+            Event::UserEvent(AppEvent::HistoryPage(page)) => {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura&&window.__neura.setHistoryPage({page})"
+                ));
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::BookmarkImport { path, name })) => {
+                use browser::bookmark_import;
+                let proxy = proxy_main.clone();
+                let picker = rfd::FileDialog::new()
+                    .set_parent(&window)
+                    .set_title("Import bookmarks")
+                    .add_filter("Bookmarks file", &["html", "htm"]);
+                rt.spawn_blocking(move || {
+                    let found = path
+                        .or_else(|| picker.pick_file())
+                        .map(|path| bookmark_import::read(&path))
+                        .transpose()
+                        .map_err(|error| {
+                            tracing::warn!(error = format!("{error:#}"), "bookmarks not read");
+                            error.to_string()
+                        });
+                    let _ = proxy.send_event(AppEvent::BookmarksRead { name, found });
+                });
+            }
+            Event::UserEvent(AppEvent::Chrome(ChromeCommand::BookmarkExport)) => {
+                // Another window may have added some.
+                state.reload_bookmarks();
+                let count = state.cached_bookmarks.len();
+                let html = browser::bookmark_import::to_html(
+                    &state.bookmark_bar_order,
+                    &state.cached_bookmark_folders,
+                    &state.cached_bookmarks,
+                );
+                let day = chrono::Local::now().format("%Y-%m-%d");
+                let picker = rfd::FileDialog::new()
+                    .set_parent(&window)
+                    .set_title("Export bookmarks")
+                    .set_file_name(format!("ventus-bookmarks-{day}.html"))
+                    .add_filter("Bookmarks file", &["html"]);
+                let proxy = proxy_main.clone();
+                rt.spawn_blocking(move || {
+                    let Some(path) = picker.save_file() else {
+                        return;
+                    };
+                    let saved = std::fs::write(path, html).map_err(|error| {
+                        tracing::warn!(%error, "bookmarks not exported");
+                        "The file couldn't be saved there. Choose another folder.".to_string()
+                    });
+                    let plural = if count == 1 { "" } else { "s" };
+                    let saved = saved.map(|()| format!("Exported {count} bookmark{plural}."));
+                    let _ = proxy.send_event(AppEvent::BookmarksExported(saved));
+                });
+            }
+            Event::UserEvent(AppEvent::BookmarksExported(saved)) => {
+                let kind = if saved.is_ok() { "success" } else { "error" };
+                let message = serde_json::Value::String(saved.unwrap_or_else(|error| error));
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura&&window.__neura.mediaNotice({message},'{kind}')"
+                ));
+            }
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::ChatGptAccount { action, profile })) => {
                 if action == ai::chatgpt::AccountAction::Cancel {
                     if let Some(task) = chatgpt_account_task.take() {
@@ -1425,7 +1520,17 @@
                 exit_now();
             }
 
+            Event::UserEvent(AppEvent::WakeFlush) => {}
+
             Event::UserEvent(AppEvent::ContentProcessFailed { tab_id, fatal }) => {
+                if handle_ubol_counter_process_failed(
+                    &tab_id,
+                    fatal,
+                    &mut normal_ubol,
+                    &mut incognito_ubol,
+                ) {
+                    return;
+                }
                 if tab_id == "__chrome__" {
                     tracing::error!(
                         target: "ventus::content",
@@ -2358,16 +2463,24 @@
                     return;
                 }
                 let ubol_result = match &app_event {
-                    AppEvent::UbolSyncComplete { generation, incognito, ready } => Some((*generation, *incognito, *ready)),
-                    AppEvent::UbolSyncTimeout { generation, incognito } => Some((*generation, *incognito, false)),
+                    AppEvent::UbolSyncComplete { generation, incognito, ready } => Some((*generation, *incognito, *ready, true)),
+                    AppEvent::UbolSyncTimeout { generation, incognito, stuck } => Some((*generation, *incognito, false, *stuck)),
                     _ => None,
                 };
-                if let Some((generation, incognito, ready)) = ubol_result {
+                if let Some((generation, incognito, ready, done)) = ubol_result {
                     let gate = if incognito { &mut incognito_ubol } else { &mut normal_ubol };
+                    if let (true, Some(dir)) = (done && ubol_needs_reinstall(gate, generation, ready), ubol_dir.as_deref()) {
+                        tracing::warn!(target: "ventus::ubol", generation, "ubol: reused copy did not become ready; reinstalling");
+                        gate.probe = None;
+                        // Only the normal profile reuses a copy, and chrome shares that profile.
+                        start_ubol_sync(gate, incognito, ubol_sites(&state, incognito), &chrome, None, dir, &proxy_main, &rt);
+                        return;
+                    }
                     let retried = gate.failed;
-                    if finish_ubol_sync(gate, generation, !ready) {
+                    let changed = if done { finish_ubol_sync(gate, generation, !ready) } else { release_late_ubol(gate, generation) };
+                    if changed {
                         if !ready && !retried {
-                            let _ = chrome.evaluate_script("window.__neura&&window.__neura.showError('Ad blocker startup was incomplete. It will retry on the next page load.')");
+                            let _ = chrome.evaluate_script("window.__neura&&window.__neura.showError('Ad blocker is not ready yet, so pages may show ads. Ventus will keep trying.')");
                         } else if ready && retried {
                             let _ = chrome.evaluate_script("window.__neura&&window.__neura.showSuccess('Ad blocker is ready. Reload the page to apply it.')");
                         }
@@ -2402,9 +2515,7 @@
                     }
                     return;
                 }
-                if let AppEvent::BlockedCount { tab_id, incognito, count } = &app_event {
-                    let gate = if *incognito { &mut incognito_ubol } else { &mut normal_ubol };
-                    gate.count_asked = None;
+                if let AppEvent::BlockedCount { tab_id, count } = &app_event {
                     let _ = chrome.evaluate_script(&format!(
                         "window.__neura&&window.__neura.setBlockedCount({},{})",
                         serde_json::json!(tab_id),
@@ -2818,7 +2929,7 @@
                     }
                     queue_cloud_sync(&rt, &proxy_main, &mut sync_queued);
                 }
-                clear_stale_cover(&mut state, &chrome);
+                clear_stale_cover(&mut state, &chrome, pending_wake_build.as_ref());
                 let cover_cleared = cover_before && !state.content_cover_open;
                 if let Some(tab_id) = load_end_tab_id {
                     let still_loading = state
@@ -4612,9 +4723,9 @@
                             );
                         }
                     }
-                    // A private session ends with its last page. The hidden count page must not
+                    // A private session ends with its last page. The hidden uBOL pages must not
                     // outlive it, or cookies and logins carry over to the next private tab.
-                    if incognito_ubol.counter.is_some()
+                    if (incognito_ubol.counter.is_some() || (incognito_ubol.failed && incognito_ubol.probe.is_some()))
                         && !content_views.keys().any(|id| state.tab_manager.tab_is_incognito(id))
                     {
                         incognito_ubol.close_pages();
@@ -4788,9 +4899,14 @@
                             &mut load_watches,
                             &mut load_watch_next,
                         );
+                        // WebView2 controller creation pumps Win32 messages inside
+                        // MainEventsCleared, which can leave arriving UserEvents in tao's
+                        // internal event_buffer once we return to ControlFlow::Wait.
+                        // Posting a no-op UserEvent wakes tao immediately so it drains them.
+                        let _ = proxy_main.send_event(AppEvent::WakeFlush);
                     }
                 }
-                if clear_stale_cover(&mut state, &chrome) {
+                if clear_stale_cover(&mut state, &chrome, pending_wake_build.as_ref()) {
                     apply_layout(
                         &chrome,
                         chrome_hwnd,
@@ -5190,8 +5306,15 @@
                 let zoom_before = state.settings.appearance.zoom_level;
                 let theme_before = std::mem::discriminant(&state.settings.appearance.theme);
                 let glass_before = state.settings.appearance.transparent_glass;
+                let ad_blocker_before = state.settings.privacy.ad_blocker_enabled;
                 let generation = state.trust.lock().unwrap().clear_generation;
                 if state.reload_settings() {
+                    if ad_blocker_before != state.settings.privacy.ad_blocker_enabled {
+                        // Another window toggled uBOL in the shared browser process, so drop
+                        // any cached counter WebView tied to the old extension instance.
+                        normal_ubol.counter = None;
+                        incognito_ubol.counter = None;
+                    }
                     sync_media_setting(state.settings.downloads.media_download_button, &content_views, &mut media_probe);
                     #[cfg(windows)]
                     if generation != state.trust.lock().unwrap().clear_generation {

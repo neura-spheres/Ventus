@@ -1177,10 +1177,13 @@ fn attach_process_failed_handler(
             "WebView2 ProcessFailed"
         );
         if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
-            let _ = proxy.send_event(AppEvent::BrowserProcessExited {
-                exit_code,
-                incognito,
-            });
+            // The tab reports this too, and Incognito recovers once per report.
+            if tab_id != UBOL_COUNTER_INCOGNITO_ID {
+                let _ = proxy.send_event(AppEvent::BrowserProcessExited {
+                    exit_code,
+                    incognito,
+                });
+            }
         } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
             || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
         {

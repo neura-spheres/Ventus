@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::cloud::{AuthSession, UserProfile};
+use crate::storage::repositories::{HistoryQuery, HistoryView};
 
 fn default_corner_alpha() -> u8 {
     255
@@ -322,6 +323,17 @@ pub enum ChromeCommand {
         folder_id: String,
     },
     BookmarkNewFolder,
+    /// List the browsers on this computer that have bookmarks.
+    BookmarkImportSources,
+    /// Import from a profile folder that `BookmarkImportSources` listed. Without one, ask for an
+    /// exported HTML file. `name` is what to call it in messages.
+    BookmarkImport {
+        #[serde(default)]
+        path: Option<std::path::PathBuf>,
+        name: String,
+    },
+    /// Save all bookmarks to an HTML file that other browsers can import.
+    BookmarkExport,
     OpenSettings,
     CloseSettings,
     CaptureBlurBackdrop,
@@ -394,8 +406,16 @@ pub enum ChromeCommand {
         q: String,
     },
     GetHistoryPage {
-        q: String,
+        query: HistoryQuery,
         offset: i64,
+        /// Comes back with the answer, so the page can tell which question it belongs to.
+        reply: String,
+        /// Also send the devices and sites to choose from.
+        #[serde(default)]
+        choices: bool,
+    },
+    SaveHistoryView {
+        view: HistoryView,
     },
     OmniboxSuggest {
         q: String,
@@ -428,12 +448,8 @@ pub enum ChromeCommand {
         q: String,
     },
     RefreshTrends,
-    DeleteHistoryEntry {
-        id: i64,
-    },
-    DeleteHistoryDay {
-        start: i64,
-        end: i64,
+    DeleteMatchingHistory {
+        query: HistoryQuery,
     },
     PwdSaveConfirm,
     PwdSaveDismiss,
@@ -757,6 +773,9 @@ impl ChromeCommand {
             ChromeCommand::BookmarkFolderRename { .. } => Some("bookmark_folder_rename"),
             ChromeCommand::BookmarkFolderDelete { .. } => Some("bookmark_folder_delete"),
             ChromeCommand::BookmarkNewFolder => Some("bookmark_new_folder"),
+            ChromeCommand::BookmarkImportSources => Some("bookmark_import_sources"),
+            ChromeCommand::BookmarkImport { .. } => Some("bookmark_import"),
+            ChromeCommand::BookmarkExport => Some("bookmark_export"),
             ChromeCommand::OpenSettings => Some("open_settings"),
             ChromeCommand::CloseSettings => Some("close_settings"),
             ChromeCommand::CaptureBlurBackdrop => Some("capture_blur_backdrop"),
@@ -796,9 +815,9 @@ impl ChromeCommand {
             ChromeCommand::OmniboxPick { .. } => Some("omnibox_pick"),
             ChromeCommand::OmniboxSetPref { .. } => Some("omnibox_set_pref"),
             ChromeCommand::RefreshTrends => Some("refresh_trends"),
-            ChromeCommand::DeleteHistoryEntry { .. } => Some("delete_history_entry"),
             ChromeCommand::GetHistoryPage { .. } => Some("get_history_page"),
-            ChromeCommand::DeleteHistoryDay { .. } => Some("delete_history_day"),
+            ChromeCommand::SaveHistoryView { .. } => Some("save_history_view"),
+            ChromeCommand::DeleteMatchingHistory { .. } => Some("delete_matching_history"),
             ChromeCommand::PwdSaveConfirm => Some("password_save_confirm"),
             ChromeCommand::PwdSaveDismiss => Some("password_save_dismiss"),
             ChromeCommand::PwdList => Some("password_list"),
@@ -868,6 +887,34 @@ impl ChromeCommand {
             ChromeCommand::SendReport { .. } => Some("send_report"),
         }
     }
+
+    /// Detailed command name for slow-handler / freeze diagnostics (`MainEventTimer`).
+    /// Keeps `report_name()` unchanged so high-frequency internal UI messages are not
+    /// promoted into feature-usage reports.
+    pub fn perf_label(&self) -> &'static str {
+        self.report_name().unwrap_or_else(|| match self {
+            ChromeCommand::GetHistory { .. } => "get_history",
+            ChromeCommand::OmniboxSuggest { .. } => "omnibox_suggest",
+            ChromeCommand::FetchSearchSuggestions { .. } => "fetch_search_suggestions",
+            ChromeCommand::GetFileIcons { .. } => "get_file_icons",
+            ChromeCommand::SearchTabs { .. } => "search_tabs",
+            ChromeCommand::FindInPage { .. } => "find_in_page",
+            ChromeCommand::SidebarPeek { .. } => "sidebar_peek",
+            ChromeCommand::SidebarAutoClose => "sidebar_auto_close",
+            ChromeCommand::SidebarClipWidth { .. } => "sidebar_clip_width",
+            ChromeCommand::SidebarFrost { .. } => "sidebar_frost",
+            ChromeCommand::SuggestionOverlay { .. } => "suggestion_overlay",
+            ChromeCommand::MediaButtonHover { .. } => "media_button_hover",
+            ChromeCommand::ChromeReady => "chrome_ready",
+            ChromeCommand::ContentPointerDown => "content_pointer_down",
+            ChromeCommand::CloseContextMenu => "close_context_menu",
+            ChromeCommand::GetBlockedCount => "get_blocked_count",
+            ChromeCommand::NewtabPainted { .. } => "newtab_painted",
+            ChromeCommand::ResizeDevtools { .. } => "resize_devtools",
+            ChromeCommand::WebShortcut { .. } => "check_web_shortcut",
+            _ => "chrome_cmd",
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -922,6 +969,15 @@ pub enum AppEvent {
     },
     ChatGptAccountState(u64, crate::ai::chatgpt::AccountState),
     OllamaModels(Vec<String>),
+    BookmarkSources(Vec<crate::browser::bookmark_import::Source>),
+    /// The answer to `GetHistoryPage`, as JSON.
+    HistoryPage(String),
+    BookmarksExported(Result<String, String>),
+    /// Bookmarks read for `BookmarkImport`. None: the user closed the file window.
+    BookmarksRead {
+        name: String,
+        found: Result<Option<crate::browser::bookmark_import::Found>, String>,
+    },
     SaveSession {
         id: u64,
     },
@@ -943,6 +999,9 @@ pub enum AppEvent {
     NewtabHoldTimeout {
         id: u64,
     },
+    /// Posted right after a deferred WebView2 build inside `MainEventsCleared` so tao
+    /// wakes immediately and drains any events buffered during the nested message pump.
+    WakeFlush,
     Shortcut {
         code: u32,
     },
@@ -1013,10 +1072,11 @@ pub enum AppEvent {
     UbolSyncTimeout {
         generation: u64,
         incognito: bool,
+        /// False: only stop holding pages. True: uBOL will not finish anymore.
+        stuck: bool,
     },
     BlockedCount {
         tab_id: String,
-        incognito: bool,
         count: Option<u32>,
     },
     /// Turning the ad blocker off finished (or gave up waiting).
@@ -1505,6 +1565,10 @@ impl AppEvent {
             AppEvent::SaveSession { .. } => "save_session",
             AppEvent::ChatGptAccountState(..) => "chatgpt_account_state",
             AppEvent::OllamaModels(_) => "ollama_models",
+            AppEvent::BookmarkSources(_) => "bookmark_sources",
+            AppEvent::BookmarksExported(_) => "bookmarks_exported",
+            AppEvent::HistoryPage(_) => "history_page",
+            AppEvent::BookmarksRead { .. } => "bookmarks_read",
             AppEvent::AppPanelSleep { .. } => "app_panel_sleep",
             AppEvent::CoverWatchdog { .. } => "cover_watchdog",
             AppEvent::NewtabHoldTimeout { .. } => "newtab_hold_timeout",
@@ -1620,6 +1684,7 @@ impl AppEvent {
             AppEvent::MediaSessionUpdate(_) => "media_session_update",
             AppEvent::MediaArtworkReady { .. } => "media_artwork_ready",
             AppEvent::MediaKeyAction { .. } => "media_key_action",
+            AppEvent::WakeFlush => "wake_flush",
         }
     }
 }
@@ -1647,6 +1712,36 @@ mod tests {
         current.fetch_add(1, Ordering::SeqCst);
         assert!(sent.from_current_run().is_none());
         assert!(AppEvent::CurrencyRatesFailed.from_current_run().is_some());
+    }
+
+    #[test]
+    fn perf_label_names_high_frequency_commands_without_changing_report_name() {
+        use super::{ChromeCommand, WebShortcutAction};
+        assert_eq!(ChromeCommand::GetBlockedCount.report_name(), None);
+        assert_eq!(
+            ChromeCommand::GetBlockedCount.perf_label(),
+            "get_blocked_count"
+        );
+        assert_eq!(
+            ChromeCommand::SidebarPeek {
+                visible: true,
+                pinned: false
+            }
+            .perf_label(),
+            "sidebar_peek"
+        );
+        assert_eq!(
+            ChromeCommand::WebShortcut {
+                tab_id: "t1".into(),
+                action: WebShortcutAction::Check,
+            }
+            .perf_label(),
+            "check_web_shortcut"
+        );
+        assert_eq!(
+            ChromeCommand::SwitchTab { id: "t1".into() }.perf_label(),
+            "switch_tab"
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 
 const BAR_KEY: &str = "bookmark_bar_order";
 const BAR_TIME_KEY: &str = "bookmark_bar_order_at";
@@ -26,6 +26,8 @@ const ACCOUNT_KEY: &str = "sync_account";
 const KEEP_DELETIONS_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 /// A record in the cloud holds 1 MiB at most, so long addresses count too.
 const MOST_HISTORY_BYTES: usize = 600_000;
+/// Bookmarks have no limit of their own. Past this many bytes the account refuses the record.
+pub const MOST_BOOKMARK_BYTES: usize = 1_040_000;
 /// Visits that travel with the open tabs until this many are waiting. Then the whole history goes up.
 pub const LIVE_VISITS: usize = 40;
 const DEVICE_KEY: &str = "sync_device";
@@ -35,7 +37,10 @@ const LONGEST_TITLE: usize = 200;
 const LONGEST_URL: usize = 2000;
 const FORGET_DEVICE_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const RESTATE_MS: i64 = 24 * 60 * 60 * 1000;
-const MAX_HISTORY_DELETIONS: usize = 500;
+/// About 70 bytes each, so they fit in the record beside the visits. chrome.html warns past this.
+const MAX_HISTORY_DELETIONS: usize = 4000;
+const DEVICE_NAMES_KEY: &str = "device_names";
+const LONGEST_DEVICE_ID: usize = 64;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -84,7 +89,7 @@ impl Bookmarks {
             folders: repositories::list_bookmark_folders(conn)?,
             deleted: deleted.collect::<rusqlite::Result<_>>()?,
             bar: Bar {
-                order: settings_store::get(conn, BAR_KEY)?.unwrap_or_default(),
+                order: saved_bar_order(conn)?,
                 at: settings_store::get(conn, BAR_TIME_KEY)?.unwrap_or(0),
             },
         })
@@ -139,6 +144,8 @@ impl Bookmarks {
                     if reordered {
                         mine.position = theirs.position;
                     }
+                    // Added again after a deletion, or on two devices apart: all settle on one time.
+                    mine.created_at = mine.created_at.max(theirs.created_at);
                     if theirs.edited_at > mine.edited_at {
                         mine.name = theirs.name;
                         mine.edited_at = theirs.edited_at;
@@ -168,6 +175,7 @@ impl Bookmarks {
             if reordered {
                 mine.position = theirs.position;
             }
+            mine.created_at = mine.created_at.max(theirs.created_at);
             if theirs.edited_at > mine.edited_at {
                 mine.title = theirs.title;
                 mine.folder_id = theirs.folder_id;
@@ -261,6 +269,37 @@ pub fn apply_bookmarks(conn: &Connection, cloud: &str) -> Result<()> {
     Ok(tx.commit()?)
 }
 
+/// Everything on the bookmarks bar from left to right: the saved order, then what it does not list
+/// yet. `computeBarEntries()` in chrome.html shows the same.
+pub fn bar_order(
+    saved: &[BarOrderRef],
+    folders: &[BookmarkFolder],
+    bookmarks: &[Bookmark],
+) -> Vec<BarOrderRef> {
+    let loose = bookmarks.iter().filter(|b| b.folder_id.is_none());
+    let on_bar: Vec<(&str, bool)> = folders
+        .iter()
+        .map(|f| (f.id.as_str(), true))
+        .chain(loose.map(|b| (b.id.as_str(), false)))
+        .collect();
+    let known: HashSet<(&str, bool)> = on_bar.iter().copied().collect();
+    let saved = saved.iter().map(|entry| (entry.id.as_str(), entry.folder));
+    let mut seen = HashSet::new();
+    saved
+        .filter(|entry| known.contains(entry))
+        .chain(on_bar.iter().copied())
+        .filter(|entry| seen.insert(*entry))
+        .map(|(id, folder)| BarOrderRef {
+            id: id.to_string(),
+            folder,
+        })
+        .collect()
+}
+
+pub fn saved_bar_order(conn: &Connection) -> Result<Vec<BarOrderRef>> {
+    Ok(settings_store::get(conn, BAR_KEY)?.unwrap_or_default())
+}
+
 pub fn save_bar_order(conn: &Connection, order: &[BarOrderRef]) -> Result<()> {
     settings_store::set(conn, BAR_KEY, &order)?;
     note_order_changed(conn)
@@ -299,8 +338,15 @@ impl History {
     fn parse(json: &str) -> Self {
         let v: Value = serde_json::from_str(json).unwrap_or_default();
         let span = |line: &Value| Some((line["visited_at"].as_i64()?, line["until"].as_i64()?));
+        let mut entries: Vec<HistoryEntry> = list(&v);
+        for e in entries
+            .iter_mut()
+            .filter(|e| e.device.len() > LONGEST_DEVICE_ID)
+        {
+            e.device.clear();
+        }
         Self {
-            entries: list(&v),
+            entries,
             deleted: v
                 .as_array()
                 .into_iter()
@@ -322,10 +368,22 @@ impl History {
     fn json(&self) -> String {
         let mut room = MOST_HISTORY_BYTES;
         let entries = self.entries.iter().take(HISTORY_LIMIT as usize);
-        let entries = entries.map(|e| json!(e)).take_while(|line| {
-            let size = line.to_string().len();
-            room = room.saturating_sub(size);
+        // Ventus Mobile counts the longer form, and both have to stop at the same visit. Lines from
+        // the account are short already, so with very long addresses it can differ by a few visits.
+        let entries = entries.take_while(|e| {
+            room = room.saturating_sub(json!(e).to_string().len());
             room > 0
+        });
+        // Every save sends this to all devices, so it has only what they read. Ventus 1.0.48 skips a
+        // line without an id.
+        let entries = entries.map(|e| {
+            let title: String = e.title.chars().take(LONGEST_TITLE).collect();
+            let mut line =
+                json!({"id": 0, "url": e.url, "title": title, "visited_at": e.visited_at});
+            if !e.device.is_empty() {
+                line["device"] = json!(e.device);
+            }
+            line
         });
         let deleted = self.deleted.iter().map(
             |(from, until)| json!({"id": 0, "url": "", "title": "", "visited_at": from, "until": until}),
@@ -339,17 +397,28 @@ impl History {
         self.deleted
             .extend(theirs.map(|(from, until)| (from, until.min(now + 1))));
         self.deleted = join_spans(std::mem::take(&mut self.deleted));
-        let mut seen: HashSet<(String, i64)> = self
-            .entries
-            .iter()
-            .map(|e| (e.url.clone(), e.visited_at))
-            .collect();
-        self.entries.extend(
-            other
-                .entries
-                .into_iter()
-                .filter(|e| is_valid_url(&e.url) && seen.insert((e.url.clone(), e.visited_at))),
-        );
+        let mut seen: HashMap<(String, i64), usize> = HashMap::new();
+        for (at, e) in self.entries.iter().enumerate() {
+            seen.entry((e.url.clone(), e.visited_at)).or_insert(at);
+        }
+        for e in other.entries {
+            if !is_valid_url(&e.url) {
+                continue;
+            }
+            match seen.entry((e.url.clone(), e.visited_at)) {
+                // An older Ventus saves the history without the devices.
+                Entry::Occupied(at) => {
+                    let mine = &mut self.entries[*at.get()];
+                    if mine.device.is_empty() {
+                        mine.device = e.device;
+                    }
+                }
+                Entry::Vacant(new) => {
+                    new.insert(self.entries.len());
+                    self.entries.push(e);
+                }
+            }
+        }
         let deleted = &self.deleted;
         self.entries.retain(|e| {
             let gone = |(from, until): &Span| (*from..*until).contains(&e.visited_at);
@@ -436,9 +505,9 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
     // All in one transaction: a commit per row froze the window for seconds.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let entries = repositories::list_history(&tx, HISTORY_LIMIT as usize)?;
-    let known: HashSet<(String, i64)> = entries
+    let known: HashMap<(String, i64), String> = entries
         .iter()
-        .map(|e| (e.url.clone(), e.visited_at))
+        .map(|e| ((e.url.clone(), e.visited_at), e.device.clone()))
         .collect();
     let mut merged = History {
         entries,
@@ -456,19 +525,25 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
     }
     let mut inserted = 0;
     for e in merged.entries.iter().take(HISTORY_LIMIT as usize) {
-        if known.contains(&(e.url.clone(), e.visited_at)) {
+        if let Some(device) = known.get(&(e.url.clone(), e.visited_at)) {
+            if *device != e.device {
+                tx.execute(
+                    "UPDATE history SET device = ?1 WHERE url = ?2 AND visited_at = ?3 AND device = ''",
+                    params![e.device, e.url, e.visited_at],
+                )?;
+            }
             continue;
         }
+        // `known` ends at the newest 1,000. This computer can have the visit further back.
         inserted += tx.execute(
-            "INSERT INTO history(url, title, workspace_id, visited_at, synced) VALUES(?1,?2,?3,?4,1)",
-            params![e.url, e.title, e.workspace_id, e.visited_at],
+            "INSERT INTO history(url, title, workspace_id, visited_at, device, guess, synced)
+             SELECT ?1,?2,?3,?4,?5,CASE ?5 WHEN '' THEN '?' ELSE '' END,1
+             WHERE NOT EXISTS (SELECT 1 FROM history WHERE url = ?1 AND visited_at = ?4)",
+            params![e.url, e.title, e.workspace_id, e.visited_at, e.device],
         )?;
     }
     if inserted > 0 {
-        tx.execute(
-            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY visited_at DESC LIMIT ?1)",
-            [HISTORY_LIMIT],
-        )?;
+        guess_devices(&tx)?;
     }
     tx.commit()?;
     tracing::info!(target: "ventus::sync", inserted, deleted = gone.len(), "cloud history merged");
@@ -533,10 +608,122 @@ pub fn other_devices(conn: &Connection, cloud: &str) -> Vec<Device> {
 
 /// The visits that came with the other devices' tabs, in the form `apply_history` reads.
 pub fn visits_of(devices: &[Device]) -> String {
-    let visits = devices.iter().flat_map(|device| &device.visits);
-    let lines = visits
-        .map(|v| json!({"id": 0, "url": v.url, "title": v.title, "visited_at": v.visited_at}));
+    let visits = devices
+        .iter()
+        .flat_map(|device| device.visits.iter().map(move |visit| (device, visit)));
+    let lines = visits.map(|(device, v)| {
+        json!({"id": 0, "url": v.url, "title": v.title, "visited_at": v.visited_at, "device": device.id})
+    });
     Value::from_iter(lines).to_string()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceName {
+    pub name: String,
+    pub platform: String,
+}
+
+/// The names of the other devices, by id. The account forgets a device after a while, but its visits
+/// stay in the history.
+pub fn device_names(conn: &Connection) -> BTreeMap<String, DeviceName> {
+    settings_store::get(conn, DEVICE_NAMES_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+pub fn remember_devices(conn: &Connection, devices: &[Device]) -> Result<()> {
+    let mut names = device_names(conn);
+    let before = names.clone();
+    for device in devices {
+        let name = device.name.chars().take(LONGEST_TITLE).collect();
+        let platform = device.platform.chars().take(LONGEST_DEVICE_ID).collect();
+        names.insert(device.id.clone(), DeviceName { name, platform });
+    }
+    if names != before {
+        settings_store::set(conn, DEVICE_NAMES_KEY, &names)?;
+        guess_devices(conn)?;
+    }
+    Ok(())
+}
+
+/// Finds out where the visits from before `device` was recorded were made. Runs once.
+///
+/// A visit made here is saved as it happens, so the times rise with the ids. Visits from the account
+/// were added newest first, so there the times fall. Everything before the first fall was visited
+/// here. A row that falls, or that the next one falls from, came from another device: its `guess` is
+/// "?" until `guess_devices` knows which. The rest could be from anywhere and stays unknown.
+///
+/// `first`: the history comes from a version that only marked what was not uploaded, all of it made
+/// here.
+pub fn place_old_visits(conn: &Connection, first: bool) -> Result<()> {
+    const STEPS: &str = "SELECT id, visited_at, LAG(id) OVER o AS head,
+        LAG(visited_at) OVER o AS before, LEAD(visited_at) OVER o AS after
+        FROM history WINDOW o AS (ORDER BY id)";
+    conn.execute(
+        &format!(
+            "UPDATE history SET guess = '?' WHERE device = '' AND NOT (?1 AND synced = 0)
+             AND id IN (SELECT id FROM ({STEPS}) WHERE visited_at <= before OR after <= visited_at)"
+        ),
+        [first],
+    )?;
+    conn.execute(
+        &format!(
+            "UPDATE history SET device = ?1 WHERE device = '' AND guess = '' AND ((?2 AND synced = 0)
+             OR id < IFNULL((SELECT MIN(head) FROM ({STEPS}) WHERE visited_at <= before), ?3))"
+        ),
+        params![device_id(conn), first, i64::MAX],
+    )?;
+    guess_devices(conn)
+}
+
+/// Gives visits that came from another device, without its name, to the only one there is. This stays
+/// on this computer: in `device` it would win over what the other device says itself later.
+fn guess_devices(conn: &Connection) -> Result<()> {
+    let waiting = "SELECT EXISTS(SELECT 1 FROM history WHERE guess = '?')";
+    if !conn.query_row(waiting, [], |row| row.get(0))? {
+        return Ok(());
+    }
+    let mine = device_id(conn);
+    let one_device = |ids: &[String]| match ids.first() {
+        Some(one) => {
+            let same = same_device(conn, one);
+            ids.iter().all(|id| same.contains(id))
+        }
+        None => true,
+    };
+    let mut others: Vec<String> = device_names(conn).into_keys().collect();
+    others.retain(|id| *id != mine);
+    // The names alone often settle it, without reading the whole history.
+    if !one_device(&others) {
+        return Ok(());
+    }
+    others.extend(
+        conn.prepare("SELECT DISTINCT device FROM history WHERE device != ''")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?,
+    );
+    others.retain(|id| *id != mine);
+    if let Some(one) = others.first().filter(|_| one_device(&others)) {
+        conn.execute("UPDATE history SET guess = ?1 WHERE guess = '?'", [one])?;
+    }
+    Ok(())
+}
+
+/// The ids behind one choice of the device filter. A phone that was set up again has a new id but the
+/// same name. This computer always stands alone.
+pub fn same_device(conn: &Connection, id: &str) -> Vec<String> {
+    let mine = device_id(conn);
+    let names = device_names(conn);
+    let mut ids = vec![id.to_string()];
+    if let Some(name) = names.get(id).filter(|_| id != mine) {
+        let same = |(other, named): &(&String, &DeviceName)| {
+            *named == name && *other != id && **other != mine
+        };
+        ids.extend(names.iter().filter(same).map(|(other, _)| other.clone()));
+    }
+    ids
 }
 
 pub fn device_id(conn: &Connection) -> String {
@@ -777,6 +964,154 @@ mod tests {
         assert_eq!(list_bookmark_folders(&a.0).unwrap()[0].name, "Home");
     }
 
+    use crate::browser::bookmark_import::Item;
+
+    fn found(folder: Option<&str>, title: &str, url: &str) -> Item {
+        Item {
+            folder: folder.map(String::from),
+            title: title.into(),
+            url: url.into(),
+        }
+    }
+
+    #[test]
+    fn imported_bookmarks_reach_the_other_devices_in_the_same_order() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        a.add("https://mine.test/");
+        let removed = a.add("https://back.test/");
+        a.sync(&mut c);
+        b.sync(&mut c);
+        remove_bookmark(&a.0, &removed).unwrap();
+        let folder = add_bookmark_folder(&a.0, "Work").unwrap().id;
+        a.sync(&mut c);
+
+        let items = [
+            found(None, "", "https://icon.test/"),
+            found(Some("Food"), "Pie", "https://pie.test/"),
+            found(Some("Work"), "Job", "https://job.test/"),
+            found(Some("Food"), "Eat", "https://eat.test/"),
+            found(None, "Mine again", "https://mine.test/"),
+            found(None, "Back", "https://back.test/"),
+            found(None, "Twice", "https://pie.test/"),
+        ];
+        assert_eq!(import_bookmarks(&a.0, &items, usize::MAX).unwrap(), Some(5));
+        // A second import of the same browser changes nothing, not even the time of the order.
+        let before = bookmarks_json(&a.0).unwrap();
+        assert_eq!(import_bookmarks(&a.0, &items, usize::MAX).unwrap(), Some(0));
+        assert_eq!(bookmarks_json(&a.0).unwrap(), before);
+
+        a.upload(&mut c);
+        b.sync(&mut c);
+        for device in [&a, &b] {
+            let folders = list_bookmark_folders(&device.0).unwrap();
+            let name = |id: &str| folders.iter().find(|f| f.id == id).map(|f| f.name.clone());
+            assert_eq!(folders.len(), 2);
+            let all = list_bookmarks(&device.0).unwrap();
+            let shown: Vec<_> = all
+                .iter()
+                .map(|b| (b.title.as_str(), b.folder_id.as_deref().and_then(name)))
+                .collect();
+            let (food, work) = (Some("Food".to_string()), Some("Work".to_string()));
+            assert_eq!(
+                shown,
+                [
+                    ("https://mine.test/", None),
+                    ("https://icon.test/", None),
+                    ("Pie", food.clone()),
+                    ("Job", work),
+                    ("Eat", food),
+                    ("Back", None),
+                ]
+            );
+            assert!(all[1].icon_only);
+            let id = |url: &str| all.iter().find(|b| b.url == url).unwrap().id.clone();
+            let food = folders
+                .iter()
+                .find(|f| f.name == "Food")
+                .unwrap()
+                .id
+                .clone();
+            assert_eq!(
+                device.bar(),
+                [
+                    folder.clone(),
+                    id("https://mine.test/"),
+                    id("https://icon.test/"),
+                    food,
+                    id("https://back.test/"),
+                ]
+            );
+        }
+        // Both sides agree, so nothing goes back and forth.
+        assert_eq!(merge_bookmarks(&bookmarks_json(&b.0).unwrap(), &c.0), None);
+    }
+
+    #[test]
+    fn thousands_of_bookmarks_fit_into_the_account() {
+        let device = Device::new();
+        let items: Vec<_> = (0..3000)
+            .map(|n| {
+                found(
+                    Some(&format!("Folder {}", n / 40)),
+                    &format!("A page title of the usual length, number {n}"),
+                    &format!("https://www.example{n}.com/articles/2026/some-page-title-{n}"),
+                )
+            })
+            .collect();
+        let import = |most| import_bookmarks(&device.0, &items, most).unwrap();
+        // Too many: nothing is kept, or the bookmarks already here could not sync either.
+        let before = bookmarks_json(&device.0).unwrap();
+        assert_eq!(import(100_000), None);
+        assert_eq!(bookmarks_json(&device.0).unwrap(), before);
+        assert_eq!(import(MOST_BOOKMARK_BYTES), Some(3000));
+    }
+
+    #[test]
+    fn two_devices_that_import_the_same_browser_share_its_folders() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let items = [
+            found(Some("Food"), "Pie", "https://pie.test/"),
+            found(Some("Work"), "Job", "https://job.test/"),
+        ];
+        let import = |device: &Device| import_bookmarks(&device.0, &items, usize::MAX).unwrap();
+        import(&a);
+        import(&b);
+        a.sync(&mut c);
+        b.sync(&mut c);
+        a.sync(&mut c);
+        for device in [&a, &b] {
+            // Both agree, so neither saves the whole record again at its next start.
+            assert_eq!(
+                merge_bookmarks(&bookmarks_json(&device.0).unwrap(), &c.0),
+                None
+            );
+            let folders = list_bookmark_folders(&device.0).unwrap();
+            let names: Vec<_> = folders.iter().map(|f| f.name.as_str()).collect();
+            assert_eq!(names, ["Food", "Work"]);
+            assert_eq!(list_bookmarks(&device.0).unwrap().len(), 2);
+        }
+        // A folder that was deleted comes back with a new import, and one that got a new name stays.
+        let id = |name| {
+            let folders = list_bookmark_folders(&a.0).unwrap();
+            folders.into_iter().find(|f| f.name == name).unwrap().id
+        };
+        delete_bookmark_folder(&a.0, &id("Food")).unwrap();
+        rename_bookmark_folder(&a.0, &id("Work"), "Job hunt").unwrap();
+        for url in ["https://pie.test/", "https://job.test/"] {
+            remove_bookmark_by_url(&a.0, url).unwrap();
+        }
+        assert_eq!(import(&a), Some(2));
+        a.upload(&mut c);
+        b.sync(&mut c);
+        for device in [&a, &b] {
+            let folders = list_bookmark_folders(&device.0).unwrap();
+            let mut names: Vec<_> = folders.iter().map(|f| f.name.as_str()).collect();
+            names.sort();
+            assert_eq!(names, ["Food", "Job hunt", "Work"]);
+            assert_eq!(list_bookmarks(&device.0).unwrap().len(), 2);
+        }
+    }
+
     #[test]
     fn deleted_items_stay_deleted() {
         let (a, b, mut c) = (Device::new(), Device::new(), cloud());
@@ -867,8 +1202,8 @@ mod tests {
         b.visit("https://b.test/", now - 1000);
         let one = list_history(&a.0, 9).unwrap()[1].id;
         assert_eq!(
-            delete_history_entry(&a.0, one).unwrap().as_deref(),
-            Some("https://one.test/")
+            delete_matching_history(&a.0, &only(one)).unwrap(),
+            [(one, "https://one.test/".to_string())]
         );
         a.upload(&mut c);
         assert!(!c.1.contains("one.test"));
@@ -1033,6 +1368,210 @@ mod tests {
         assert!(merge_tabs(&device_json(&a.0, "PC", None, false, false), &gone).is_none());
     }
 
+    fn only(id: i64) -> HistoryQuery {
+        HistoryQuery {
+            ids: Some(vec![id]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_deletion_in_a_long_history_neither_repeats_nor_returns_visits() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        for n in 0..HISTORY_LIMIT + 500 {
+            for device in [&a, &b] {
+                device.visit(&format!("https://a.test/{n}"), 1000 + n);
+            }
+        }
+        a.sync(&mut c);
+        b.sync(&mut c);
+        for at in [5, 700, 1300] {
+            let id = list_history(&b.0, 9999).unwrap()[at].id;
+            delete_matching_history(&b.0, &only(id)).unwrap();
+        }
+        for _ in 0..2 {
+            b.sync(&mut c);
+            a.sync(&mut c);
+        }
+        for device in [&a, &b] {
+            let all = list_history(&device.0, 9999).unwrap();
+            let once: HashSet<i64> = all.iter().map(|e| e.visited_at).collect();
+            assert_eq!(all.len() as i64, HISTORY_LIMIT + 497);
+            assert_eq!(once.len(), all.len());
+        }
+    }
+
+    fn devices(d: &Device) -> Vec<(String, String)> {
+        let all = list_history(&d.0, 100).unwrap().into_iter();
+        all.map(|e| (e.title, e.device)).collect()
+    }
+
+    #[test]
+    fn a_visit_keeps_its_device_everywhere() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let (a_id, b_id) = (device_id(&a.0), device_id(&b.0));
+        add_history(&a.0, "https://a.test/", "A", None).unwrap();
+        a.sync(&mut c);
+        wait();
+        add_history(&b.0, "https://b.test/", "B", None).unwrap();
+        b.sync(&mut c);
+        a.sync(&mut c);
+        let both = [("B", &b_id), ("A", &a_id)].map(|(t, d)| (t.to_string(), d.clone()));
+        assert_eq!(devices(&a), both);
+        assert_eq!(devices(&b), both);
+
+        // An older Ventus saves the history without the devices. Nothing is lost here, and a new
+        // device learns them from the next upload or from the visits that come with the tabs.
+        let mut stripped: Value = serde_json::from_str(&c.1).unwrap();
+        for line in stripped.as_array_mut().unwrap() {
+            line.as_object_mut().unwrap().remove("device");
+        }
+        c.1 = stripped.to_string();
+        assert!(
+            merge_history(&history_json(&a.0).unwrap(), &c.1).is_none(),
+            "not worth an upload, or old and new versions would answer each other"
+        );
+        a.sync(&mut c);
+        assert_eq!(devices(&a), both);
+        let new = Device::new();
+        apply_history(&new.0, &c.1).unwrap();
+        assert!(devices(&new).iter().all(|(_, device)| device.is_empty()));
+        let tabs = merge_tabs(&device_json(&a.0, "PC", None, true, false), "").unwrap();
+        let seen = other_devices(&new.0, &tabs);
+        apply_history(&new.0, &visits_of(&seen)).unwrap();
+        assert_eq!(devices(&new)[1], both[1]);
+
+        // The name stays known after the device left the account.
+        remember_devices(&new.0, &seen).unwrap();
+        remember_devices(&new.0, &[]).unwrap();
+        assert_eq!(device_names(&new.0)[&a_id].name, "PC");
+    }
+
+    /// Ventus 1.0.49 knew the device of new visits only.
+    #[test]
+    fn old_visits_get_their_device_once() {
+        let conn = crate::storage::database::in_memory().unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+            CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', workspace_id TEXT, visited_at INTEGER NOT NULL,
+                synced INTEGER NOT NULL DEFAULT 1, device TEXT NOT NULL DEFAULT '');
+            INSERT INTO settings VALUES('sync_device', '"me"'), ('device_names',
+                '{"ph":{"name":"Phone","platform":"android"},"ph0":{"name":"Phone","platform":"android"}}');
+            INSERT INTO history(url, visited_at, device) VALUES
+                ('https://a.test/', 100, ''), ('https://a.test/', 200, ''), ('https://a.test/', 300, ''),
+                ('https://a.test/', 350, ''), ('https://a.test/', 250, ''), ('https://a.test/', 150, ''),
+                ('https://a.test/', 400, ''), ('https://a.test/', 500, ''),
+                ('https://a.test/', 600, 'me'), ('https://a.test/', 700, 'ph');"#,
+        )
+        .unwrap();
+        let count = |device: &str| {
+            let query = repositories::HistoryQuery {
+                view: repositories::HistoryView {
+                    device: Some(device.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            repositories::count_history(&conn, &query).unwrap().1
+        };
+        for _ in 0..2 {
+            crate::storage::migrations::run(&conn).unwrap();
+            // Both ids of the phone are one choice.
+            assert_eq!(
+                [count("me"), count("ph"), count("ph0"), count("")],
+                [4, 4, 4, 2]
+            );
+        }
+        // A guess stays here, or it would win over what the phone says.
+        let json: Value = serde_json::from_str(&history_json(&conn).unwrap()).unwrap();
+        let named = |at: i64| {
+            let line = json
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["visited_at"] == at);
+            line.unwrap()["device"].as_str().map(str::to_string)
+        };
+        assert_eq!((named(100), named(250)), (Some("me".into()), None));
+
+        let line = |at: i64, device: &str| json!({"id": 0, "url": "https://a.test/", "title": "", "visited_at": at, "device": device});
+        // The phone names what it knows, and an older Ventus sends a visit without a name.
+        let cloud = json!([
+            line(400, "ph0"),
+            line(250, "tablet"),
+            line(800, ""),
+            line(100, "")
+        ]);
+        apply_history(&conn, &cloud.to_string()).unwrap();
+        assert_eq!(count("tablet"), 1, "the real device replaces the guess");
+        assert_eq!([count("me"), count("ph"), count("")], [4, 4, 2]);
+        assert_eq!(count("ph") + count("me") + count("") + count("tablet"), 11);
+
+        // Alone again, the phone gets the visit that waited.
+        conn.execute("DELETE FROM history WHERE device = 'tablet'", [])
+            .unwrap();
+        guess_devices(&conn).unwrap();
+        assert_eq!([count("ph"), count("")], [5, 1]);
+    }
+
+    #[test]
+    fn a_new_install_does_not_claim_the_history_of_the_account() {
+        let new = Device::new();
+        let lines =
+            Value::from_iter([300, 200, 100].map(
+                |at| json!({"id": 0, "url": "https://a.test/", "title": "", "visited_at": at}),
+            ));
+        apply_history(&new.0, &lines.to_string()).unwrap();
+        crate::storage::migrations::run(&new.0).unwrap();
+        assert!(devices(&new).iter().all(|(_, device)| device.is_empty()));
+    }
+
+    #[test]
+    fn the_account_gets_short_lines_that_older_versions_read() {
+        /// What Ventus 1.0.48 reads.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Old {
+            id: i64,
+            url: String,
+            title: String,
+            workspace_id: Option<String>,
+            visited_at: i64,
+        }
+        let a = Device::new();
+        let long = "\u{e9}".repeat(500);
+        add_history(&a.0, "https://a.test/", &long, Some("work")).unwrap();
+        let json = history_json(&a.0).unwrap();
+        assert!(!json.contains("workspace_id") && !json.contains("favicon"));
+        let old: Vec<Old> = serde_json::from_str(&json).unwrap();
+        assert_eq!(old[0].url, "https://a.test/");
+        assert_eq!(old[0].title.chars().count(), LONGEST_TITLE);
+
+        // The long form that is in the account already is no reason to save again.
+        let mut before: Value = serde_json::from_str(&json).unwrap();
+        before[0]["id"] = 7.into();
+        before[0]["title"] = long.into();
+        before[0]["workspace_id"] = "work".into();
+        before[0]["favicon"] = Value::Null;
+        assert!(merge_history(&json, &before.to_string()).is_none());
+    }
+
+    #[test]
+    fn sync_does_not_shorten_the_history_of_this_computer() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        for n in 0..HISTORY_LIMIT + 200 {
+            a.visit(&format!("https://a.test/{n}"), 1000 + n);
+        }
+        b.visit("https://b.test/", 5000);
+        b.upload(&mut c);
+        for _ in 0..2 {
+            a.sync(&mut c);
+            let all = list_history(&a.0, 9999).unwrap();
+            assert_eq!(all.len() as i64, HISTORY_LIMIT + 201);
+        }
+    }
+
     #[test]
     fn tabs_from_the_cloud_are_web_pages_only() {
         let a = Device::new();
@@ -1056,7 +1595,7 @@ mod tests {
             join_spans(vec![(5, 9), (1, 3), (3, 4), (6, 7), (8, 8)]),
             [(1, 4), (5, 9)]
         );
-        let mut many: Vec<Span> = (0..600).map(|n| (1000 + n * 2, 1001 + n * 2)).collect();
+        let mut many: Vec<Span> = (0..4100).map(|n| (1000 + n * 2, 1001 + n * 2)).collect();
         many.push((0, 900));
         let kept = join_spans(many);
         assert_eq!(kept.len(), MAX_HISTORY_DELETIONS);

@@ -49,6 +49,7 @@ fn cloud_sync_kinds(event: &AppEvent) -> cloud::engine::Kinds<bool> {
         // Whatever changed here while Ventus was closed or offline.
         AppEvent::Synced { news: News::UpToDate, .. } => [true; 5],
         AppEvent::ContentMetadata { .. } => [false, false, false, false, true],
+        AppEvent::BookmarksRead { found: Ok(Some(_)), .. } => [true, false, false, false, false],
         AppEvent::PasswordSyncVerified { error: None, .. } => [false, false, false, true, false],
         AppEvent::Chrome(cmd) => match cmd {
             ChromeCommand::BookmarkAdd
@@ -67,8 +68,7 @@ fn cloud_sync_kinds(event: &AppEvent) -> cloud::engine::Kinds<bool> {
             | ChromeCommand::BookmarkFolderRename { .. }
             | ChromeCommand::BookmarkFolderDelete { .. } => [true, false, false, false, false],
             ChromeCommand::HistoryClear
-            | ChromeCommand::DeleteHistoryEntry { .. }
-            | ChromeCommand::DeleteHistoryDay { .. } => [false, true, false, false, true],
+            | ChromeCommand::DeleteMatchingHistory { .. } => [false, true, false, false, true],
             ChromeCommand::SaveSettings { .. } => [false, false, true, false, true],
             ChromeCommand::PwdSaveConfirm
             | ChromeCommand::PwdImportCsv
@@ -592,12 +592,16 @@ mod cloud_sync_tests {
         }
         for cmd in [
             serde_json::json!({"cmd": "history_clear"}),
-            serde_json::json!({"cmd": "delete_history_entry", "id": 1}),
-            serde_json::json!({"cmd": "delete_history_day", "start": 0, "end": 1}),
+            serde_json::json!({"cmd": "delete_matching_history", "query": {"start": 0, "end": 1}}),
         ] {
             assert_eq!(kinds(cmd.clone()), [false, true, false, false, true], "{cmd}");
         }
         assert_eq!(kinds(serde_json::json!({"cmd": "reload"})), [false; 5]);
+        let imported = AppEvent::BookmarksRead {
+            name: "Chrome".into(),
+            found: Ok(Some(Default::default())),
+        };
+        assert_eq!(cloud_sync_kinds(&imported), [true, false, false, false, false]);
     }
 
     #[test]
