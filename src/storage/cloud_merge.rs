@@ -351,23 +351,11 @@ impl History {
         for line in v.as_array().into_iter().flatten() {
             if let (Some(id), Some(label)) = (line["device"].as_str(), line["device_name"].as_str())
             {
-                if !id.is_empty()
-                    && id.len() <= LONGEST_DEVICE_ID
-                    && !label.trim().is_empty()
-                    && names.len() < 64
-                {
-                    names.insert(
-                        id.to_owned(),
-                        DeviceName {
-                            name: label.trim().chars().take(80).collect(),
-                            platform: line["platform"]
-                                .as_str()
-                                .unwrap_or_default()
-                                .chars()
-                                .take(16)
-                                .collect(),
-                        },
-                    );
+                let platform = line["platform"].as_str().unwrap_or_default();
+                if let Some(label) = DeviceName::read(id, label, platform) {
+                    if names.len() < 64 {
+                        names.insert(id.to_owned(), label);
+                    }
                 }
             }
         }
@@ -686,6 +674,18 @@ pub struct DeviceName {
     pub platform: String,
 }
 
+impl DeviceName {
+    /// None without a usable id and name. All three come from the account.
+    fn read(id: &str, name: &str, platform: &str) -> Option<Self> {
+        let name: String = name.trim().chars().take(80).collect();
+        if id.is_empty() || id.len() > LONGEST_DEVICE_ID || name.is_empty() {
+            return None;
+        }
+        let platform = platform.chars().take(16).collect();
+        Some(Self { name, platform })
+    }
+}
+
 /// The names of the other devices, by id. The account forgets a device after a while, but its visits
 /// stay in the history.
 pub fn device_names(conn: &Connection) -> BTreeMap<String, DeviceName> {
@@ -699,29 +699,13 @@ pub fn remember_devices(conn: &Connection, devices: &[Device]) -> Result<()> {
     let mut names = device_names(conn);
     let before = names.clone();
     for device in devices {
-        if device.id.is_empty()
-            || device.id.len() > LONGEST_DEVICE_ID
-            || device.name.trim().is_empty()
-        {
-            continue;
+        if let Some(label) = DeviceName::read(&device.id, &device.name, &device.platform) {
+            names.insert(device.id.clone(), label);
         }
-        let name = device.name.trim().chars().take(80).collect();
-        let platform = device.platform.chars().take(LONGEST_DEVICE_ID).collect();
-        names.insert(device.id.clone(), DeviceName { name, platform });
     }
     if names != before {
         settings_store::set(conn, DEVICE_NAMES_KEY, &names)?;
     }
-    Ok(())
-}
-
-// Only unsent rows in the sync-aware schema are provably local. Insertion order
-// and matching display names cannot establish the origin of an imported visit.
-pub fn place_old_visits(conn: &Connection) -> Result<()> {
-    conn.execute(
-        "UPDATE history SET device = ?1 WHERE device = '' AND synced = 0",
-        [device_id(conn)],
-    )?;
     Ok(())
 }
 

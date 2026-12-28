@@ -14,7 +14,7 @@ assert(notificationStart >= 0 && responseStart > notificationStart && findStart 
 test('site notifications relay silent mode and still route toast clicks to the page', () => {
   const messages = [];
   const window = { Notification: function Notification() {}, focus: () => {} };
-  vm.runInNewContext(rust.slice(notificationStart, responseStart), {
+  vm.runInNewContext(rust.slice(notificationStart, rust.indexOf('  // Shared across mediaSession', notificationStart)), {
     window, location: { href: 'https://example.test/' }, URL,
     post: message => messages.push(message), setTimeout: () => {},
   });

@@ -369,12 +369,12 @@
                     let path = utils::platform::data_dir().join("neura.db");
                     let read = database::open(&path).and_then(|conn| {
                         migrations::add_functions(&conn)?;
-                        Ok(app::history_page(&conn, &query, offset, &reply, choices))
+                        app::history_page(&conn, &query, offset, &reply, choices)
                     });
                     // The page waits for an answer, so it always gets one.
                     let page = read.unwrap_or_else(|error| {
                         tracing::warn!(target: "ventus::history", %error, "history not read");
-                        serde_json::json!({"reply": reply, "offset": offset, "items": [], "total": 0, "visits": 0, "has_more": false})
+                        serde_json::json!({"reply": reply, "offset": offset, "items": [], "error": true})
                     });
                     let _ = proxy.send_event(AppEvent::HistoryPage(page.to_string()));
                 });

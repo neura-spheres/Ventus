@@ -3276,20 +3276,17 @@ fn delete_matching_browsing_history(state: &mut AppState, query: &repositories::
 }
 
 /// What the History page and the history menu show, for `setHistoryPage` in chrome.html.
-/// A history of many years takes seconds to count, so this runs away from the window's thread.
+/// A history of many years takes long to count, so this runs away from the window's thread, and only
+/// the first rows come with a count.
 pub fn history_page(
     conn: &rusqlite::Connection,
     query: &repositories::HistoryQuery,
     offset: i64,
     reply: &str,
     choices: bool,
-) -> serde_json::Value {
+) -> anyhow::Result<serde_json::Value> {
     const PAGE: i64 = 100;
-    let mut items =
-        repositories::list_history_page(conn, query, offset, PAGE).unwrap_or_else(|error| {
-            tracing::warn!(target: "ventus::history", %error, "history not read");
-            Vec::new()
-        });
+    let mut items = repositories::list_history_page(conn, query, offset, PAGE)?;
     let domains: Vec<String> = items
         .iter()
         .map(|row| crate::utils::url::extract_domain(&row.entry.url))
@@ -3298,24 +3295,24 @@ pub fn history_page(
     for (row, domain) in items.iter_mut().zip(&domains) {
         row.entry.favicon = icons.get(&domain.to_ascii_lowercase()).cloned();
     }
-    let (total, visits) = match reply.starts_with("panel:") {
+    let (total, visits) = match offset > 0 || reply.starts_with("panel:") {
         true => (0, 0),
-        false => repositories::count_history(conn, query).unwrap_or_default(),
+        false => repositories::count_history(conn, query)?,
     };
     let mut page = serde_json::json!({
         "reply": reply,
         "offset": offset,
-        "has_more": offset + (items.len() as i64) < total,
+        "has_more": items.len() as i64 == PAGE,
         "total": total,
         "visits": visits,
         "items": items,
     });
     if choices {
-        let (visits, sites) = repositories::history_devices_and_sites(conn).unwrap_or_default();
+        let (visits, sites) = repositories::history_devices_and_sites(conn)?;
         page["devices"] = history_devices(conn, visits);
         page["sites"] = serde_json::json!(sites);
     }
-    page
+    Ok(page)
 }
 
 /// Keep separate installations distinct even when they have the same display name.
@@ -3325,10 +3322,6 @@ fn history_devices(
 ) -> serde_json::Value {
     let mine = cloud_merge::device_id(conn);
     let names = cloud_merge::device_names(conn);
-    let mut counts = std::collections::HashMap::new();
-    for label in names.values() {
-        *counts.entry(&label.name).or_insert(0usize) += 1;
-    }
     let mut seen = std::collections::HashSet::new();
     visits.extend(names.keys().chain([&mine]).map(|id| (id.clone(), 0)));
     visits.sort_by_key(|(id, _)| *id != mine);
@@ -3337,7 +3330,7 @@ fn history_devices(
         .filter(|(id, _)| seen.insert(id.clone()))
         .map(|(id, count)| {
             let mut known = names.get(&id).cloned().unwrap_or_default();
-            if !known.name.is_empty() && counts.get(&known.name).copied().unwrap_or_default() > 1 {
+            if names.values().filter(|n| n.name == known.name).count() > 1 {
                 known
                     .name
                     .push_str(&format!(" · {}", id.chars().take(6).collect::<String>()));
@@ -3347,7 +3340,7 @@ fn history_devices(
                 "name": known.name,
                 "platform": known.platform,
                 "visits": count,
-                "ids": [id],
+                "id": id,
             })
         });
     devices.collect()
@@ -9182,22 +9175,22 @@ mod held_content_tests {
         let crate::ui::events::ChromeCommand::GetHistoryPage { query, .. } = ask else {
             panic!("another command");
         };
-        let page = super::history_page(&state.conn, &query, 0, "page:1", true);
+        let page = super::history_page(&state.conn, &query, 0, "page:1", true).unwrap();
         assert_eq!(page["total"], 1);
         assert_eq!(page["items"][0]["title"], "Two");
         assert_eq!(page["items"][0]["device"], "phone");
         let devices = page["devices"].as_array().unwrap();
         assert_eq!(devices.len(), 3);
         assert_eq!(
-            devices[0]["ids"],
-            serde_json::json!([cloud_merge::device_id(&state.conn)])
+            devices[0]["id"],
+            serde_json::json!(cloud_merge::device_id(&state.conn))
         );
         assert_eq!(
             (&devices[0]["this"], &devices[0]["visits"]),
             (&true.into(), &1.into())
         );
         assert_eq!(devices[1]["name"], "Pixel · phone");
-        assert_eq!(devices[1]["ids"], serde_json::json!(["phone"]));
+        assert_eq!(devices[1]["id"], "phone");
         assert!(page["sites"].to_string().contains(r#"["one.test",1]"#));
 
         super::delete_matching_browsing_history(&mut state, &query);

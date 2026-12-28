@@ -12,6 +12,7 @@ function pageContextMenu() {
   const pending = [];
   const window = new EventTarget();
   const document = new EventTarget();
+  document.elementsFromPoint = () => [];
   const start = contentScript.indexOf('  const contextTextField =');
   const end = contentScript.indexOf('  // Audio/video playback detection', start);
   assert(start >= 0 && end > start);

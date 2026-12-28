@@ -13,20 +13,26 @@ pub fn run(conn: &Connection) -> Result<()> {
     let _ = conn.execute_batch("ALTER TABLE bookmarks ADD COLUMN favicon TEXT;");
     let _ = conn.execute_batch("ALTER TABLE favicons ADD COLUMN data_uri TEXT;");
     add_missing_https(conn)?;
-    // Whether the synced history has this visit. See cloud_merge.rs.
-    let synced =
-        conn.execute_batch("ALTER TABLE history ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;");
-    // Which device the page was visited on. See cloud_merge.rs.
     let tx = conn.unchecked_transaction()?;
-    let first = tx.execute_batch("ALTER TABLE history ADD COLUMN device TEXT NOT NULL DEFAULT '';");
-    if first.is_ok() && synced.is_err() {
-        super::cloud_merge::place_old_visits(&tx)?;
+    // Whether the synced history has this visit. See cloud_merge.rs.
+    let _ = tx.execute_batch("ALTER TABLE history ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;");
+    // Which device the page was visited on. See cloud_merge.rs.
+    let device = "ALTER TABLE history ADD COLUMN device TEXT NOT NULL DEFAULT '';";
+    if tx.execute_batch(device).is_ok() {
+        // Imports arrive synced, and an upload marks every visit there is. So a waiting visit was
+        // made here if it came after a synced one. Before that it may be an import that waits again
+        // since 1.0.48 was installed or the account changed.
+        tx.execute(
+            "UPDATE history SET device = ?1
+             WHERE synced = 0 AND id > (SELECT MIN(id) FROM history WHERE synced = 1)",
+            [super::cloud_merge::device_id(&tx)],
+        )?;
     }
     tx.commit()?;
     // Find what still has to be uploaded without reading the whole history.
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_history_waiting ON history(visited_at DESC) WHERE synced = 0;
-        DROP INDEX IF EXISTS idx_history_unplaced;",
+        DROP INDEX IF EXISTS idx_history_unplaced;", // From a development version.
     )?;
     // When the user last changed it, for sync. 0: not since this column exists.
     for table in ["bookmarks", "bookmark_folders"] {
@@ -311,6 +317,72 @@ mod tests {
                 .unwrap();
             assert!(plan.contains("idx_history_waiting"), "{sql}: {plan}");
         }
+    }
+
+    /// Nothing tells an import from a visit made here when 1.0.48 has not synced since it was
+    /// installed, or since the account changed.
+    #[test]
+    fn an_update_does_not_claim_visits_that_wait_again() {
+        for (synced, rows) in [
+            ("", 0),
+            (", synced INTEGER NOT NULL DEFAULT 0", 0),
+            (", synced INTEGER NOT NULL DEFAULT 0", 1),
+        ] {
+            let conn = database::in_memory().unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '', workspace_id TEXT, visited_at INTEGER NOT NULL{synced});
+                INSERT INTO history(url, visited_at) VALUES('https://a.test/', 1), ('https://b.test/', 2);"
+            ))
+            .unwrap();
+            if rows == 1 {
+                // The new account sent C, then D was opened here.
+                conn.execute_batch(
+                    "INSERT INTO history(url, visited_at, synced)
+                        VALUES('https://c.test/', 3, 1), ('https://d.test/', 4, 0);",
+                )
+                .unwrap();
+            }
+            super::run(&conn).unwrap();
+            let placed: Vec<String> = list_history(&conn, 9)
+                .unwrap()
+                .into_iter()
+                .filter(|e| !e.device.is_empty())
+                .map(|e| e.url)
+                .collect();
+            assert_eq!(placed, ["https://d.test/"][..rows]);
+        }
+    }
+
+    /// Development versions before 1.0.50 had a `guess` column and an index on it.
+    #[test]
+    fn a_history_from_a_development_version_still_works() {
+        let conn = database::in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE history (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '', workspace_id TEXT, visited_at INTEGER NOT NULL,
+                synced INTEGER NOT NULL DEFAULT 0, device TEXT NOT NULL DEFAULT '',
+                guess TEXT NOT NULL DEFAULT '');
+            CREATE INDEX idx_history_unplaced ON history(visited_at) WHERE device = '';
+            INSERT INTO history(url, visited_at, device) VALUES('https://a.test/', 1, 'ph');",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            super::run(&conn).unwrap();
+        }
+        add_history(&conn, "https://b.test/", "B", None).unwrap();
+        let cloud =
+            r#"[{"id":0,"url":"https://c.test/","title":"C","visited_at":3,"device":"ph"}]"#;
+        crate::storage::cloud_merge::apply_history(&conn, cloud).unwrap();
+        assert_eq!(list_history(&conn, 9).unwrap().len(), 3);
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_history_unplaced'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     /// The history of Ventus 1.0.48, and settings a newer or older Ventus may have left.

@@ -15,7 +15,7 @@ function part(from, to) {
 const source = [
   part('function parseIsoDate(v) {', 'function closeDateMenu()'),
   part('const HISTORY_RANGES = ', 'function historyScrollParent('),
-  part('function historyFiltered() {', '/** The filters in words'),
+  part('function historyFiltered() {', 'function setHistoryRange('),
   part('/** Deletes what `query` matches.', 'function historyRowMenu('),
 ].join('\n');
 
@@ -106,7 +106,7 @@ test('an answer from before a removal does not bring the rows back', () => {
   run('removeHistory([historyItems[0]])');
   const first = sent.at(-1)[1].reply;
   run('removeHistory([historyItems[0]])');
-  const choices = visits => `devices: [{ids: ['ph'], visits: ${visits}}], sites: []`;
+  const choices = visits => `devices: [{id: 'ph', visits: ${visits}}], sites: []`;
   run(`setHistoryPage({reply: '${sent.at(-1)[1].reply}', items: [], total: 97, visits: 97, ${choices(0)}})`);
   run(`setHistoryPage({reply: '${first}', items: [], total: 98, visits: 98, ${choices(1)}})`);
   assert.equal(run('historyTotal'), 97);
@@ -117,6 +117,31 @@ test('an answer from before a removal does not bring the rows back', () => {
   const before = sent.length;
   run('removeHistory([historyItems[0]])');
   assert.equal(sent.length, before);
+});
+
+test('a visit without a known device is not given one', () => {
+  const {run} = page();
+  run("historyDevices = [{id: 'here', this: true}, {id: 'phone', name: 'Pixel'}, {id: ''}]");
+  const name = id => run(`historyDeviceName('${id}')`);
+  assert.deepEqual(['here', 'phone', '', 'a12345bc'].map(name), ['This computer', 'Pixel', 'Source not recorded', 'Device a12345']);
+});
+
+test('history that cannot be read is not shown as empty', () => {
+  const {run, sent, answer} = page();
+  run('loadHistoryPage(true)');
+  answer([], {error: true});
+  assert.equal(run('historyFailed'), 'all');
+  run('loadHistoryPage(true)');
+  answer(rows(0, 100), {total: 250});
+  assert.equal(run('historyFailed'), '');
+  run('loadHistoryPage(false)');
+  answer([], {error: true, total: 0});
+  assert.deepEqual([run('historyFailed'), run('historyItems.length'), run('historyTotal')], ['more', 100, 250]);
+  // Trying again asks for the same rows. Only the first rows come with a count.
+  run('loadHistoryPage(false)');
+  assert.equal(sent.at(-1)[1].offset, 100);
+  answer(rows(100, 50), {total: 0, has_more: false});
+  assert.deepEqual([run('historyItems.length'), run('historyTotal'), run('historyHasMore')], [150, 250, false]);
 });
 
 test('removing takes exactly what is shown', () => {

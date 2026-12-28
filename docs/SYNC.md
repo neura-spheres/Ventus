@@ -29,6 +29,8 @@ The `device` on a history row is an installation ID. The first visit for each ID
 
 Visits attached to a device's tabs inherit the sender's ID. Include only that device's own visits there, even when a different account, a deletion or expired tabs make previously imported visits appear new. The full history still carries imported visits with their original IDs. A matching address and millisecond timestamp can restore an absent ID. A device name, the order of inserts and the set of devices currently online are insufficient evidence. An old row with no evidence stays unattributed.
 
+When the desktop is updated from 1.0.48, a visit that waits for upload is placed on that computer only if it was added after a synced one. An upload marks every visit, and imports arrive marked, so nothing else can be in that position. Ventus 1.0.48 itself still sends every waiting visit with its tabs, imports included, and a receiver can't tell. Sources are only fully reliable once every computer of the account is updated.
+
 Only the account limits the history. A computer keeps every visit until the user deletes it, about 25 MB for a year of 200 pages a day. The address bar looks at the newest 20,000 visits, and at all visits to a site that was picked there before. The History page looks at everything.
 
 ## How a change travels

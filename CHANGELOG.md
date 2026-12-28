@@ -10,7 +10,7 @@ This project uses simple version sections. Dates use `YYYY-MM-DD`.
 - History now remembers which device a page was opened on. Older visits without a known device show as "Source not recorded" instead of a guess. Devices with the same name stay apart, and names stay after a device has not been used for a while.
 - Fixed Today, 7 days and 30 days in History leaving out pages that were not loaded yet.
 - Fixed account sync shortening the history of this computer to 1,000 pages. The account still carries the newest 1,000.
-- Made the address bar and the History page fast with a history of many years. This computer keeps every page, and the window no longer waits while History loads.
+- Made the address bar and the History page fast with a history of many years. This computer keeps every page, and the window no longer waits while History loads. The address bar suggests from the newest 20,000 visits and from sites you picked there before. History in Settings finds everything.
 - Made the history in the account smaller, so syncing it downloads less.
 - Made the sound icon on tabs bigger.
 - Fixed updates turning settings back to their defaults, such as Developer mode, beta updates, AI apps, privacy and downloads. One setting that cannot be read no longer resets the others.

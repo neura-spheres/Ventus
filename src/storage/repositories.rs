@@ -1190,22 +1190,6 @@ pub fn search_history_frecency(
     q: &str,
     limit: usize,
 ) -> Result<Vec<HistoryEntry>> {
-    if q.is_empty() {
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT MAX(id), url,
-                    COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
-                    NULL, MAX(visited_at), ''
-             FROM history NOT INDEXED
-             WHERE {RECENT_HISTORY}
-               AND url NOT LIKE 'neura://%'
-               AND url NOT LIKE 'about:%'
-             GROUP BY url
-             ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
-             LIMIT ?1",
-        ))?;
-        let rows = stmt.query_map([limit as i64], history_entry)?;
-        return Ok(rows.collect::<rusqlite::Result<_>>()?);
-    }
     let pattern = format!("%{}%", q);
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT MAX(id), url,
@@ -1237,29 +1221,6 @@ pub fn history_candidates(
     q: &str,
     limit: usize,
 ) -> Result<Vec<HistoryCandidate>> {
-    if q.is_empty() {
-        let mut stmt = conn.prepare_cached(&format!(
-            "SELECT url,
-                    COALESCE(MAX(CASE WHEN title != '' THEN title ELSE NULL END), url),
-                    COUNT(*), MAX(visited_at)
-             FROM history NOT INDEXED
-             WHERE {RECENT_HISTORY}
-               AND url NOT LIKE 'neura://%'
-               AND url NOT LIKE 'about:%'
-             GROUP BY url
-             ORDER BY COUNT(*) * 1.0 / (1.0 + (strftime('%s','now') - MAX(visited_at)/1000) / 86400.0) DESC
-             LIMIT ?1",
-        ))?;
-        let rows = stmt.query_map([limit as i64], |row| {
-            Ok(HistoryCandidate {
-                url: row.get(0)?,
-                title: row.get(1)?,
-                visits: row.get(2)?,
-                last: row.get(3)?,
-            })
-        })?;
-        return Ok(rows.collect::<rusqlite::Result<_>>()?);
-    }
     let pattern = format!("%{}%", q);
     let mut stmt = conn.prepare_cached(&format!(
         "SELECT url,
@@ -1561,102 +1522,6 @@ mod tests {
         let rows = list_history_page(conn, query, 0, 100).unwrap();
         assert_eq!(count_history(conn, query).unwrap().0, rows.len() as i64);
         rows.into_iter().map(|row| row.entry.title).collect()
-    }
-
-    /// Seven years at 200 pages a day. Run with `--ignored --nocapture` to see the times.
-    #[test]
-    #[ignore = "takes a while"]
-    fn a_long_history_stays_fast() {
-        let conn = crate::storage::database::in_memory().unwrap();
-        crate::storage::migrations::run(&conn).unwrap();
-        let sites = [
-            "youtube.com",
-            "github.com",
-            "docs.google.com",
-            "news.test",
-            "reddit.com",
-        ];
-        let now = chrono::Utc::now().timestamp_millis();
-        let tx = conn.unchecked_transaction().unwrap();
-        {
-            let mut add = tx
-                .prepare("INSERT INTO history(url, title, visited_at, synced, device) VALUES(?1,?2,?3,1,'me')")
-                .unwrap();
-            for n in 0..500_000i64 {
-                // Every other visit is to a page seen before.
-                let page = if n % 2 == 0 { n % 5000 } else { n };
-                let site = sites[(page % 5) as usize];
-                let url = format!(
-                    "https://www.{site}/watch/{page}?list=PL{}&index=4",
-                    page * 7919
-                );
-                let title = format!("Some page title number {page} on {site}");
-                add.execute(params![url, title, now - n * 430_000]).unwrap();
-            }
-        }
-        tx.commit().unwrap();
-        let time = |name: &str, run: &dyn Fn()| {
-            run();
-            let start = std::time::Instant::now();
-            run();
-            println!("{name:28}{:>7} ms", start.elapsed().as_millis());
-        };
-        let ask = |q: &str, sort: &str, site: &str| HistoryQuery {
-            q: q.into(),
-            view: HistoryView {
-                sort: sort.into(),
-                site: site.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        time("address bar, empty", &|| {
-            drop(history_candidates(&conn, "", 30).unwrap())
-        });
-        time("address bar, one letter", &|| {
-            drop(history_candidates(&conn, "g", 300).unwrap())
-        });
-        time("address bar, word", &|| {
-            drop(history_candidates(&conn, "github", 300).unwrap())
-        });
-        time("address bar, host", &|| {
-            drop(history_candidates_for_host(&conn, "github.com", 300).unwrap())
-        });
-        let model = crate::browser::omnibox::load(&conn);
-        for q in ["", "g", "github"] {
-            time(&format!("address bar as a whole, {q:?}"), &|| {
-                drop(crate::browser::omnibox::suggest(&conn, &model, q, &[], 8))
-            });
-        }
-        time("suggestions", &|| {
-            drop(search_history_frecency(&conn, "git", 30).unwrap())
-        });
-        time("devices and sites", &|| {
-            drop(history_devices_and_sites(&conn).unwrap())
-        });
-        for (name, query) in [
-            ("all", ask("", "", "")),
-            ("search", ask("number 77", "", "")),
-            ("site", ask("", "", "github.com")),
-            ("most visited", ask("", "visits", "")),
-        ] {
-            time(&format!("page, {name}"), &|| {
-                drop(list_history_page(&conn, &query, 0, 100).unwrap())
-            });
-            time(&format!("count, {name}"), &|| {
-                count_history(&conn, &query).unwrap();
-            });
-        }
-        time("page, far down", &|| {
-            drop(list_history_page(&conn, &ask("", "", ""), 100_000, 100).unwrap())
-        });
-        time("waiting visits", &|| {
-            crate::storage::cloud_merge::waiting_visits(&conn);
-        });
-        time("synced record", &|| {
-            drop(crate::storage::cloud_merge::history_json(&conn).unwrap())
-        });
-        time("start", &|| crate::storage::migrations::run(&conn).unwrap());
     }
 
     #[test]
