@@ -1,6 +1,6 @@
 use super::cloud_merge::{
     bar_order, bookmark_key, bookmarks_json, device_id, note_history_deleted, note_order_changed,
-    same_device, save_bar_order, saved_bar_order,
+    save_bar_order, saved_bar_order,
 };
 use crate::browser::{
     bookmark_import,
@@ -998,29 +998,17 @@ pub struct HistoryRow {
     pub visits: i64,
 }
 
-/// The device to show: the recorded one, or this computer's guess. Empty: unknown.
-macro_rules! shown_device {
-    () => {
-        "CASE WHEN device != '' THEN device WHEN guess = '?' THEN '' ELSE guess END"
-    };
-}
-const DEVICE: &str = shown_device!();
-
-/// Takes the values of `HistoryQuery::values` in that order.
-const HISTORY_MATCHES: &str = concat!(
-    "visited_at >= ?1 AND visited_at < ?2
+/// Device filters use the recorded ID only, never a guessed label.
+const HISTORY_MATCHES: &str = "visited_at >= ?1 AND visited_at < ?2
     AND url NOT LIKE 'neura://%' AND url NOT LIKE 'about:%'
-    AND (?3 IS NULL OR ",
-    shown_device!(),
-    " IN (SELECT value FROM json_each(?3)))
+    AND (?3 IS NULL OR device = ?3)
     AND (?4 = '' OR site_of(url) = ?4)
     AND (?5 IS NULL OR id IN (SELECT value FROM json_each(?5)))
     AND (?6 IS NULL OR url IN (SELECT value FROM json_each(?6)))
-    AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE instr(lower(title || ' ' || url), value) = 0)"
-);
+    AND NOT EXISTS (SELECT 1 FROM json_each(?7) WHERE instr(lower(title || ' ' || url), value) = 0)";
 
 impl HistoryQuery {
-    fn values(&self, conn: &Connection) -> [rusqlite::types::Value; 7] {
+    fn values(&self) -> [rusqlite::types::Value; 7] {
         // Every word has to be somewhere in the title or the address.
         let words: Vec<String> = self
             .q
@@ -1030,11 +1018,7 @@ impl HistoryQuery {
         [
             self.start.unwrap_or(i64::MIN).into(),
             self.end.unwrap_or(i64::MAX).into(),
-            self.view
-                .device
-                .as_ref()
-                .map(|id| json(&same_device(conn, id)))
-                .into(),
+            self.view.device.clone().into(),
             self.view.site.clone().into(),
             self.ids.as_ref().map(|ids| json(ids)).into(),
             self.urls.as_ref().map(|urls| json(urls)).into(),
@@ -1086,10 +1070,10 @@ pub fn list_history_page(
         _ => ("visited_at", "1", "ORDER BY visited_at DESC, id DESC"),
     };
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, url, title, workspace_id, {at}, {DEVICE}, {visits} FROM history
+        "SELECT id, url, title, workspace_id, {at}, device, {visits} FROM history
          WHERE {HISTORY_MATCHES} {rest} LIMIT {limit} OFFSET {offset}"
     ))?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(query.values(conn)), |row| {
+    let rows = stmt.query_map(rusqlite::params_from_iter(query.values()), |row| {
         Ok(HistoryRow {
             entry: history_entry(row)?,
             visits: row.get(6)?,
@@ -1107,7 +1091,7 @@ pub fn count_history(conn: &Connection, query: &HistoryQuery) -> Result<(i64, i6
     let sql = format!("SELECT {rows}, COUNT(*) FROM history WHERE {HISTORY_MATCHES}");
     let counts = conn
         .prepare_cached(&sql)?
-        .query_row(rusqlite::params_from_iter(query.values(conn)), |row| {
+        .query_row(rusqlite::params_from_iter(query.values()), |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
     Ok(counts)
@@ -1129,7 +1113,7 @@ pub fn history_devices_and_sites(
     let mut sites = list("site_of(url)", "COUNT(*)")?;
     // Files on this computer have none.
     sites.retain(|(site, _)| !site.is_empty());
-    Ok((list(DEVICE, "MAX(visited_at)")?, sites))
+    Ok((list("device", "MAX(visited_at)")?, sites))
 }
 
 /// Deletes what the query matches, here and in the account. Returns the ids and the addresses.
@@ -1146,7 +1130,7 @@ pub fn delete_matching_history(
         .prepare_cached(&format!(
             "DELETE FROM history WHERE {HISTORY_MATCHES} RETURNING id, url, visited_at"
         ))?
-        .query_map(rusqlite::params_from_iter(query.values(conn)), |row| {
+        .query_map(rusqlite::params_from_iter(query.values()), |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
         .collect::<rusqlite::Result<_>>()?;

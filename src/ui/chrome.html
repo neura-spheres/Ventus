@@ -19377,7 +19377,7 @@ function historyFilterText() {
   ].filter(Boolean).join(', ');
 }
 
-/** A device can have several ids: a phone that was set up again, for one. */
+/** Match by installation ID even when display names coincide. */
 function historyDevice(id) {
   return historyDevices.find(d => d.ids.includes(id));
 }
@@ -19385,8 +19385,8 @@ function historyDevice(id) {
 function historyDeviceName(id) {
   const device = historyDevice(id);
   if (device && device.this) return 'This computer';
-  if (!id) return 'Unknown device';
-  return (device && device.name) || 'Another device';
+  if (!id) return 'Source not recorded';
+  return (device && device.name) || ('Device ' + id.slice(0, 6));
 }
 
 function setHistoryRange(range) {

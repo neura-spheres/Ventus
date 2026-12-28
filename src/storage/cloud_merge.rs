@@ -311,8 +311,8 @@ pub fn note_order_changed(conn: &Connection) -> Result<()> {
     settings_store::set(conn, BAR_TIME_KEY, &now.max(last + 1))
 }
 
-/// Deletions and the bar order belong to one account. Without this, signing in to another one
-/// would delete its bookmarks and history too.
+/// Deletions, the bar order and the names of the other devices belong to one account. Without this,
+/// signing in to another one would delete its bookmarks and history too, and name devices it never had.
 pub fn use_account(conn: &Connection, uid: &str) -> Result<()> {
     if settings_store::get::<String>(conn, ACCOUNT_KEY)?.as_deref() == Some(uid) {
         return Ok(());
@@ -321,6 +321,7 @@ pub fn use_account(conn: &Connection, uid: &str) -> Result<()> {
         "DELETE FROM bookmark_deletions; DELETE FROM history_deletions; DELETE FROM password_deletions; UPDATE history SET synced = 0;",
     )?;
     settings_store::delete(conn, BAR_TIME_KEY)?;
+    settings_store::delete(conn, DEVICE_NAMES_KEY)?;
     settings_store::set(conn, ACCOUNT_KEY, &uid)
 }
 
@@ -330,6 +331,7 @@ type Span = (i64, i64);
 
 #[derive(Default)]
 struct History {
+    names: BTreeMap<String, DeviceName>,
     entries: Vec<HistoryEntry>,
     deleted: Vec<Span>,
 }
@@ -345,7 +347,32 @@ impl History {
         {
             e.device.clear();
         }
+        let mut names = BTreeMap::new();
+        for line in v.as_array().into_iter().flatten() {
+            if let (Some(id), Some(label)) = (line["device"].as_str(), line["device_name"].as_str())
+            {
+                if !id.is_empty()
+                    && id.len() <= LONGEST_DEVICE_ID
+                    && !label.trim().is_empty()
+                    && names.len() < 64
+                {
+                    names.insert(
+                        id.to_owned(),
+                        DeviceName {
+                            name: label.trim().chars().take(80).collect(),
+                            platform: line["platform"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .chars()
+                                .take(16)
+                                .collect(),
+                        },
+                    );
+                }
+            }
+        }
         Self {
+            names,
             entries,
             deleted: v
                 .as_array()
@@ -376,12 +403,21 @@ impl History {
         });
         // Every save sends this to all devices, so it has only what they read. Ventus 1.0.48 skips a
         // line without an id.
+        let mut labeled = HashSet::new();
         let entries = entries.map(|e| {
             let title: String = e.title.chars().take(LONGEST_TITLE).collect();
             let mut line =
                 json!({"id": 0, "url": e.url, "title": title, "visited_at": e.visited_at});
             if !e.device.is_empty() {
                 line["device"] = json!(e.device);
+                if let Some(label) = self
+                    .names
+                    .get(&e.device)
+                    .filter(|_| labeled.len() < 64 && labeled.insert(&e.device))
+                {
+                    line["device_name"] = json!(label.name);
+                    line["platform"] = json!(label.platform);
+                }
             }
             line
         });
@@ -392,6 +428,9 @@ impl History {
     }
 
     fn merge(&mut self, other: Self, now: i64) {
+        for (id, label) in other.names {
+            self.names.entry(id).or_insert(label);
+        }
         let theirs = other.deleted.into_iter();
         // A clock that runs ahead must not delete what is visited later.
         self.deleted
@@ -469,7 +508,18 @@ pub fn note_history_deleted(conn: &Connection, start: i64, end: i64) -> Result<(
 }
 
 pub fn history_json(conn: &Connection) -> Result<String> {
+    let mut names = device_names(conn);
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        names.insert(
+            device_id(conn),
+            DeviceName {
+                name,
+                platform: "windows".into(),
+            },
+        );
+    }
     let history = History {
+        names,
         entries: repositories::list_history(conn, HISTORY_LIMIT as usize)?,
         deleted: join_spans(history_deletions(conn)?),
     };
@@ -509,11 +559,26 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
         .iter()
         .map(|e| ((e.url.clone(), e.visited_at), e.device.clone()))
         .collect();
+    let incoming = History::parse(cloud);
+    if !incoming.names.is_empty() {
+        let mut names = device_names(&tx);
+        let mine = device_id(&tx);
+        let before = names.len();
+        for (id, label) in &incoming.names {
+            if *id != mine && names.len() < 256 {
+                names.entry(id.clone()).or_insert_with(|| label.clone());
+            }
+        }
+        if names.len() != before {
+            settings_store::set(&tx, DEVICE_NAMES_KEY, &names)?;
+        }
+    }
     let mut merged = History {
+        names: Default::default(),
         entries,
         deleted: history_deletions(&tx)?,
     };
-    merged.merge(History::parse(cloud), chrono::Utc::now().timestamp_millis());
+    merged.merge(incoming, chrono::Utc::now().timestamp_millis());
     let mut gone = Vec::new();
     tx.execute("DELETE FROM history_deletions", [])?;
     for (start, end) in &merged.deleted {
@@ -536,14 +601,11 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
         }
         // `known` ends at the newest 1,000. This computer can have the visit further back.
         inserted += tx.execute(
-            "INSERT INTO history(url, title, workspace_id, visited_at, device, guess, synced)
-             SELECT ?1,?2,?3,?4,?5,CASE ?5 WHEN '' THEN '?' ELSE '' END,1
+            "INSERT INTO history(url, title, workspace_id, visited_at, device, synced)
+             SELECT ?1,?2,?3,?4,?5,1
              WHERE NOT EXISTS (SELECT 1 FROM history WHERE url = ?1 AND visited_at = ?4)",
             params![e.url, e.title, e.workspace_id, e.visited_at, e.device],
         )?;
-    }
-    if inserted > 0 {
-        guess_devices(&tx)?;
     }
     tx.commit()?;
     tracing::info!(target: "ventus::sync", inserted, deleted = gone.len(), "cloud history merged");
@@ -637,93 +699,30 @@ pub fn remember_devices(conn: &Connection, devices: &[Device]) -> Result<()> {
     let mut names = device_names(conn);
     let before = names.clone();
     for device in devices {
-        let name = device.name.chars().take(LONGEST_TITLE).collect();
+        if device.id.is_empty()
+            || device.id.len() > LONGEST_DEVICE_ID
+            || device.name.trim().is_empty()
+        {
+            continue;
+        }
+        let name = device.name.trim().chars().take(80).collect();
         let platform = device.platform.chars().take(LONGEST_DEVICE_ID).collect();
         names.insert(device.id.clone(), DeviceName { name, platform });
     }
     if names != before {
         settings_store::set(conn, DEVICE_NAMES_KEY, &names)?;
-        guess_devices(conn)?;
     }
     Ok(())
 }
 
-/// Finds out where the visits from before `device` was recorded were made. Runs once.
-///
-/// A visit made here is saved as it happens, so the times rise with the ids. Visits from the account
-/// were added newest first, so there the times fall. Everything before the first fall was visited
-/// here. A row that falls, or that the next one falls from, came from another device: its `guess` is
-/// "?" until `guess_devices` knows which. The rest could be from anywhere and stays unknown.
-///
-/// `first`: the history comes from a version that only marked what was not uploaded, all of it made
-/// here.
-pub fn place_old_visits(conn: &Connection, first: bool) -> Result<()> {
-    const STEPS: &str = "SELECT id, visited_at, LAG(id) OVER o AS head,
-        LAG(visited_at) OVER o AS before, LEAD(visited_at) OVER o AS after
-        FROM history WINDOW o AS (ORDER BY id)";
+// Only unsent rows in the sync-aware schema are provably local. Insertion order
+// and matching display names cannot establish the origin of an imported visit.
+pub fn place_old_visits(conn: &Connection) -> Result<()> {
     conn.execute(
-        &format!(
-            "UPDATE history SET guess = '?' WHERE device = '' AND NOT (?1 AND synced = 0)
-             AND id IN (SELECT id FROM ({STEPS}) WHERE visited_at <= before OR after <= visited_at)"
-        ),
-        [first],
+        "UPDATE history SET device = ?1 WHERE device = '' AND synced = 0",
+        [device_id(conn)],
     )?;
-    conn.execute(
-        &format!(
-            "UPDATE history SET device = ?1 WHERE device = '' AND guess = '' AND ((?2 AND synced = 0)
-             OR id < IFNULL((SELECT MIN(head) FROM ({STEPS}) WHERE visited_at <= before), ?3))"
-        ),
-        params![device_id(conn), first, i64::MAX],
-    )?;
-    guess_devices(conn)
-}
-
-/// Gives visits that came from another device, without its name, to the only one there is. This stays
-/// on this computer: in `device` it would win over what the other device says itself later.
-fn guess_devices(conn: &Connection) -> Result<()> {
-    let waiting = "SELECT EXISTS(SELECT 1 FROM history WHERE guess = '?')";
-    if !conn.query_row(waiting, [], |row| row.get(0))? {
-        return Ok(());
-    }
-    let mine = device_id(conn);
-    let one_device = |ids: &[String]| match ids.first() {
-        Some(one) => {
-            let same = same_device(conn, one);
-            ids.iter().all(|id| same.contains(id))
-        }
-        None => true,
-    };
-    let mut others: Vec<String> = device_names(conn).into_keys().collect();
-    others.retain(|id| *id != mine);
-    // The names alone often settle it, without reading the whole history.
-    if !one_device(&others) {
-        return Ok(());
-    }
-    others.extend(
-        conn.prepare("SELECT DISTINCT device FROM history WHERE device != ''")?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?,
-    );
-    others.retain(|id| *id != mine);
-    if let Some(one) = others.first().filter(|_| one_device(&others)) {
-        conn.execute("UPDATE history SET guess = ?1 WHERE guess = '?'", [one])?;
-    }
     Ok(())
-}
-
-/// The ids behind one choice of the device filter. A phone that was set up again has a new id but the
-/// same name. This computer always stands alone.
-pub fn same_device(conn: &Connection, id: &str) -> Vec<String> {
-    let mine = device_id(conn);
-    let names = device_names(conn);
-    let mut ids = vec![id.to_string()];
-    if let Some(name) = names.get(id).filter(|_| id != mine) {
-        let same = |(other, named): &(&String, &DeviceName)| {
-            *named == name && *other != id && **other != mine
-        };
-        ids.extend(names.iter().filter(same).map(|(other, _)| other.clone()));
-    }
-    ids
 }
 
 pub fn device_id(conn: &Connection) -> String {
@@ -731,6 +730,15 @@ pub fn device_id(conn: &Connection) -> String {
         return id;
     }
     let id = uuid::Uuid::new_v4().to_string();
+    // Two windows can start together. Only the winner creates an installation ID.
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO settings(key,value) VALUES(?1,?2)",
+        params![DEVICE_KEY, json!(id).to_string()],
+    );
+    if let Ok(Some(winner)) = settings_store::get(conn, DEVICE_KEY) {
+        return winner;
+    }
+    // What is saved cannot be read. Without this, every call would return another ID.
     let _ = settings_store::set(conn, DEVICE_KEY, &id);
     id
 }
@@ -744,7 +752,7 @@ pub fn waiting_visits(conn: &Connection) -> usize {
 }
 
 /// This device's entry, for `merge_tabs`. `tabs` and `visits` are off when the person keeps them here.
-/// `force` uploads it even if it shows the same.
+/// `force` checks the full list so that removals propagate even at startup.
 pub fn device_json(
     conn: &Connection,
     name: &str,
@@ -777,9 +785,9 @@ pub fn device_json(
     let visits: Vec<Visit> = visits
         .then(|| {
             let mut stmt = conn.prepare_cached(
-                "SELECT url, title, visited_at FROM history WHERE synced = 0 ORDER BY visited_at DESC LIMIT ?1",
+                "SELECT url, title, visited_at FROM history WHERE synced = 0 AND device = ?2 ORDER BY visited_at DESC LIMIT ?1",
             )?;
-            let rows = stmt.query_map([LIVE_VISITS as i64], |row| {
+            let rows = stmt.query_map(params![LIVE_VISITS as i64,id], |row| {
                 Ok(Visit { url: row.get(0)?, title: row.get(1)?, visited_at: row.get(2)? })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -830,8 +838,16 @@ pub fn merge_tabs(local: &str, cloud: &str) -> Option<String> {
         };
         let recent = now - old["updated_at"].as_i64().unwrap_or(0) < RESTATE_MS;
         // Visits that moved into the synced history may stay listed here until the next upload.
-        let known = local["force"] != true && visits(entry).is_subset(&visits(old));
-        if recent && known && shown(entry) == shown(old) {
+        // Startup and deletions request a full comparison. A fresh timestamp alone
+        // should not cause a write and a download by every listening device.
+        let same = if local["force"] == true {
+            ["name", "platform", "tabs", "visits"]
+                .iter()
+                .all(|&key| entry[key] == old[key])
+        } else {
+            visits(entry).is_subset(&visits(old)) && shown(entry) == shown(old)
+        };
+        if recent && same {
             return None;
         }
     }
@@ -865,6 +881,106 @@ pub fn merge_settings(local: &str, cloud: &str) -> Option<String> {
 mod tests {
     use super::*;
     use repositories::*;
+
+    // The Android half runs between these two phases, using only the local emulators.
+    #[tokio::test]
+    #[ignore = "needs the database stand-in and the Android history test"]
+    async fn android_history_round_trip() {
+        use crate::cloud::{auth, config, sync};
+        let Ok(dir) = std::env::var("VENTUS_HISTORY_EXCHANGE") else {
+            return;
+        };
+        assert_eq!(config::database(), "http://127.0.0.1:8380");
+        assert_eq!(
+            config::accounts(),
+            "http://127.0.0.1:9399/identitytoolkit.googleapis.com"
+        );
+        let file = std::path::Path::new(&dir).join("history-test.json");
+        let client = reqwest::Client::new();
+        let pc = Device::new();
+        if !file.exists() {
+            let email = format!("{}@example.com", uuid::Uuid::new_v4());
+            let session = auth::sign_up(&email, "throwaway-1").await.unwrap();
+            let name = std::env::var("COMPUTERNAME").unwrap();
+            for i in 0..=LIVE_VISITS {
+                add_history(&pc.0, &format!("https://pc.test/{i}"), "PC", None).unwrap();
+            }
+            assert_eq!(waiting_visits(&pc.0), LIVE_VISITS + 1);
+            let history = history_json(&pc.0).unwrap();
+            mark_history_synced(&pc.0, newest_visit(&history)).unwrap();
+            add_history(&pc.0, "https://pc.test/live", "Live", None).unwrap();
+            let tabs = merge_tabs(&device_json(&pc.0, &name, None, true, false), "").unwrap();
+            for (key, data) in [("history", history), ("tabs", tabs)] {
+                assert!(
+                    sync::write(&client, &session.id_token, &session.uid, key, &data, None)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                println!("desktop {key}: {} bytes", data.len());
+            }
+            std::fs::write(
+                file,
+                json!({"email":email, "project":config::FIREBASE_PROJECT_ID,
+                "id": device_id(&pc.0), "name":name})
+                .to_string(),
+            )
+            .unwrap();
+            return;
+        }
+        let info: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let id = info["id"].as_str().unwrap();
+        settings_store::set(&pc.0, DEVICE_KEY, &id).unwrap();
+        let session = auth::sign_in(info["email"].as_str().unwrap(), "throwaway-1")
+            .await
+            .unwrap();
+        let read = |key| sync::read(&client, &session.id_token, &session.uid, key);
+        let history = read("history").await.unwrap().data.unwrap();
+        let tabs = read("tabs").await.unwrap().data.unwrap();
+        let others = other_devices(&pc.0, &tabs);
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].name, "Pixel Test");
+        let phone = &others[0].id;
+        let live = visits_of(&others);
+        for first in [true, false] {
+            let fresh = Device::new();
+            for payload in if first {
+                [&history, &live]
+            } else {
+                [&live, &history]
+            } {
+                apply_history(&fresh.0, payload).unwrap();
+            }
+            assert_eq!(device_names(&fresh.0)[phone].name, "Pixel Test");
+            assert_eq!(device_names(&fresh.0)[id].name, info["name"]);
+            let rows = list_history(&fresh.0, 1000).unwrap();
+            assert_eq!(rows.len(), 84);
+            for row in rows {
+                assert_eq!(
+                    row.device,
+                    if row.url.starts_with("https://pc.test/") {
+                        id
+                    } else {
+                        phone.as_str()
+                    }
+                );
+            }
+            assert_eq!(waiting_visits(&fresh.0), 0);
+        }
+        apply_history(&pc.0, &history).unwrap();
+        remember_devices(&pc.0, &others).unwrap();
+        assert!(merge_history(&history_json(&pc.0).unwrap(), &history).is_none());
+        assert!(merge_tabs(
+            &device_json(&pc.0, info["name"].as_str().unwrap(), None, true, false),
+            &tabs
+        )
+        .is_none());
+        println!(
+            "Android history {} bytes, tabs {} bytes",
+            history.len(),
+            tabs.len()
+        );
+    }
 
     /// Two devices and what is in the cloud.
     struct Device(Connection);
@@ -904,8 +1020,8 @@ mod tests {
         fn visit(&self, url: &str, at: i64) {
             self.0
                 .execute(
-                    "INSERT INTO history(url, title, visited_at) VALUES(?1, 't', ?2)",
-                    params![url, at],
+                    "INSERT INTO history(url, title, visited_at, device) VALUES(?1, 't', ?2, ?3)",
+                    params![url, at, device_id(&self.0)],
                 )
                 .unwrap();
         }
@@ -1251,7 +1367,12 @@ mod tests {
         clear_history(&a.0).unwrap();
         use_account(&a.0, "me").unwrap();
         assert_eq!(Bookmarks::load(&a.0).unwrap().deleted.len(), 1);
+        let theirs = r#"[{"id":0,"title":"","url":"https://two.test/","visited_at":9999999999999,"device":"p1","device_name":"My phone","platform":"android"}]"#;
+        apply_history(&a.0, theirs).unwrap();
+        use_account(&a.0, "me").unwrap();
+        assert!(history_json(&a.0).unwrap().contains("My phone"));
         use_account(&a.0, "someone else").unwrap();
+        assert!(!history_json(&a.0).unwrap().contains("My phone"));
         assert!(Bookmarks::load(&a.0).unwrap().deleted.is_empty());
         assert!(history_deletions(&a.0).unwrap().is_empty());
     }
@@ -1312,6 +1433,30 @@ mod tests {
             title: title.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn unchanged_startup_is_free_but_deletions_and_renames_propagate() {
+        let a = Device::new();
+        let now = chrono::Utc::now().timestamp_millis();
+        a.visit("https://example.test/", now);
+        let startup = |name| device_json(&a.0, name, None, true, true);
+        let cloud = merge_tabs(&startup("PC"), "").unwrap();
+        let mut previous: Value = serde_json::from_str(&cloud).unwrap();
+        let id = device_id(&a.0);
+        previous["devices"][&id]["updated_at"] = json!(now - 60_000);
+        assert!(merge_tabs(&startup("PC"), &previous.to_string()).is_none());
+        previous["devices"][&id]["updated_at"] = json!(now - RESTATE_MS);
+        assert!(merge_tabs(&startup("PC"), &previous.to_string()).is_some());
+        let renamed = merge_tabs(&startup("Laptop"), &cloud).unwrap();
+        let b = Device::new();
+        let devices = other_devices(&b.0, &renamed);
+        assert_eq!(devices[0].name, "Laptop");
+        assert_eq!(devices[0].visits.len(), 1);
+        a.0.execute("DELETE FROM history", []).unwrap();
+        let cleared = merge_tabs(&startup("Laptop"), &renamed).unwrap();
+        assert!(other_devices(&b.0, &cleared)[0].visits.is_empty());
+        assert!(merge_tabs(&startup("Laptop"), &cleared).is_none());
     }
 
     #[test]
@@ -1477,13 +1622,13 @@ mod tests {
         };
         for _ in 0..2 {
             crate::storage::migrations::run(&conn).unwrap();
-            // Both ids of the phone are one choice.
+            // Neither order nor identical names establish identity.
             assert_eq!(
                 [count("me"), count("ph"), count("ph0"), count("")],
-                [4, 4, 4, 2]
+                [1, 1, 0, 8]
             );
         }
-        // A guess stays here, or it would win over what the phone says.
+        // An unknown device stays unknown in the account, so another device can still tell.
         let json: Value = serde_json::from_str(&history_json(&conn).unwrap()).unwrap();
         let named = |at: i64| {
             let line = json
@@ -1493,7 +1638,7 @@ mod tests {
                 .find(|e| e["visited_at"] == at);
             line.unwrap()["device"].as_str().map(str::to_string)
         };
-        assert_eq!((named(100), named(250)), (Some("me".into()), None));
+        assert_eq!((named(100), named(250)), (None, None));
 
         let line = |at: i64, device: &str| json!({"id": 0, "url": "https://a.test/", "title": "", "visited_at": at, "device": device});
         // The phone names what it knows, and an older Ventus sends a visit without a name.
@@ -1504,15 +1649,31 @@ mod tests {
             line(100, "")
         ]);
         apply_history(&conn, &cloud.to_string()).unwrap();
-        assert_eq!(count("tablet"), 1, "the real device replaces the guess");
-        assert_eq!([count("me"), count("ph"), count("")], [4, 4, 2]);
-        assert_eq!(count("ph") + count("me") + count("") + count("tablet"), 11);
+        assert_eq!(count("tablet"), 1, "the real device fills the gap");
+        assert_eq!([count("me"), count("ph"), count("")], [1, 1, 7]);
+        assert_eq!(count("ph0"), 1);
+    }
 
-        // Alone again, the phone gets the visit that waited.
-        conn.execute("DELETE FROM history WHERE device = 'tablet'", [])
-            .unwrap();
-        guess_devices(&conn).unwrap();
-        assert_eq!([count("ph"), count("")], [5, 1]);
+    #[test]
+    fn requeued_imports_never_travel_as_this_computers_visits() {
+        let a = Device::new();
+        for id in ["phone", ""] {
+            a.0.execute("INSERT INTO history(url,title,visited_at,device,synced) VALUES('https://a.test/', 'A', 123, ?1, 0)",[id]).unwrap();
+        }
+        let packet: Value =
+            serde_json::from_str(&device_json(&a.0, "PC", None, true, false)).unwrap();
+        assert_eq!(packet["entry"]["visits"], json!([]));
+    }
+
+    #[test]
+    fn names_survive_tab_expiry_without_a_second_upload() {
+        let a = Device::new();
+        let phone = r#"[{"id":0,"url":"https://a.test/","title":"A","visited_at":123,"device":"abc","device_name":"Pixel","platform":"android"}]"#;
+        apply_history(&a.0, phone).unwrap();
+        assert_eq!(device_names(&a.0)["abc"].name, "Pixel");
+        let json = history_json(&a.0).unwrap();
+        assert!(json.contains("Pixel"));
+        assert!(merge_history(&json, phone).is_none());
     }
 
     #[test]

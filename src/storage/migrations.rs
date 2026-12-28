@@ -16,18 +16,17 @@ pub fn run(conn: &Connection) -> Result<()> {
     // Whether the synced history has this visit. See cloud_merge.rs.
     let synced =
         conn.execute_batch("ALTER TABLE history ADD COLUMN synced INTEGER NOT NULL DEFAULT 0;");
-    // Which device the page was visited on, and a guess for this computer only. See cloud_merge.rs.
+    // Which device the page was visited on. See cloud_merge.rs.
     let tx = conn.unchecked_transaction()?;
     let first = tx.execute_batch("ALTER TABLE history ADD COLUMN device TEXT NOT NULL DEFAULT '';");
-    let guess = tx.execute_batch("ALTER TABLE history ADD COLUMN guess TEXT NOT NULL DEFAULT '';");
-    if guess.is_ok() {
-        super::cloud_merge::place_old_visits(&tx, first.is_ok() && synced.is_err())?;
+    if first.is_ok() && synced.is_err() {
+        super::cloud_merge::place_old_visits(&tx)?;
     }
     tx.commit()?;
-    // Find what still has to be uploaded or placed without reading the whole history.
+    // Find what still has to be uploaded without reading the whole history.
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_history_waiting ON history(visited_at DESC) WHERE synced = 0;
-        CREATE INDEX IF NOT EXISTS idx_history_unplaced ON history(id) WHERE guess = '?';",
+        DROP INDEX IF EXISTS idx_history_unplaced;",
     )?;
     // When the user last changed it, for sync. 0: not since this column exists.
     for table in ["bookmarks", "bookmark_folders"] {
@@ -337,9 +336,9 @@ mod tests {
                 .into_iter()
                 .map(|e| (e.title, e.device))
                 .collect();
-            // C came from another device. D was still waiting for its upload, so it is from here.
+            // Only D was waiting for upload. A could also have been imported, despite its low ID.
             let expected =
-                [("B", ""), ("C", ""), ("D", "me"), ("A", "me")].map(|(t, d)| (t.into(), d.into()));
+                [("B", ""), ("C", ""), ("D", "me"), ("A", "")].map(|(t, d)| (t.into(), d.into()));
             assert_eq!(kept, expected);
         }
         let view: HistoryView = settings_store::get(&conn, "history_view").unwrap().unwrap();

@@ -3309,33 +3309,38 @@ pub fn history_page(
     page
 }
 
-/// This computer first, then every device that is known. Several ids are one device when
-/// `same_device` says so.
+/// Keep separate installations distinct even when they have the same display name.
 fn history_devices(
     conn: &rusqlite::Connection,
     mut visits: Vec<(String, i64)>,
 ) -> serde_json::Value {
     let mine = cloud_merge::device_id(conn);
     let names = cloud_merge::device_names(conn);
+    let mut counts = std::collections::HashMap::new();
+    for label in names.values() {
+        *counts.entry(&label.name).or_insert(0usize) += 1;
+    }
+    let mut seen = std::collections::HashSet::new();
     visits.extend(names.keys().chain([&mine]).map(|id| (id.clone(), 0)));
     visits.sort_by_key(|(id, _)| *id != mine);
-    let mut devices: Vec<(Vec<String>, i64)> = Vec::new();
-    for (id, count) in visits {
-        match devices.iter_mut().find(|(ids, _)| ids.contains(&id)) {
-            Some((_, sum)) => *sum += count,
-            None => devices.push((cloud_merge::same_device(conn, &id), count)),
-        }
-    }
-    let devices = devices.into_iter().map(|(ids, count)| {
-        let known = names.get(&ids[0]).cloned().unwrap_or_default();
-        serde_json::json!({
-            "this": ids[0] == mine,
-            "name": known.name,
-            "platform": known.platform,
-            "visits": count,
-            "ids": ids,
-        })
-    });
+    let devices = visits
+        .into_iter()
+        .filter(|(id, _)| seen.insert(id.clone()))
+        .map(|(id, count)| {
+            let mut known = names.get(&id).cloned().unwrap_or_default();
+            if !known.name.is_empty() && counts.get(&known.name).copied().unwrap_or_default() > 1 {
+                known
+                    .name
+                    .push_str(&format!(" · {}", id.chars().take(6).collect::<String>()));
+            }
+            serde_json::json!({
+                "this": id == mine,
+                "name": known.name,
+                "platform": known.platform,
+                "visits": count,
+                "ids": [id],
+            })
+        });
     devices.collect()
 }
 
@@ -9165,7 +9170,7 @@ mod held_content_tests {
         assert_eq!(page["items"][0]["title"], "Two");
         assert_eq!(page["items"][0]["device"], "phone");
         let devices = page["devices"].as_array().unwrap();
-        assert_eq!(devices.len(), 2);
+        assert_eq!(devices.len(), 3);
         assert_eq!(
             devices[0]["ids"],
             serde_json::json!([cloud_merge::device_id(&state.conn)])
@@ -9174,8 +9179,8 @@ mod held_content_tests {
             (&devices[0]["this"], &devices[0]["visits"]),
             (&true.into(), &1.into())
         );
-        assert_eq!(devices[1]["name"], "Pixel");
-        assert_eq!(devices[1]["ids"], serde_json::json!(["phone", "old"]));
+        assert_eq!(devices[1]["name"], "Pixel · phone");
+        assert_eq!(devices[1]["ids"], serde_json::json!(["phone"]));
         assert!(page["sites"].to_string().contains(r#"["one.test",1]"#));
 
         super::delete_matching_browsing_history(&mut state, &query);

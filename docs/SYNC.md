@@ -16,12 +16,18 @@ Everything is in Firestore under `users/{uid}/sync/{name}`. Each record has `dat
 | Name | Content |
 | --- | --- |
 | `bookmarks` | Bookmarks, folders, their order, and markers for deleted ones |
-| `history` | The newest 1,000 visits with the device each was made on, at most 600,000 bytes, and the newest 4,000 spans of time that were deleted (Ventus 1.0.48 and older, and Ventus Mobile 1.0.3 and older, keep 500) |
+| `history` | The newest 1,000 visits with the device each was made on, at most 600,000 bytes, and the newest 4,000 spans of time that were deleted (Ventus 1.0.48 and older, and the Ventus Mobile versions from before its numbers began again at 1.0.0, up to 1.0.3, keep 500) |
 | `settings` | The app settings. Mobile changes only the theme, search engine and suggestions in it |
 | `tabs` | One entry per device: its name, open tabs (at most 200, never private ones) and newest visits (at most 40) |
 | `passwords` | The locked password list. See below |
 
 Bookmarks and history merge item by item, and the newest edit wins. A deletion leaves a marker for a year, so an old copy on another device can't bring the item back.
+
+### Where a visit came from
+
+The `device` on a history row is an installation ID. The first visit for each ID can also carry `device_name` and optionally `platform`. Clients cache these names separately from open tabs. A current tab record takes precedence over the cached history label. Only 64 names travel in one history snapshot, and changes to labels alone do not trigger uploads.
+
+Visits attached to a device's tabs inherit the sender's ID. Include only that device's own visits there, even when a different account, a deletion or expired tabs make previously imported visits appear new. The full history still carries imported visits with their original IDs. A matching address and millisecond timestamp can restore an absent ID. A device name, the order of inserts and the set of devices currently online are insufficient evidence. An old row with no evidence stays unattributed.
 
 Only the account limits the history. A computer keeps every visit until the user deletes it, about 25 MB for a year of 200 pages a day. The address bar looks at the newest 20,000 visits, and at all visits to a site that was picked there before. The History page looks at everything.
 
@@ -96,3 +102,15 @@ cargo test --bin ventus cloud -- --ignored
 ```
 
 The last two work in debug builds only. `cloud.env` wins over the first two when it exists: the tests still pass, but a phone on the same stand-in then uses another project and sees nothing. Add `VENTUS_DATA_DIR` to run the app itself with a separate profile.
+
+### Desktop and Android history round trip
+
+With those emulators and environment variables active, use an empty temporary directory for each run. The first desktop invocation writes 41 visits and one recent visit. The Android JVM test reads both records, adds another 42 visits and saves them. The second desktop invocation checks the source IDs, names, both arrival orders and repeat merges. The directory shares only a generated test email, project ID and synthetic desktop identity. Keep both emulators running for all three steps.
+
+```powershell
+$env:VENTUS_HISTORY_EXCHANGE = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
+$env:COMPUTERNAME = "Desktop Test"
+cargo test --bin ventus android_history_round_trip -- --ignored --nocapture
+gradle -p ../ventus-mobile/apps/android :app:testDebugUnitTest --tests "com.ardia.android.account.DesktopHistoryTest" --rerun
+cargo test --bin ventus android_history_round_trip -- --ignored --nocapture
+```
