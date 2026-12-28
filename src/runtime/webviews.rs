@@ -148,6 +148,8 @@ fn build_content_webview_once(
     let media_key_ipc = media_key.clone();
     let pwd_key = uuid::Uuid::new_v4().to_string();
     let pwd_key_ipc = pwd_key.clone();
+    let pip_key = uuid::Uuid::new_v4().to_string();
+    let pip_key_ipc = pip_key.clone();
     #[cfg(not(windows))]
     let tab_id_str = tab_id.to_string();
     let _ = &download_dir;
@@ -162,6 +164,7 @@ fn build_content_webview_once(
             privacy.fingerprint_protection,
             state.fingerprint_seed(incognito),
             &pwd_key,
+            &pip_key,
         ));
     #[cfg(windows)]
     let builder = builder
@@ -215,6 +218,35 @@ fn build_content_webview_once(
                     }
                     return;
                 }
+                if value["cmd"] == "pip_video" {
+                    if value["key"].as_str() == Some(pip_key_ipc.as_str()) {
+                        set_pip_owner(&tab_id_ipc, None, value["active"] == true);
+                    }
+                    return;
+                }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("pip_request") {
+                    if value.get("key").and_then(|v| v.as_str()) == Some(pip_key_ipc.as_str()) {
+                        let source = ipc_source(&req);
+                        let Some(origin) = normalize_webview_origin(&source) else { return; };
+                        let dimension = |key: &str| value[key].as_u64().unwrap_or(0).min(10000) as u32;
+                        let disallow = value
+                            .get("disallow_return_to_opener")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let trigger = if value["auto_entered"] == true {
+                            PipTrigger::TabSwitch
+                        } else if value["from_share"] == true {
+                            PipTrigger::Share
+                        } else {
+                            PipTrigger::Manual
+                        };
+                        PENDING_PIP_HINTS.with(|hints| hints.borrow_mut().record(
+                            tab_id_ipc.clone(), dimension("width"), dimension("height"),
+                            disallow, trigger, origin, std::time::Instant::now(),
+                        ));
+                    }
+                    return;
+                }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("context_menu") {
                     let x = value.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let y = value.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -245,6 +277,14 @@ fn build_content_webview_once(
                     let editor = value
                         .get("editor")
                         .and_then(|value| serde::Deserialize::deserialize(value).ok());
+                    let has_video = value
+                        .get("has_video")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let video_in_pip = value
+                        .get("video_in_pip")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let _ = proxy_ipc.send_event(AppEvent::ContentContextMenu {
                         tab_id: tab_id_ipc.clone(),
                         x,
@@ -256,6 +296,8 @@ fn build_content_webview_once(
                         can_back,
                         editor,
                         from_subframe: false,
+                        has_video,
+                        video_in_pip,
                     });
                     return;
                 }
@@ -688,7 +730,7 @@ fn build_content_webview_once(
             attach_csp_translate_check(&wv, proxy.clone());
         }
         attach_title_handler(&wv, proxy.clone(), tab_id.to_string());
-        attach_new_window_handler(&wv, proxy.clone(), incognito);
+        attach_new_window_handler(&wv, proxy.clone(), incognito, Some(tab_id.to_string()));
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }
@@ -732,6 +774,7 @@ unsafe fn read_pwstr(
 enum NativeContextCmd {
     SaveImage,
     CopyImage,
+    PictureInPicture,
 }
 
 #[cfg(any(windows, test))]
@@ -803,6 +846,8 @@ struct PendingContextMenu {
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
     save_image_cmd_id: Option<i32>,
     copy_image_cmd_id: Option<i32>,
+    pip_cmd_id: Option<i32>,
+    video_in_pip: bool,
     image_src: String,
 }
 
@@ -879,23 +924,53 @@ fn tighten_native_save_as_expiry() {
 fn tighten_native_save_as_expiry() {}
 
 #[cfg(windows)]
-fn enrich_context_menu_image_src(tab_id: &str, image_src: &mut String) {
-    if !image_src.is_empty() {
-        return;
-    }
+fn enrich_context_menu(tab_id: &str, image_src: &mut String, has_video: &mut bool, video_in_pip: &mut bool) {
     PENDING_CONTEXT_MENU.with(|slot| {
-        if let Some(p) = slot
-            .borrow()
-            .as_ref()
-            .filter(|p| p.tab_id == tab_id && !p.image_src.is_empty())
-        {
+        let slot = slot.borrow();
+        let Some(p) = slot.as_ref().filter(|p| p.tab_id == tab_id) else { return };
+        if image_src.is_empty() && !p.image_src.is_empty() {
             image_src.clone_from(&p.image_src);
+        }
+        if !*has_video && p.pip_cmd_id.is_some() {
+            *has_video = true;
+            *video_in_pip = p.video_in_pip;
         }
     });
 }
 
 #[cfg(not(windows))]
-fn enrich_context_menu_image_src(_tab_id: &str, _image_src: &mut String) {}
+fn enrich_context_menu(_: &str, _: &mut String, _: &mut bool, _: &mut bool) {}
+
+#[cfg(windows)]
+fn toggle_video_pip(wv: &WebView, tab_id: &str, from_subframe: bool) {
+    if from_subframe {
+        let _ = try_native_context_menu_cmd(tab_id, NativeContextCmd::PictureInPicture);
+        return;
+    }
+    let Ok(core) = (unsafe { wv.controller().CoreWebView2() }) else {
+        let _ = try_native_context_menu_cmd(tab_id, NativeContextCmd::PictureInPicture);
+        return;
+    };
+    const TOGGLE_PIP_JS: &str = "(()=>{const v=window.__ventusPipTarget;\
+        if(v&&document.pictureInPictureElement===v){return document.exitPictureInPicture().then(()=>true,()=>false);}\
+        if(v&&v.isConnected){return v.requestPictureInPicture().then(()=>true,()=>false);}\
+        return false;})()";
+    let tab_cb = tab_id.to_string();
+    if run_in_core(&core, TOGGLE_PIP_JS, true, move |res| {
+        if res == "true" {
+            clear_pending_context_menu_for_tab(&tab_cb);
+        } else {
+            let _ = try_native_context_menu_cmd(&tab_cb, NativeContextCmd::PictureInPicture);
+        }
+    })
+    .is_err()
+    {
+        let _ = try_native_context_menu_cmd(tab_id, NativeContextCmd::PictureInPicture);
+    }
+}
+
+#[cfg(not(windows))]
+fn toggle_video_pip(_wv: &WebView, _tab_id: &str, _from_subframe: bool) {}
 
 /// Consumes any held `PendingContextMenu` (completing its COM deferral outside the `RefCell`
 /// borrow even on mismatch/fallback) and invokes the requested allowlisted native command when
@@ -911,6 +986,7 @@ fn try_native_context_menu_cmd(tab_id: &str, cmd: NativeContextCmd) -> bool {
     let cmd_id = match cmd {
         NativeContextCmd::SaveImage => pending.save_image_cmd_id,
         NativeContextCmd::CopyImage => pending.copy_image_cmd_id,
+        NativeContextCmd::PictureInPicture => pending.pip_cmd_id,
     };
     let Some(cmd_id) = cmd_id else {
         return false;
@@ -980,6 +1056,8 @@ fn attach_context_menu_handler(
             // Allowlist only specific built-in Chromium commands by name; never hardcode IDs.
             let mut save_image_cmd_id = None;
             let mut copy_image_cmd_id = None;
+            let mut pip_cmd_id = None;
+            let mut video_in_pip = false;
             if let Ok(items) = args.MenuItems() {
                 let mut count = 0u32;
                 if items.Count(&mut count).is_ok() {
@@ -991,6 +1069,17 @@ fn attach_context_menu_handler(
                                 match name.as_str() {
                                     "saveImageAs" => save_image_cmd_id = Some(cmd_id),
                                     "copyImage" => copy_image_cmd_id = Some(cmd_id),
+                                    "pictureInPicture" => {
+                                        let mut enabled = BOOL::from(true);
+                                        let _ = item.IsEnabled(&mut enabled);
+                                        if enabled.as_bool() {
+                                            pip_cmd_id = Some(cmd_id);
+                                            let mut checked = BOOL::default();
+                                            if item.IsChecked(&mut checked).is_ok() {
+                                                video_in_pip = checked.as_bool();
+                                            }
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1038,7 +1127,7 @@ fn attach_context_menu_handler(
             }
 
             clear_native_save_as_for_tab(&tab_id);
-            if save_image_cmd_id.is_some() || copy_image_cmd_id.is_some() {
+            if save_image_cmd_id.is_some() || copy_image_cmd_id.is_some() || pip_cmd_id.is_some() {
                 let deferral = args.GetDeferral()?;
                 replace_pending_context_menu(Some(PendingContextMenu {
                     tab_id: tab_id.clone(),
@@ -1046,6 +1135,8 @@ fn attach_context_menu_handler(
                     deferral,
                     save_image_cmd_id,
                     copy_image_cmd_id,
+                    pip_cmd_id,
+                    video_in_pip,
                     image_src: image_src.clone(),
                 }));
             } else {
@@ -1071,6 +1162,8 @@ fn attach_context_menu_handler(
                     can_back: false,
                     editor: None,
                     from_subframe: true,
+                    has_video: pip_cmd_id.is_some(),
+                    video_in_pip,
                 });
             }
         }
@@ -1286,6 +1379,7 @@ fn tab_keep_alive(
             &settings.performance.always_keep_active_sites,
         )
         || tab_notifications_allowed(&tab.url, settings)
+        || view_has_pip(&tab.id)
         || view_has_download(&tab.id)
         // A blob: address dies with the page that made it, so it may not load again.
         || tab.url.starts_with("blob:")
@@ -1324,9 +1418,9 @@ fn suspend_all_for_minimize(
             set_content_memory_low(wv);
         }
     }
-    for wv in app_panel_views.values() {
+    for (panel, wv) in app_panel_views {
         let _ = wv.set_visible(false);
-        if low_memory
+        if low_memory && !view_has_pip(&app_panel_id(panel))
             && webview_is_playing_audio(wv) != Some(true)
             && !wv.url().is_ok_and(|url| {
                 is_comm_app(&url)
@@ -1808,6 +1902,7 @@ fn sync_app_panel_views(
                 }
             }
         } else if allow_panel_sleep
+            && !view_has_pip(&app_panel_id(url))
             && !wv.url().is_ok_and(|url| tab_notifications_allowed(&url, &state.settings))
         {
             if !suspended.contains(url) && sleep_content_webview(wv) {
@@ -2590,6 +2685,15 @@ mod minimize_memory_tests {
         let mut settings = config::AppSettings::default();
 
         let idle = sample_tab("https://example.com");
+        assert!(!tab_keep_alive(&idle, &settings, now_ms));
+        set_pip_owner(&idle.id, Some(1), true);
+        set_pip_owner(&idle.id, Some(2), true);
+        set_pip_owner(&idle.id, Some(1), false);
+        assert!(tab_keep_alive(&idle, &settings, now_ms));
+        set_pip_owner(&idle.id, Some(2), false);
+        set_pip_owner(&idle.id, None, true);
+        assert!(tab_keep_alive(&idle, &settings, now_ms));
+        set_pip_owner(&idle.id, None, false);
         assert!(!tab_keep_alive(&idle, &settings, now_ms));
 
         let mut native_audio = sample_tab("https://music.youtube.com/watch?v=1");

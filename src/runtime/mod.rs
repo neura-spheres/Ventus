@@ -514,7 +514,7 @@ pub fn run() {
     let mut media_controls = smtc::MediaControls::new(0, proxy.clone());
     keep_frameless(&window);
     #[cfg(windows)]
-    install_resize_border_subclass(&window, fullscreen_msg.clone());
+    install_resize_border_subclass(&window, fullscreen_msg.clone(), true);
     set_window_corners(&window, true);
     #[cfg(windows)]
     set_dwm_attr(
@@ -957,6 +957,9 @@ pub fn run() {
     let mut chatgpt_account_request = 0u64;
     let mut app_panel_sleep_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut last_active_tab_id: Option<String> = state.tab_manager.active_tab_id.clone();
+    let mut auto_pip_generation = 0u64;
+    let mut auto_pip_prompt: Option<AutoPipPrompt> = None;
+    let mut auto_pip_active_tab: Option<String> = state.tab_manager.active_tab_id.clone();
     let mut sleep_check_at = Instant::now() + TAB_SLEEP_CHECK_EVERY;
     let mut heal_content_at = Instant::now() + HEAL_CONTENT_EVERY;
     #[cfg(windows)]

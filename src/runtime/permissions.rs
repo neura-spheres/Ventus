@@ -72,7 +72,7 @@ fn site_permission_state(value: &str) -> Wv2PermState {
 
 #[cfg(windows)]
 fn permission_asks_by_default(key: &str) -> bool {
-    matches!(key, "microphone" | "camera" | "notifications")
+    matches!(key, "microphone" | "camera" | "notifications" | "auto_pip")
 }
 
 #[cfg(windows)]

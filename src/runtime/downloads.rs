@@ -162,6 +162,9 @@ fn view_has_download(_owner: &str) -> bool {
 /// Closes a popup, keeping it hidden until its downloads finish.
 fn close_popup(popups: &mut HashMap<u64, PopupWindow>, id: u64) {
     if let Some(popup) = popups.remove(&id) {
+        if let Some(opener) = popup.opener_tab_id() {
+            set_pip_owner(opener, Some(id), false);
+        }
         let owner = format!("popup:{id}");
         if view_has_download(&owner) {
             popup.window.set_visible(false);
@@ -172,6 +175,7 @@ fn close_popup(popups: &mut HashMap<u64, PopupWindow>, id: u64) {
 
 /// Removes a tab's WebView, keeping it hidden and silent until its downloads finish.
 fn drop_content_view(views: &mut HashMap<String, WebView>, id: &str) {
+    set_pip_owner(id, None, false);
     clear_pending_context_menu_for_tab(id);
     MEDIA_IPC_KEYS.with(|m| {
         m.borrow_mut().remove(id);

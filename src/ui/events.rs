@@ -570,6 +570,9 @@ pub enum ChromeCommand {
     CopyImage {
         url: String,
     },
+    ToggleVideoPip {
+        tab_id: String,
+    },
     OpenInNewWindow {
         url: String,
     },
@@ -848,6 +851,7 @@ impl ChromeCommand {
             ChromeCommand::OpenInNewTab { .. } => Some("open_in_new_tab"),
             ChromeCommand::ContextMenuSaveImage { .. } => Some("save_image"),
             ChromeCommand::CopyImage { .. } => Some("copy_image"),
+            ChromeCommand::ToggleVideoPip { .. } => Some("toggle_video_pip"),
             ChromeCommand::OpenInNewWindow { .. } => Some("open_in_new_window"),
             ChromeCommand::DismissUpdate { .. } => Some("dismiss_update"),
             ChromeCommand::BeginSpotlight => Some("begin_spotlight"),
@@ -1358,6 +1362,8 @@ pub enum AppEvent {
         can_back: bool,
         editor: Option<TextEditContext>,
         from_subframe: bool,
+        has_video: bool,
+        video_in_pip: bool,
     },
     AgentRequest(crate::runtime::AgentRequest),
     /// An outside app's session is over. Carries the AI run it belonged to.
@@ -1422,12 +1428,29 @@ pub enum AppEvent {
     /// in a fresh tab, so the main loop drains the handoff queue and hands each one a real
     /// content WebView (via SetNewWindow) that lives as a normal tab.
     CreateTabFromHandoff,
-    /// Close a wrapped popup window (its close button, or JS window.close()).
+    /// User requested a close via the title bar or system menu.
+    PopupDismiss {
+        id: u64,
+    },
+    /// WebView2 is ready to release this popup.
     PopupClose {
         id: u64,
     },
+    AutoPipReady {
+        generation: u64,
+        tab_id: String,
+        origin: String,
+    },
+    PipPermission {
+        id: u64,
+        choice: String,
+    },
     /// Begin moving a wrapped popup window (top-bar drag).
     PopupDrag {
+        id: u64,
+    },
+    /// Close a Document PiP window, focus Ventus, and switch to its opener tab.
+    PopupReturnToTab {
         id: u64,
     },
     /// The popup's content navigated; update its top-bar origin display.
@@ -1637,8 +1660,12 @@ impl AppEvent {
             AppEvent::NetworkServiceExited { .. } => "network_service_exited",
             AppEvent::CreatePopupWindow => "create_popup_window",
             AppEvent::CreateTabFromHandoff => "create_tab_from_handoff",
+            AppEvent::PopupDismiss { .. } => "popup_dismiss",
             AppEvent::PopupClose { .. } => "popup_close",
+            AppEvent::AutoPipReady { .. } => "auto_pip_ready",
+            AppEvent::PipPermission { .. } => "pip_permission",
             AppEvent::PopupDrag { .. } => "popup_drag",
+            AppEvent::PopupReturnToTab { .. } => "popup_return_to_tab",
             AppEvent::PopupUrlChanged { .. } => "popup_url_changed",
             AppEvent::AuthApplied { .. } => "auth_applied",
             AppEvent::AuthError { .. } => "auth_error",
@@ -1733,5 +1760,13 @@ mod tests {
         ] {
             assert!(FieldRect::from_page(&bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn toggle_video_pip_command_deserializes() {
+        use super::ChromeCommand;
+        let cmd: ChromeCommand =
+            serde_json::from_str(r#"{"cmd":"toggle_video_pip","tab_id":"tab-42"}"#).unwrap();
+        assert!(matches!(cmd, ChromeCommand::ToggleVideoPip { tab_id } if tab_id == "tab-42"));
     }
 }

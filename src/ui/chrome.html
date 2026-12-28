@@ -785,11 +785,11 @@ html[data-theme="light"] .va-icon{filter:saturate(1.18) brightness(.88)}
   --address-fill:var(--bg);
   display:flex;
   align-items:center;
-  gap:6px;
+  gap:5px;
   background:var(--address-fill);
   border:1px solid var(--border);
   border-radius:999px;
-  padding:0 10px 0 5px;
+  padding:0 6px 0 3px;
   height:32px;
   transition:border-color 0.2s ease,box-shadow 0.2s ease,background 0.2s ease,border-radius 0.18s cubic-bezier(0.16,1,0.3,1);
   cursor:text;
@@ -850,21 +850,22 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 #address-bar.suggestions-open > .ab-load{opacity:0}
 /* small icon buttons inside the address bar pill */
 #address-bar .ab-icon-btn{
-  width:22px;height:22px;border-radius:6px;
+  width:26px;height:26px;border-radius:7px;
   display:flex;align-items:center;justify-content:center;
   border:none;background:transparent;color:var(--text-muted);
   cursor:pointer;transition:background var(--transition),color var(--transition);
   flex-shrink:0;
 }
+#address-bar .ab-icon-btn svg{width:17px;height:17px}
 #address-bar .ab-icon-btn:hover{background:var(--bg-hover);color:var(--text)}
 #address-bar .ab-icon-btn:active{background:var(--bg-active)}
 #address-bar #btn-adblock{position:relative}
 #adblock-count{
-  position:absolute;right:0;bottom:0;width:12px;height:12px;
+  position:absolute;right:0;bottom:0;width:14px;height:14px;
   border-radius:50%;background:#065f46;color:#d1fae5;
-  font:700 8px/12px var(--font);letter-spacing:-.2px;text-align:center;
+  font:700 9px/14px var(--font);letter-spacing:-.2px;text-align:center;
 }
-#adblock-count.over{font-size:6px;letter-spacing:-.3px}
+#adblock-count.over{font-size:7px;letter-spacing:-.3px}
 [data-theme="light"] #adblock-count{background:#15803d;color:#fff}
 #adblock-count:empty{display:none}
 #url-input{
@@ -886,13 +887,14 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 }
 #url-display .subdomain{opacity:.5}
 .site-info-btn{
-  width:24px;height:24px;border-radius:999px;
+  width:26px;height:26px;border-radius:999px;
   display:flex;align-items:center;justify-content:center;
   border:none;background:transparent;color:var(--text-muted);
   cursor:pointer;transition:background var(--transition),color var(--transition),box-shadow var(--transition);
   flex-shrink:0;
   margin-right:0;
 }
+.site-info-btn svg{width:17px;height:17px}
 .site-info-btn:hover{background:var(--bg-hover);color:var(--text)}
 .site-info-btn:active{background:var(--bg-active)}
 .site-info-btn.secure{color:var(--success)}
@@ -4922,7 +4924,10 @@ html.reduce-motion .ai-thinking-summary.streaming.gpt .ai-thinking-title{animati
 #app.tabs-horizontal.compact-tabs .horizontal-new-tab{width:24px;height:24px;flex:0 0 24px}
 #app.tabs-horizontal.compact-tabs #address-bar,
 #app.tabs-horizontal.compact-tabs #toolbar .tb-btn{height:28px}
-#app.tabs-horizontal.compact-tabs #site-info-btn{width:22px;height:22px}
+#app.tabs-horizontal.compact-tabs #site-info-btn,
+#app.tabs-horizontal.compact-tabs #address-bar .ab-icon-btn:not(#btn-legacy):not(#legacy-badge){width:24px;height:24px}
+#app.tabs-horizontal.compact-tabs #site-info-btn svg,
+#app.tabs-horizontal.compact-tabs #address-bar .ab-icon-btn svg{width:16px;height:16px}
 #app.tabs-horizontal.compact-tabs #address-bar:focus-within{box-shadow:none}
 #app.window-resizing #horizontal-tab-list .tab-item{transition:none}
 
@@ -7949,7 +7954,8 @@ const SITE_PERMISSION_DEFS = [
   ['autoplay', 'Autoplay'],
   ['local_fonts', 'Local fonts'],
   ['midi', 'MIDI devices'],
-  ['window_management', 'Window placement']
+  ['window_management', 'Window placement'],
+  ['auto_pip', 'Automatic picture-in-picture']
 ];
 const TOOLBAR_BUTTON_LIMIT = 5;
 const TOOLBAR_ACTIONS = [
@@ -14077,7 +14083,7 @@ function sitePermissionSub(origin, key) {
   const dflt = (priv.default_permissions || {})[key];
   if (dflt === 'allow') return 'Default: Allow';
   if (dflt === 'block') return 'Default: Block';
-  if (key === 'camera' || key === 'microphone' || key === 'notifications') return 'Default: Ask';
+  if (key === 'camera' || key === 'microphone' || key === 'notifications' || key === 'auto_pip') return 'Default: Ask';
   const strict = priv.strict_permissions !== false;
   return strict ? 'Default: Block' : 'Default: Ask';
 }
@@ -19723,9 +19729,10 @@ function ctxAction(action) {
     send('InspectElement', {tab_id: d.tabId});
     return;
   }
-  const keepNative = action === 'save_image' || action === 'copy_image';
+  const keepNative = action === 'save_image' || action === 'copy_image' || action === 'toggle_pip';
   closeContextMenu(keepNative);
   switch (action) {
+    case 'toggle_pip':      send('ToggleVideoPip', {tab_id: d.tabId}); break;
     case 'open_link_tab':   send('OpenInNewTab', {url: d.linkUrl}); break;
     case 'open_link_win':   send('OpenInNewWindow', {url: d.linkUrl}); break;
     case 'copy_link':       copyToClipboard(d.linkUrl); break;
@@ -19796,6 +19803,10 @@ function showBrowserContextMenu(data) {
       ? data.selectedText.slice(0, 25) + '…'
       : data.selectedText;
     item('search_text', `Search for “${shortText}”`);
+  }
+  if (data.hasVideo) {
+    if (rows.length > 0) sep();
+    item('toggle_pip', data.videoInPip ? 'Exit Picture-in-Picture' : 'Picture-in-Picture');
   }
   if (rows.length > 0) sep();
   if (data.canBack)  item('back', 'Back');

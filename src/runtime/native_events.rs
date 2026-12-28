@@ -807,16 +807,283 @@ fn attach_title_handler(
     }
 }
 
+const PIP_BAR_HEIGHT: u32 = 32;
+const PIP_DEFAULT_W: u32 = 420;
+const PIP_DEFAULT_CONTENT_H: u32 = 320;
+const PIP_MIN_W: u32 = 260;
+const PIP_MIN_CONTENT_H: u32 = 180;
+const PIP_EDGE_MARGIN: f64 = 20.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewWindowAction {
+    Popup,
+    Tab,
+    Ignore,
+}
+
+fn is_blank_popup_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank")
+}
+
+fn classify_new_window(
+    url: &str,
+    sized: bool,
+    show_toolbar: bool,
+    incognito: bool,
+) -> NewWindowAction {
+    let as_tab = needs_window_handoff(url)
+        || url.starts_with("http://")
+        || url.starts_with("https://");
+    if sized
+        || !show_toolbar
+        || is_auth_popup_url(url)
+        || is_blank_popup_url(url)
+        || (incognito && !as_tab)
+    {
+        NewWindowAction::Popup
+    } else if as_tab {
+        NewWindowAction::Tab
+    } else {
+        NewWindowAction::Ignore
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PipTrigger {
+    Manual,
+    Share,
+    TabSwitch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PipHint {
+    width: u32,
+    height: u32,
+    disallow_return_to_opener: bool,
+    trigger: PipTrigger,
+    origin: String,
+    expires_at: std::time::Instant,
+}
+
+#[derive(Default)]
+struct PipHintTracker {
+    entries: HashMap<String, PipHint>,
+}
+
+impl PipHintTracker {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn record(
+        &mut self,
+        tab_id: String,
+        width: u32,
+        height: u32,
+        disallow_return_to_opener: bool,
+        trigger: PipTrigger,
+        origin: String,
+        now: std::time::Instant,
+    ) {
+        self.entries.retain(|_, hint| hint.expires_at > now);
+        self.entries.insert(
+            tab_id,
+            PipHint {
+                width,
+                height,
+                disallow_return_to_opener,
+                trigger,
+                origin,
+                expires_at: now + Self::TTL,
+            },
+        );
+    }
+
+    fn take(&mut self, tab_id: &str, now: std::time::Instant) -> Option<PipHint> {
+        self.entries.retain(|_, hint| hint.expires_at > now);
+        self.entries.remove(tab_id)
+    }
+}
+
+thread_local! {
+    static PENDING_PIP_HINTS: std::cell::RefCell<PipHintTracker> =
+        std::cell::RefCell::new(PipHintTracker::default());
+}
+
+fn auto_pip_returned(auto: bool, opener: &str, active: Option<&str>) -> bool {
+    auto && !opener.is_empty() && active == Some(opener)
+}
+
+// WebView2 has no unified native PiP indicator. Use the popup ID for documents
+// and None for the page's current video, so a late close cannot clear its successor.
+thread_local! {
+    static PIP_OWNERS: std::cell::RefCell<HashSet<(String, Option<u64>)>> =
+        std::cell::RefCell::new(HashSet::new());
+}
+
+fn set_pip_owner(tab: &str, popup: Option<u64>, active: bool) {
+    PIP_OWNERS.with(|owners| {
+        let key = (tab.to_owned(), popup);
+        if active {
+            owners.borrow_mut().insert(key);
+        } else {
+            owners.borrow_mut().remove(&key);
+        }
+    });
+}
+
+fn view_has_pip(tab: &str) -> bool {
+    PIP_OWNERS.with(|owners| owners.borrow().iter().any(|(owner, _)| owner == tab))
+}
+
+#[cfg(windows)]
+fn show_window_no_activate(window: &tao::window::Window) {
+    use windows::Win32::{
+        Foundation::HWND,
+        UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE},
+    };
+    unsafe {
+        let _ = ShowWindow(HWND(window.hwnd()), SW_SHOWNOACTIVATE);
+    }
+}
+
+struct AutoPipPrompt {
+    id: u64,
+    tab_id: String,
+    origin: String,
+    _bar: WebView,
+    window: tao::window::Window,
+}
+
+#[cfg(windows)]
+fn check_auto_pip(
+    wv: &WebView,
+    tab_id: String,
+    generation: u64,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    let Some(origin) = wv.url().ok().and_then(|url| normalize_webview_origin(&url)) else {
+        return;
+    };
+    if current_permission_action(&origin, "auto_pip") == "block" || view_has_pip(&tab_id) {
+        return;
+    }
+    // The eligibility probe must never confer transient user activation.
+    let _ = run_in_page(wv, "window.__neuraPrepareAutoPip?.()", false, move |reply| {
+        if reply == "true" {
+            let _ = proxy.send_event(AppEvent::AutoPipReady { generation, tab_id, origin });
+        }
+    });
+}
+
+#[cfg(windows)]
+fn enter_approved_pip(wv: &WebView, origin: &str) {
+    if wv.url().ok().and_then(|url| normalize_webview_origin(&url)).as_deref() != Some(origin)
+        || current_permission_action(origin, "auto_pip") == "block"
+    {
+        return;
+    }
+    let origin = serde_json::to_string(origin).unwrap_or_default();
+    eval_page_as_click(wv, &format!("location.origin === {origin} && window.__neuraAutoPipEnter?.()"));
+}
+
+#[cfg(windows)]
+fn show_auto_pip_prompt(
+    elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
+    main: &tao::window::Window,
+    ctx: &mut wry::WebContext,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    theme: WebViewTheme,
+    id: u64,
+    tab_id: String,
+    origin: String,
+    private: bool,
+) -> Option<AutoPipPrompt> {
+    let scale = main.scale_factor();
+    let rect = pip_window_rect(320, 190, scale, monitor_work_area(main)?);
+    let window = WindowBuilder::new()
+        .with_title("Ventus")
+        .with_inner_size(tao::dpi::LogicalSize::new(rect.w, rect.total_h))
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_always_on_top(true)
+        .with_visible(false)
+        .build(elwt).ok()?;
+    window.set_outer_position(tao::dpi::PhysicalPosition::new(rect.x, rect.y));
+    set_window_corners(&window, true);
+    set_window_theme(&window, theme);
+    let html = ui::popup::popup_chrome_html(
+        true, origin.trim_start_matches("https://"), origin.starts_with("https://"),
+        false, theme_is_dark(theme), Some(private),
+    );
+    let size = window.inner_size();
+    let bounds = Rect { x: 0, y: 0, width: size.width, height: size.height };
+    let bar = build_popup_bar_webview(&window, bounds, ctx, proxy, id, &html, theme)?;
+    show_window_no_activate(&window);
+    Some(AutoPipPrompt { id, tab_id, origin, _bar: bar, window })
+}
+
+#[cfg(windows)]
+fn take_pip_hint(tab_id: &str) -> Option<PipHint> {
+    PENDING_PIP_HINTS.with(|t| t.borrow_mut().take(tab_id, std::time::Instant::now()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PipWindowRect {
+    w: u32,
+    total_h: u32,
+    x: i32,
+    y: i32,
+    max_w: u32,
+    max_total_h: u32,
+}
+
+fn pip_window_rect(
+    req_w: u32,
+    req_h: u32,
+    scale: f64,
+    work_area: (i32, i32, i32, i32),
+) -> PipWindowRect {
+    let bar_h = PIP_BAR_HEIGHT;
+    let scale = scale.max(0.5);
+    let (left, top, right, bottom) = work_area;
+    let work_w = ((right - left).max(1) as f64) / scale;
+    let work_h = ((bottom - top).max(1) as f64) / scale;
+    let max_w = ((work_w * 0.80).floor() as u32).max(PIP_MIN_W);
+    let max_total_h = ((work_h * 0.80).floor() as u32).max(PIP_MIN_CONTENT_H + bar_h);
+    let max_content_h = max_total_h.saturating_sub(bar_h).max(PIP_MIN_CONTENT_H);
+    let w = if req_w > 0 { req_w } else { PIP_DEFAULT_W }.clamp(PIP_MIN_W, max_w);
+    let content_h = if req_h > 0 {
+        req_h
+    } else {
+        PIP_DEFAULT_CONTENT_H
+    }
+    .clamp(PIP_MIN_CONTENT_H, max_content_h);
+    let total_h = content_h + bar_h;
+    let phys_w = (w as f64 * scale).round() as i32;
+    let phys_h = (total_h as f64 * scale).round() as i32;
+    let margin = (PIP_EDGE_MARGIN * scale).round() as i32;
+    let x = (right - phys_w - margin).max(left);
+    let y = (bottom - phys_h - margin).max(top);
+    PipWindowRect {
+        w,
+        total_h,
+        x,
+        y,
+        max_w,
+        max_total_h,
+    }
+}
+
 // A new-window request (target=_blank link, window.open, ctrl/middle click) should become a
 // normal tab — NOT a bare popup OS window like WRY's default handler does. The exception is a
-// real popup: OAuth sign-in, share sheets, and payment dialogs call window.open with an
-// explicit width/height, which WebView2 reports via WindowFeatures.HasSize. Those we wrap in a
-// Ventus-styled window (preserving window.opener via SetNewWindow); everything else is a tab.
+// real popup: OAuth sign-in, share sheets, payment dialogs, and Document PiP (`about:blank`),
+// which we wrap in a Ventus-styled window (preserving window.opener via SetNewWindow).
 #[cfg(windows)]
 fn attach_new_window_handler(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     incognito: bool,
+    opener_tab_id: Option<String>,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::ICoreWebView2, NewWindowRequestedEventHandler,
@@ -851,51 +1118,43 @@ fn attach_new_window_handler(
                 let _ = features.Height(&mut win_h);
             }
 
-            // Popup window → wrap it. We take a deferral so the request stays pending while the
-            // main loop (which can create windows) builds the wrapper and hands our WebView
-            // back via SetNewWindow. If anything fails, the deferral completes without a new
-            // window and WebView2 falls back to its own popup — the opener never breaks.
-            // Not in Incognito, where that popup would be open to capture and outlive the
-            // session: marking the request handled up front leaves no window instead, and
-            // whatever cannot be a tab (about:blank) is wrapped too.
-            let as_tab = needs_window_handoff(&url)
-                || url.starts_with("http://")
-                || url.starts_with("https://");
-            if sized.as_bool()
-                || !show_toolbar.as_bool()
-                || is_auth_popup_url(&url)
-                || (incognito && !as_tab)
-            {
-                if let Ok(deferral) = args.GetDeferral() {
-                    let _ = args.SetHandled(incognito);
-                    PENDING_POPUPS.with(|q| {
-                        q.borrow_mut().push(PendingPopup {
-                            args: args.clone(),
-                            deferral,
-                            width: win_w,
-                            height: win_h,
-                            incognito,
+            // Popup / Document PiP → wrap it. We take a deferral so the request stays pending
+            // while the main loop (which can create windows) builds the wrapper and hands our
+            // WebView back via SetNewWindow. If anything fails, the deferral completes without
+            // a new window and WebView2 falls back to its own popup (except in Incognito).
+            match classify_new_window(&url, sized.as_bool(), show_toolbar.as_bool(), incognito) {
+                NewWindowAction::Popup => {
+                    if let Ok(deferral) = args.GetDeferral() {
+                        let _ = args.SetHandled(incognito);
+                        PENDING_POPUPS.with(|q| {
+                            q.borrow_mut().push(PendingPopup {
+                                args: args.clone(),
+                                deferral,
+                                width: win_w,
+                                height: win_h,
+                                incognito,
+                                opener_tab_id: opener_tab_id.clone(),
+                                is_blank: is_blank_popup_url(&url),
+                            });
                         });
-                    });
-                    let _ = proxy.send_event(AppEvent::CreatePopupWindow);
+                        let _ = proxy.send_event(AppEvent::CreatePopupWindow);
+                    }
                 }
-                return Ok(());
-            }
-
-            if as_tab {
-                if let Ok(deferral) = args.GetDeferral() {
-                    let _ = args.SetHandled(incognito);
-                    PENDING_TAB_HANDOFFS.with(|q| {
-                        q.borrow_mut().push(PendingTabHandoff {
-                            args: args.clone(),
-                            deferral,
-                            url: url.clone(),
-                            incognito,
+                NewWindowAction::Tab => {
+                    if let Ok(deferral) = args.GetDeferral() {
+                        let _ = args.SetHandled(incognito);
+                        PENDING_TAB_HANDOFFS.with(|q| {
+                            q.borrow_mut().push(PendingTabHandoff {
+                                args: args.clone(),
+                                deferral,
+                                url: url.clone(),
+                                incognito,
+                            });
                         });
-                    });
-                    let _ = proxy.send_event(AppEvent::CreateTabFromHandoff);
+                        let _ = proxy.send_event(AppEvent::CreateTabFromHandoff);
+                    }
                 }
-                return Ok(());
+                NewWindowAction::Ignore => {}
             }
         }
         Ok(())
@@ -929,15 +1188,76 @@ fn is_auth_popup_url(url: &str) -> bool {
         || path.contains("/single_sign_on")
 }
 
-// A wrapped popup window: a frameless Ventus-styled window with a slim top bar (origin +
-// close) above the popup content. Fields drop in declaration order, so the WebViews (children
-// of the window) are torn down before the window itself.
+enum PopupKind {
+    Standard,
+    Pip {
+        opener_tab_id: String,
+        auto_entered: bool,
+    },
+}
+
+// A wrapped popup or Document PiP window: a frameless Ventus-styled window with a slim top bar
+// above the content. Fields drop in declaration order, so the WebViews (children of the window)
+// are torn down before the window itself.
 struct PopupWindow {
     content: WebView,
     bar: WebView,
     window: tao::window::Window,
     bar_h: u32,
     incognito: bool,
+    kind: PopupKind,
+    closing: bool,
+    closing_on_return: bool,
+    permission_origin: Option<String>,
+}
+
+impl PopupWindow {
+    fn is_pip(&self) -> bool {
+        matches!(self.kind, PopupKind::Pip { .. })
+    }
+
+    fn opener_tab_id(&self) -> Option<&str> {
+        match &self.kind {
+            PopupKind::Pip { opener_tab_id, .. } => Some(opener_tab_id.as_str()),
+            PopupKind::Standard => None,
+        }
+    }
+
+    fn request_pip_close(
+        &mut self,
+        id: u64,
+        proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+        rt: &tokio::runtime::Runtime,
+        opener_active: bool,
+    ) {
+        self.closing_on_return = opener_active;
+        if self.closing { return; }
+        self.closing = true;
+        self.window.set_visible(false);
+        // WebView2 dispatches pagehide before WindowCloseRequested. Let the site
+        // reclaim its UI before releasing the controller, even for the bar's X.
+        let _ = self.content.evaluate_script("window.close()");
+        let proxy = proxy.clone();
+        rt.spawn(async move {
+            // A hung renderer must not block the next PiP indefinitely.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let _ = proxy.send_event(AppEvent::PopupClose { id });
+        });
+    }
+
+    fn is_auto_entered(&self) -> bool {
+        matches!(self.kind, PopupKind::Pip { auto_entered: true, .. })
+    }
+
+    #[cfg(windows)]
+    fn sync_theme(&self, theme: WebViewTheme) {
+        let _ = self.content.set_theme(theme);
+        set_window_theme(&self.window, theme);
+        let dark = theme_is_dark(theme);
+        let _ = self
+            .bar
+            .evaluate_script(&format!("window.__popup&&window.__popup.setTheme({dark})"));
+    }
 }
 
 #[cfg(windows)]
@@ -947,6 +1267,8 @@ struct PendingPopup {
     width: u32,
     height: u32,
     incognito: bool,
+    opener_tab_id: Option<String>,
+    is_blank: bool,
 }
 
 // Queue of popups awaiting a wrapper window. The NewWindowRequested handler (a COM callback on
@@ -981,6 +1303,7 @@ fn handoff_new_window(
     wv: &WebView,
     args: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+    document_pip: bool,
 ) -> bool {
     let core = unsafe { wv.controller().CoreWebView2() };
     let Ok(core) = core else {
@@ -999,6 +1322,11 @@ fn handoff_new_window(
         let _ = args.SetHandled(true);
     }
     clear_pending_identity_load(wv);
+    // A Document PiP inherits the opener's about:blank document. It makes no
+    // initial network request. Complete before showing it, without waiting for CDP.
+    if document_pip {
+        return unsafe { deferral.Complete() }.is_ok();
+    }
     apply_edge_identity_then(&core, move || unsafe {
         let _ = deferral.Complete();
     });
@@ -1010,6 +1338,7 @@ fn spawn_popup_window(
     elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
     main_window: &tao::window::Window,
     pending: PendingPopup,
+    active: Option<&str>,
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     web_context: &mut wry::WebContext,
@@ -1018,31 +1347,99 @@ fn spawn_popup_window(
     trust: crate::browser::trust::Shared,
 ) -> Option<PopupWindow> {
     let mut deferral = DeferralGuard(Some(pending.deferral));
-    let bar_h = 40u32;
-    let w = if pending.width >= 200 {
-        pending.width.min(1600)
+    let pip_hint = if pending.is_blank {
+        pending.opener_tab_id.as_deref().and_then(take_pip_hint)
     } else {
-        480
+        None
     };
-    let body_h = if pending.height >= 200 {
-        pending.height.min(1200)
-    } else {
-        600
-    };
-    let total_h = body_h + bar_h;
+    let dark = theme_is_dark(theme);
 
-    let window = WindowBuilder::new()
-        .with_title("Ventus")
-        .with_inner_size(LogicalSize::new(w, total_h))
-        .with_decorations(false)
-        .with_resizable(false)
-        .with_visible(false)
-        .with_undecorated_shadow(false)
-        .build(elwt)
-        .ok()?;
-    center_popup(&window, main_window, w, total_h);
-    set_window_corners(&window, false);
-    set_window_theme(&window, theme);
+    let mut permission_origin = None;
+    let (window, bar_h, kind, bar_html) = if let Some(hint) = pip_hint {
+        let opener_tab_id = pending.opener_tab_id.clone().unwrap_or_default();
+        if auto_pip_returned(hint.trigger == PipTrigger::TabSwitch, &opener_tab_id, active) {
+            let _ = unsafe { pending.args.SetHandled(true) };
+            return None;
+        }
+        if hint.trigger != PipTrigger::Manual {
+            match current_permission_action(&hint.origin, "auto_pip").as_str() {
+                "block" => {
+                    let _ = unsafe { pending.args.SetHandled(true) };
+                    return None;
+                }
+                _ if hint.trigger == PipTrigger::TabSwitch => {}
+                "allow" if !pending.incognito => {}
+                _ => permission_origin = Some(hint.origin.clone()),
+            }
+        }
+        let req_w = if hint.width > 0 { hint.width } else { pending.width };
+        let req_h = if hint.height > 0 { hint.height } else { pending.height };
+        let scale = main_window.scale_factor();
+        let work_area = monitor_work_area(main_window).unwrap_or((0, 0, 1920, 1080));
+        let rect = pip_window_rect(req_w, req_h, scale, work_area);
+        let window = WindowBuilder::new()
+            .with_title("Ventus")
+            .with_inner_size(LogicalSize::new(rect.w, rect.total_h))
+            .with_min_inner_size(LogicalSize::new(PIP_MIN_W, PIP_MIN_CONTENT_H + PIP_BAR_HEIGHT))
+            .with_max_inner_size(LogicalSize::new(rect.max_w, rect.max_total_h))
+            .with_decorations(false)
+            .with_resizable(true)
+            .with_always_on_top(true)
+            .with_visible(false)
+            .with_undecorated_shadow(false)
+            .build(elwt)
+            .ok()?;
+        window.set_outer_position(tao::dpi::PhysicalPosition::new(rect.x, rect.y));
+        keep_pip_frameless(&window);
+        install_resize_border_subclass(&window, Arc::new(AtomicBool::new(false)), false);
+        set_window_corners(&window, true);
+        set_window_shadow(&window, true);
+        set_window_theme(&window, theme);
+        let html = ui::popup::popup_chrome_html(
+            true,
+            hint.origin.trim_start_matches("https://"),
+            hint.origin.starts_with("https://"),
+            !hint.disallow_return_to_opener,
+            dark,
+            permission_origin.is_some().then_some(pending.incognito),
+        );
+        (
+            window,
+            PIP_BAR_HEIGHT,
+            PopupKind::Pip {
+                opener_tab_id,
+                auto_entered: hint.trigger == PipTrigger::TabSwitch,
+            },
+            html,
+        )
+    } else {
+        let bar_h = 40u32;
+        let w = if pending.width >= 200 {
+            pending.width.min(1600)
+        } else {
+            480
+        };
+        let body_h = if pending.height >= 200 {
+            pending.height.min(1200)
+        } else {
+            600
+        };
+        let total_h = body_h + bar_h;
+        let window = WindowBuilder::new()
+            .with_title("Ventus")
+            .with_inner_size(LogicalSize::new(w, total_h))
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_undecorated_shadow(false)
+            .build(elwt)
+            .ok()?;
+        center_popup(&window, main_window, w, total_h);
+        set_window_corners(&window, false);
+        set_window_theme(&window, theme);
+        let html = ui::popup::popup_chrome_html(false, "", false, false, dark, None);
+        (window, bar_h, PopupKind::Standard, html)
+    };
 
     let size = window.inner_size();
     let scale = window.scale_factor();
@@ -1070,11 +1467,20 @@ fn spawn_popup_window(
         browser_args,
         theme,
     )?;
-    let bar = build_popup_bar_webview(&window, bar_rect, web_context, proxy.clone(), id)?;
+    let bar = build_popup_bar_webview(
+        &window,
+        bar_rect,
+        web_context,
+        proxy.clone(),
+        id,
+        &bar_html,
+        theme,
+    )?;
 
     // SetNewWindow is the last fallible step: if it succeeds we keep everything, and if it
     // fails both WebViews drop and the deferral completes → default popup.
-    if !handoff_new_window(&content, &pending.args, deferral.take()?) {
+    let is_pip = matches!(kind, PopupKind::Pip { .. });
+    if !handoff_new_window(&content, &pending.args, deferral.take()?, is_pip) {
         return None;
     }
 
@@ -1088,6 +1494,10 @@ fn spawn_popup_window(
         window,
         bar_h,
         incognito: pending.incognito,
+        kind,
+        closing: false,
+        closing_on_return: false,
+        permission_origin,
     })
 }
 
@@ -1103,15 +1513,16 @@ fn build_popup_content_webview(
     // No URL and no init script: WebView2 navigates this WebView to the popup target itself
     // once it is handed over via SetNewWindow. Same WebContext + browser args as the opener so
     // the new-window handoff is accepted.
+    let bg = content_bg_for_theme(theme);
     let builder = WebViewBuilder::new_as_child(window)
         .with_bounds(rect)
-        .with_background_color(CONTENT_BG)
+        .with_background_color(bg)
         .with_incognito(false)
         .with_browser_accelerator_keys(false)
         .with_theme(theme)
         .with_additional_browser_args(browser_args.to_string());
     let wv = builder.with_web_context(web_context).build().ok()?;
-    let _ = wv.set_background_color(CONTENT_BG);
+    let _ = wv.set_background_color(bg);
     Some(wv)
 }
 
@@ -1122,22 +1533,35 @@ fn build_popup_bar_webview(
     web_context: &mut wry::WebContext,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     id: u64,
+    html: &str,
+    theme: WebViewTheme,
 ) -> Option<WebView> {
+    let bg = if theme_is_dark(theme) {
+        (12, 10, 9, 255)
+    } else {
+        (244, 242, 240, 255)
+    };
     let builder = WebViewBuilder::new_as_child(window)
         .with_bounds(rect)
-        .with_background_color((12, 10, 9, 255))
-        .with_html(ui::popup::popup_chrome_html())
+        .with_background_color(bg)
+        .with_html(html)
         .with_browser_accelerator_keys(false)
         .with_ipc_handler(move |req: wry::http::Request<String>| {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(req.body()) else {
                 return;
             };
             match v.get("cmd").and_then(|c| c.as_str()) {
+                Some(choice @ ("once" | "allow" | "block")) => {
+                    let _ = proxy.send_event(AppEvent::PipPermission { id, choice: choice.into() });
+                }
                 Some("popup_close") => {
-                    let _ = proxy.send_event(AppEvent::PopupClose { id });
+                    let _ = proxy.send_event(AppEvent::PopupDismiss { id });
                 }
                 Some("popup_drag") => {
                     let _ = proxy.send_event(AppEvent::PopupDrag { id });
+                }
+                Some("popup_return_to_tab") => {
+                    let _ = proxy.send_event(AppEvent::PopupReturnToTab { id });
                 }
                 _ => {}
             }
@@ -1196,7 +1620,7 @@ fn attach_popup_content_handlers(
     attach_trust_handlers(content, trust.clone(), proxy.clone(), incognito, None);
     attach_download_handler(content, proxy.clone(), format!("popup:{id}"), (!incognito).then_some(trust));
     // Nested new windows from inside the popup follow the same tab/popup rules.
-    attach_new_window_handler(content, proxy, incognito);
+    attach_new_window_handler(content, proxy, incognito, None);
 }
 
 #[cfg(windows)]
@@ -1248,9 +1672,15 @@ fn layout_popup(p: &PopupWindow) {
             x: 0,
             y: 0,
             width: size.width.max(1),
-            height: bar_px,
+            height: if p.permission_origin.is_some() { size.height } else { bar_px },
         },
     );
+    #[cfg(windows)]
+    if p.permission_origin.is_some() {
+        if let Some(hwnd) = webview_hwnd(&p.bar) {
+            bring_hwnd_to_top(hwnd);
+        }
+    }
     set_content_bounds(
         &p.content,
         Rect {
@@ -1505,5 +1935,89 @@ fn capture_content_blur(
 
     if unsafe { webview.CapturePreview(format, &stream, &handler) }.is_err() {
         send_empty(&proxy);
+    }
+}
+
+#[cfg(test)]
+mod pip_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn blank_popups_route_to_popup_and_links_to_tab() {
+        assert_eq!(
+            classify_new_window("about:blank", false, true, false),
+            NewWindowAction::Popup
+        );
+        assert_eq!(
+            classify_new_window("", false, true, false),
+            NewWindowAction::Popup
+        );
+        assert_eq!(
+            classify_new_window("https://example.com/", false, true, false),
+            NewWindowAction::Tab
+        );
+        assert_eq!(
+            classify_new_window("https://accounts.google.com/o/oauth2/v2/auth", false, true, false),
+            NewWindowAction::Popup
+        );
+        assert_eq!(
+            classify_new_window("https://example.com/", true, true, false),
+            NewWindowAction::Popup
+        );
+    }
+
+    #[test]
+    fn pip_hint_matches_tab_once_and_expires() {
+        let mut tracker = PipHintTracker::default();
+        let t0 = Instant::now();
+        tracker.record(
+            "tab-1".into(),
+            400,
+            300,
+            true,
+            PipTrigger::TabSwitch,
+            "https://meet.google.com".into(),
+            t0,
+        );
+        assert!(tracker.take("tab-2", t0).is_none());
+        let got = tracker.take("tab-1", t0 + Duration::from_millis(500)).unwrap();
+        assert_eq!((got.width, got.height, got.disallow_return_to_opener), (400, 300, true));
+        assert_eq!(got.trigger, PipTrigger::TabSwitch);
+        assert_eq!(got.origin, "https://meet.google.com");
+        assert!(tracker.take("tab-1", t0 + Duration::from_millis(600)).is_none());
+
+        tracker.record(
+            "tab-1".into(),
+            320,
+            240,
+            false,
+            PipTrigger::Manual,
+            "https://meet.google.com".into(),
+            t0,
+        );
+        assert!(tracker.take("tab-1", t0 + Duration::from_secs(3)).is_none());
+    }
+
+    #[test]
+    fn auto_pip_exit_and_stale_race_rules_match_chromium() {
+        assert!(auto_pip_returned(true, "meet", Some("meet")));
+        assert!(!auto_pip_returned(true, "meet", Some("jira")));
+        assert!(!auto_pip_returned(false, "meet", Some("meet")));
+        assert!(!auto_pip_returned(true, "meet", None));
+    }
+
+    #[test]
+    fn pip_window_rect_clamps_and_places_bottom_right_of_work_area() {
+        let r = pip_window_rect(380, 260, 1.0, (0, 0, 1920, 1040));
+        assert_eq!((r.w, r.total_h), (380, 292));
+        assert_eq!((r.x, r.y), (1920 - 380 - 20, 1040 - 292 - 20));
+
+        let tiny = pip_window_rect(50, 50, 1.25, (100, 50, 1100, 750));
+        assert_eq!((tiny.w, tiny.total_h), (PIP_MIN_W, PIP_MIN_CONTENT_H + PIP_BAR_HEIGHT));
+        assert!(tiny.x >= 100 && tiny.y >= 50);
+
+        let huge = pip_window_rect(5000, 5000, 1.0, (0, 0, 1000, 800));
+        assert_eq!((huge.w, huge.total_h), (800, 640));
     }
 }

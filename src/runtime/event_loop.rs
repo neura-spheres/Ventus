@@ -29,6 +29,24 @@
                 &mut incognito_ubol,
             );
         }
+        if auto_pip_prompt.as_ref().is_some_and(|p| state.minimized
+            || state.tab_manager.active_tab_id.as_ref() == Some(&p.tab_id)
+            || !content_views.contains_key(&p.tab_id))
+        {
+            auto_pip_prompt = None;
+        }
+        let orphan_pips: Vec<u64> = popups
+            .iter()
+            .filter(|(_, p)| {
+                p.opener_tab_id()
+                    .is_some_and(|tid| state.tab_manager.get_tab(tid).is_none()
+                        && !tid.strip_prefix("__app__:").is_some_and(|url| app_panel_views.contains_key(url)))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in orphan_pips {
+            close_popup(&mut popups, id);
+        }
         #[cfg(windows)]
         if let Event::UserEvent(e) = &event {
             if legacy::stale(e, &state) {
@@ -992,6 +1010,38 @@
                 exit_now();
             }
 
+            #[cfg(windows)]
+            Event::UserEvent(AppEvent::AutoPipReady { generation, tab_id, origin }) => {
+                if generation != auto_pip_generation || state.minimized
+                    || state.tab_manager.active_tab_id.as_ref() == Some(&tab_id)
+                    || popups.values().any(PopupWindow::is_pip)
+                {
+                    return;
+                }
+                let Some(wv) = content_views.get(&tab_id) else { return };
+                if wv.url().ok().and_then(|url| normalize_webview_origin(&url)).as_ref() != Some(&origin) {
+                    return;
+                }
+                let private = state.tab_manager.tab_is_incognito(&tab_id);
+                match current_permission_action(&origin, "auto_pip").as_str() {
+                    "block" => {}
+                    "allow" if !private => enter_approved_pip(wv, &origin),
+                    _ => {
+                        let ctx = if private { &mut incognito_web_context } else { &mut content_web_context };
+                        let Some(ctx) = ctx.as_mut() else { return };
+                        let id = next_popup_id;
+                        next_popup_id = next_popup_id.wrapping_add(1).max(1);
+                        auto_pip_prompt = show_auto_pip_prompt(
+                            elwt, &window, ctx, proxy_main.clone(), webview_theme(&state.settings.appearance.theme),
+                            id, tab_id, origin, private,
+                        );
+                        if let Some(p) = auto_pip_prompt.as_ref().filter(|_| private) {
+                            set_screenshot_protection(p.window.hwnd() as isize, incognito_capture_blocked(&state));
+                        }
+                    }
+                }
+            }
+
             Event::UserEvent(AppEvent::CreatePopupWindow) => {
                 #[cfg(windows)]
                 {
@@ -1013,6 +1063,7 @@
                             elwt,
                             &window,
                             pending,
+                            state.tab_manager.active_tab_id.as_deref(),
                             id,
                             proxy_main.clone(),
                             web_ctx,
@@ -1021,13 +1072,27 @@
                             state.trust.clone(),
                         );
                         if let Some(p) = popup {
+                            if p.is_pip() {
+                                auto_pip_prompt = None;
+                                for (&old_id, existing) in popups.iter_mut().filter(|(_, p)| p.is_pip()) {
+                                    existing.request_pip_close(old_id, &proxy_main, &rt, false);
+                                }
+                                if let Some(opener) = p.opener_tab_id() {
+                                    set_pip_owner(opener, Some(id), true);
+                                }
+                            }
                             if p.incognito {
                                 set_screenshot_protection(
                                     p.window.hwnd() as isize,
                                     incognito_capture_blocked(&state),
                                 );
                             }
-                            p.window.set_visible(true);
+                            layout_popup(&p);
+                            if p.is_auto_entered() {
+                                show_window_no_activate(&p.window);
+                            } else {
+                                p.window.set_visible(true);
+                            }
                             popups.insert(id, p);
                         }
                     }
@@ -1084,7 +1149,7 @@
                                 continue;
                             }
                         };
-                        if !handoff_new_window(&wv, &pending.args, pending.deferral) {
+                        if !handoff_new_window(&wv, &pending.args, pending.deferral, false) {
                             state.tab_manager.close_tab(&tab_id);
                             tracing::warn!("handoff tab SetNewWindow failed");
                             continue;
@@ -1108,16 +1173,109 @@
                 }
             }
 
-            Event::UserEvent(AppEvent::PopupClose { id }) => close_popup(&mut popups, id),
+            Event::UserEvent(AppEvent::PopupDismiss { id }) => {
+                if auto_pip_prompt.as_ref().is_some_and(|p| p.id == id) {
+                    auto_pip_prompt = None;
+                } else if let Some(p) = popups.get_mut(&id).filter(|p| p.is_pip()) {
+                    let active = p.opener_tab_id() == state.tab_manager.active_tab_id.as_deref();
+                    p.request_pip_close(id, &proxy_main, &rt, active);
+                } else {
+                    close_popup(&mut popups, id);
+                }
+            }
+
+            Event::UserEvent(AppEvent::PopupClose { id }) => {
+                // The opener may already have gone into the background again while
+                // WebView2 was dispatching pagehide. Only re-enter after teardown.
+                let reopen = popups.get(&id)
+                    .filter(|p| p.closing_on_return && !state.minimized)
+                    .and_then(PopupWindow::opener_tab_id)
+                    .filter(|op| state.tab_manager.active_tab_id.as_deref() != Some(*op))
+                    .map(str::to_owned);
+                close_popup(&mut popups, id);
+                #[cfg(windows)]
+                if let Some(op) = reopen.filter(|_| !popups.values().any(PopupWindow::is_pip)) {
+                    if let Some(wv) = content_views.get(&op) {
+                        check_auto_pip(wv, op, auto_pip_generation, proxy_main.clone());
+                    }
+                }
+            }
+
+            Event::UserEvent(AppEvent::PipPermission { id, choice }) => {
+                #[cfg(windows)]
+                if auto_pip_prompt.as_ref().is_some_and(|p| p.id == id) {
+                    let Some(p) = auto_pip_prompt.take() else { return };
+                    let Some(wv) = content_views.get(&p.tab_id) else { return };
+                    if wv.url().ok().and_then(|url| normalize_webview_origin(&url)).as_ref() != Some(&p.origin) {
+                        return;
+                    }
+                    if matches!(choice.as_str(), "once" | "allow") {
+                        enter_approved_pip(wv, &p.origin);
+                    }
+                    if !state.tab_manager.tab_is_incognito(&p.tab_id) && matches!(choice.as_str(), "allow" | "block") {
+                        let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SetSitePermission {
+                            origin: p.origin, permission: "auto_pip".into(), value: choice,
+                        }));
+                    }
+                    return;
+                }
+                let Some(p) = popups.get_mut(&id) else { return };
+                let Some(origin) = p.permission_origin.take() else { return };
+                if !p.incognito && matches!(choice.as_str(), "allow" | "block") {
+                    let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::SetSitePermission {
+                        origin, permission: "auto_pip".into(), value: choice.clone(),
+                    }));
+                }
+                if choice == "block" {
+                    p.request_pip_close(id, &proxy_main, &rt, false);
+                } else {
+                    layout_popup(p);
+                }
+            }
 
             Event::UserEvent(AppEvent::PopupDrag { id }) => {
-                if let Some(p) = popups.get(&id) {
+                if let Some(p) = auto_pip_prompt.as_ref().filter(|p| p.id == id) {
                     let _ = p.window.drag_window();
+                } else if let Some(p) = popups.get(&id) {
+                    let _ = p.window.drag_window();
+                }
+            }
+
+            Event::UserEvent(AppEvent::PopupReturnToTab { id }) => {
+                let opener = popups
+                    .get(&id)
+                    .and_then(|p| p.opener_tab_id().map(str::to_owned));
+                if let Some(p) = popups.get_mut(&id) {
+                    p.request_pip_close(id, &proxy_main, &rt, false);
+                }
+                bring_window_to_foreground(&window);
+                if let Some(tab_id) = opener {
+                    if let Some(url) = tab_id.strip_prefix("__app__:").filter(|url| app_panel_views.contains_key(*url)) {
+                        let _ = proxy_main.send_event(AppEvent::Chrome(ChromeCommand::AppPanelSelect {
+                            url: url.to_owned(),
+                        }));
+                    } else if let Some(tab) = state.tab_manager.get_tab(&tab_id) {
+                        if tab.workspace_id != state.tab_manager.active_workspace_id {
+                            let _ = proxy_main.send_event(AppEvent::Chrome(
+                                ChromeCommand::SwitchWorkspace {
+                                    id: tab.workspace_id.clone(),
+                                },
+                            ));
+                        }
+                        if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
+                            let _ = proxy_main.send_event(AppEvent::Chrome(
+                                ChromeCommand::SwitchTab { id: tab_id },
+                            ));
+                        }
+                    }
                 }
             }
 
             Event::UserEvent(AppEvent::PopupUrlChanged { id, url }) => {
                 if let Some(p) = popups.get(&id) {
+                    if p.is_pip() {
+                        return;
+                    }
                     let (host, secure) = popup_origin(&url);
                     let host_js = serde_json::to_string(&host).unwrap_or_default();
                     let _ = p.bar.evaluate_script(&format!(
@@ -1147,7 +1305,7 @@
                     app_panel_sleep_task = None;
                     let count = app_panel_views.len();
                     app_panel_views.retain(|panel_url, view| {
-                        let keep = view
+                        let keep = view_has_pip(&app_panel_id(panel_url)) || view
                             .url()
                             .is_ok_and(|url| tab_notifications_allowed(&url, &state.settings));
                         #[cfg(windows)]
@@ -2590,6 +2748,8 @@
                     y,
                     image_src,
                     from_subframe,
+                    has_video,
+                    video_in_pip,
                     ..
                 } = &mut app_event
                 {
@@ -2601,7 +2761,7 @@
                         context_menu_subframe_tab = Some(tab_id.clone());
                     } else {
                         context_menu_subframe_tab = None;
-                        enrich_context_menu_image_src(tab_id, image_src);
+                        enrich_context_menu(tab_id, image_src, has_video, video_in_pip);
                     }
                 }
                 #[cfg(windows)]
@@ -2730,7 +2890,7 @@
                             let _ = wv.set_theme(theme);
                         }
                         for popup in popups.values() {
-                            let _ = popup.content.set_theme(theme);
+                            popup.sync_theme(theme);
                         }
                     }
                     if theme_changed || glass_changed {
@@ -3015,6 +3175,7 @@
                             | TabAction::ReadClipboardForOmnibox
                             | TabAction::WriteClipboardText(_)
                             | TabAction::EditPageText { .. }
+                            | TabAction::ToggleVideoPip { .. }
                             | TabAction::FindInPage { .. }
                             | TabAction::SetZoom(_)
                             | TabAction::SetZoomFor { .. }
@@ -3512,6 +3673,15 @@
                         TabAction::EditPageText { tab_id, editor_id, action } => {
                             if let Some(wv) = content_views.get(&tab_id) {
                                 edit_page_text(wv, &editor_id, action);
+                            }
+                        }
+                        TabAction::ToggleVideoPip { tab_id } => {
+                            let from_subframe =
+                                context_menu_subframe_tab.take().as_deref() == Some(tab_id.as_str());
+                            if let Some(wv) = content_views.get(&tab_id) {
+                                toggle_video_pip(wv, &tab_id, from_subframe);
+                            } else {
+                                clear_pending_context_menu_for_tab(&tab_id);
                             }
                         }
                         TabAction::FindInPage {
@@ -4641,6 +4811,41 @@
             }
 
             Event::MainEventsCleared => {
+                // Mirror Chromium's AutoPictureInPictureTabHelper: close auto-PiP when returning
+                // to its opener tab, and trigger `enterpictureinpicture` when switching away from
+                // an eligible active tab (e.g. Google Meet).
+                let curr_active_tab = state.tab_manager.active_tab_id.clone();
+                if curr_active_tab != auto_pip_active_tab {
+                    auto_pip_generation = auto_pip_generation.wrapping_add(1);
+                    auto_pip_prompt = None;
+                    let prev_active_tab =
+                        std::mem::replace(&mut auto_pip_active_tab, curr_active_tab.clone());
+                    if let Some(ref curr) = curr_active_tab {
+                        for (&id, p) in &mut popups {
+                            if p.closing || !p.opener_tab_id().is_some_and(|op|
+                                auto_pip_returned(p.is_auto_entered(), op, Some(curr)))
+                            {
+                                continue;
+                            }
+                            p.request_pip_close(id, &proxy_main, &rt, true);
+                        }
+                        if let Some(wv) = content_views.get(curr) {
+                            eval_page(wv, "window.__neuraAutoPipExit?.()");
+                        }
+                    }
+                    if let Some(ref prev) = prev_active_tab {
+                        let has_existing_pip = popups.values().any(PopupWindow::is_pip);
+                        if !state.minimized
+                            && !has_existing_pip
+                            && state.tab_manager.get_tab(prev).is_some()
+                        {
+                            if let Some(wv) = content_views.get(prev) {
+                                #[cfg(windows)]
+                                check_auto_pip(wv, prev.clone(), auto_pip_generation, proxy_main.clone());
+                            }
+                        }
+                    }
+                }
                 #[cfg(windows)]
                 // Extra windows are separate processes, so only the main one serves the pipe.
                 outside.sync(!new_window && state.settings.ai.allow_outside_control, &state.settings.ai.outside);
@@ -4935,6 +5140,13 @@
 
             // All events for a wrapped popup window are handled here so they never reach the
             // main-window arms below (a popup close must not exit the app).
+            Event::WindowEvent { window_id, event, .. }
+                if auto_pip_prompt.as_ref().is_some_and(|p| p.window.id() == window_id) => {
+                if matches!(event, WindowEvent::CloseRequested) {
+                    auto_pip_prompt = None;
+                }
+            }
+
             Event::WindowEvent {
                 window_id, event, ..
             } if popups.values().any(|p| p.window.id() == window_id) => {
@@ -4945,7 +5157,7 @@
                             .find(|(_, p)| p.window.id() == window_id)
                             .map(|(id, _)| *id)
                         {
-                            popups.remove(&id);
+                            let _ = proxy_main.send_event(AppEvent::PopupDismiss { id });
                         }
                     }
                     WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -5185,7 +5397,7 @@
                         let _ = wv.set_theme(WebViewTheme::Auto);
                     }
                     for popup in popups.values() {
-                        let _ = popup.content.set_theme(WebViewTheme::Auto);
+                        popup.sync_theme(WebViewTheme::Auto);
                     }
                     let glass_active = set_window_surface(
                         &window,
