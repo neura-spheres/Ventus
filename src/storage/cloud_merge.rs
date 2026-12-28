@@ -22,6 +22,9 @@ use std::collections::{hash_map::Entry, BTreeMap, HashMap, HashSet};
 const BAR_KEY: &str = "bookmark_bar_order";
 const BAR_TIME_KEY: &str = "bookmark_bar_order_at";
 const ACCOUNT_KEY: &str = "sync_account";
+/// The last visit from before another account took over. Up to there the history belongs to this
+/// computer only. IDs are never used twice, so no clock can move this.
+const HISTORY_AFTER_KEY: &str = "sync_history_after";
 /// A device that was away for longer than this can bring back old deletions.
 const KEEP_DELETIONS_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 /// A record in the cloud holds 1 MiB at most, so long addresses count too.
@@ -313,16 +316,45 @@ pub fn note_order_changed(conn: &Connection) -> Result<()> {
 
 /// Deletions, the bar order and the names of the other devices belong to one account. Without this,
 /// signing in to another one would delete its bookmarks and history too, and name devices it never had.
+/// The first account gets the history that is here. A later one gets only what is visited from now on.
 pub fn use_account(conn: &Connection, uid: &str) -> Result<()> {
-    if settings_store::get::<String>(conn, ACCOUNT_KEY)?.as_deref() == Some(uid) {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let before = settings_store::get::<String>(&tx, ACCOUNT_KEY)?;
+    if before.as_deref() == Some(uid) {
         return Ok(());
     }
-    conn.execute_batch(
-        "DELETE FROM bookmark_deletions; DELETE FROM history_deletions; DELETE FROM password_deletions; UPDATE history SET synced = 0;",
+    tx.execute_batch(
+        "DELETE FROM bookmark_deletions; DELETE FROM history_deletions; DELETE FROM password_deletions;",
     )?;
-    settings_store::delete(conn, BAR_TIME_KEY)?;
-    settings_store::delete(conn, DEVICE_NAMES_KEY)?;
-    settings_store::set(conn, ACCOUNT_KEY, &uid)
+    // Nothing that stays here waits for upload.
+    tx.execute("UPDATE history SET synced = ?1", [before.is_some()])?;
+    if before.is_some() {
+        let last: i64 = tx.query_row("SELECT IFNULL(MAX(id), 0) FROM history", [], |r| r.get(0))?;
+        settings_store::set(&tx, HISTORY_AFTER_KEY, &last)?;
+    }
+    settings_store::delete(&tx, BAR_TIME_KEY)?;
+    settings_store::delete(&tx, DEVICE_NAMES_KEY)?;
+    settings_store::set(&tx, ACCOUNT_KEY, &uid)?;
+    Ok(tx.commit()?)
+}
+
+/// False in a window that is still signed in to the account before.
+pub fn is_account(conn: &Connection, uid: &str) -> bool {
+    matches!(settings_store::get::<String>(conn, ACCOUNT_KEY), Ok(Some(now)) if now == uid)
+}
+
+/// True once another account took over, from any window.
+pub fn is_replaced(conn: &Connection, uid: &str) -> bool {
+    matches!(settings_store::get::<String>(conn, ACCOUNT_KEY), Ok(Some(now)) if now != uid)
+}
+
+fn history_after(conn: &Connection) -> Result<i64> {
+    Ok(settings_store::get(conn, HISTORY_AFTER_KEY)?.unwrap_or(0))
+}
+
+/// The newest visits, without those from before another account took over.
+fn account_history(conn: &Connection) -> Result<Vec<HistoryEntry>> {
+    repositories::list_history_after(conn, history_after(conn)?, HISTORY_LIMIT as usize)
 }
 
 /// A deletion is a span of time, from the first moment up to but not including the second. It says
@@ -508,7 +540,7 @@ pub fn history_json(conn: &Connection) -> Result<String> {
     }
     let history = History {
         names,
-        entries: repositories::list_history(conn, HISTORY_LIMIT as usize)?,
+        entries: account_history(conn)?,
         deleted: join_spans(history_deletions(conn)?),
     };
     Ok(history.json())
@@ -542,7 +574,7 @@ pub fn mark_history_synced(conn: &Connection, until: i64) -> Result<()> {
 pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
     // All in one transaction: a commit per row froze the window for seconds.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let entries = repositories::list_history(&tx, HISTORY_LIMIT as usize)?;
+    let entries = account_history(&tx)?;
     let known: HashMap<(String, i64), String> = entries
         .iter()
         .map(|e| ((e.url.clone(), e.visited_at), e.device.clone()))
@@ -568,9 +600,13 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
     };
     merged.merge(incoming, chrono::Utc::now().timestamp_millis());
     let mut gone = Vec::new();
+    // What this account deleted says nothing about the visits from before it.
+    let after = history_after(&tx)?;
     tx.execute("DELETE FROM history_deletions", [])?;
     for (start, end) in &merged.deleted {
-        gone.extend(repositories::delete_history_range(&tx, *start, *end)?);
+        gone.extend(repositories::delete_history_range(
+            &tx, *start, *end, after,
+        )?);
         tx.execute(
             "INSERT INTO history_deletions(start_ms, end_ms) VALUES(?1,?2)",
             params![start, end],
@@ -587,7 +623,8 @@ pub fn apply_history(conn: &Connection, cloud: &str) -> Result<Vec<String>> {
             }
             continue;
         }
-        // `known` ends at the newest 1,000. This computer can have the visit further back.
+        // `known` ends at the newest 1,000 of this account. This computer can have the visit further
+        // back, or from before the account.
         inserted += tx.execute(
             "INSERT INTO history(url, title, workspace_id, visited_at, device, synced)
              SELECT ?1,?2,?3,?4,?5,1
@@ -1317,7 +1354,7 @@ mod tests {
             );
         }
         // "Today" runs until midnight. A page opened after deleting it is kept.
-        delete_history_range(&a.0, now - 4500, now + 80_000_000).unwrap();
+        delete_history_range(&a.0, now - 4500, now + 80_000_000, 0).unwrap();
         note_history_deleted(&a.0, now - 4500, now + 80_000_000).unwrap();
         a.upload(&mut c);
         wait();
@@ -1359,6 +1396,64 @@ mod tests {
         assert!(!history_json(&a.0).unwrap().contains("My phone"));
         assert!(Bookmarks::load(&a.0).unwrap().deleted.is_empty());
         assert!(history_deletions(&a.0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_does_not_follow_into_another_account() {
+        let device = Device(crate::storage::database::in_memory().unwrap());
+        crate::storage::migrations::run(&device.0).unwrap();
+        let conn = &device.0;
+        let now = chrono::Utc::now().timestamp_millis();
+        device.visit("https://before.test/", now - 9);
+        use_account(conn, "first").unwrap();
+        assert!(is_account(conn, "first") && !is_replaced(conn, "first"));
+        assert_eq!(waiting_visits(conn), 1);
+        assert!(history_json(conn).unwrap().contains("before.test"));
+
+        // Enough to fill the record, all newer than what the second account has.
+        for n in 0..HISTORY_LIMIT {
+            device.visit("https://first.test/", now - 1000 - n);
+        }
+        // From a device whose clock runs ahead.
+        device.visit("https://first.test/ahead", now + 3_600_000);
+        use_account(conn, "second").unwrap();
+        assert!(is_replaced(conn, "first") && !is_account(conn, "first"));
+        let mine =
+            r#"[{"id":0,"title":"","url":"https://second.test/","visited_at":5,"device":"p"}]"#;
+        apply_history(conn, mine).unwrap();
+        apply_history(conn, mine).unwrap();
+        let all = list_history(conn, 5000).unwrap();
+        assert_eq!(all.len(), HISTORY_LIMIT as usize + 3);
+        assert_eq!(waiting_visits(conn), 0);
+        assert!(!device_json(conn, "PC", None, true, true).contains("first.test"));
+        assert!(merge_history(&history_json(conn).unwrap(), mine).is_none());
+
+        // Also when the clock was set back.
+        device.visit("https://new.test/", now - 5000);
+        let sent = merge_history(&history_json(conn).unwrap(), mine).unwrap();
+        let sent = History::parse(&sent).entries;
+        let sent: Vec<_> = sent.iter().map(|e| e.url.as_str()).collect();
+        assert_eq!(sent, ["https://new.test/", "https://second.test/"]);
+        assert_eq!(waiting_visits(conn), 1);
+
+        // "Clear all" of the second account takes its own visits only.
+        let cleared = format!(r#"[{{"id":0,"url":"","title":"","visited_at":0,"until":{now}}}]"#);
+        apply_history(conn, &cleared).unwrap();
+        assert_eq!(list_history(conn, 5000).unwrap().len(), all.len() - 1);
+        assert!(!history_json(conn).unwrap().contains(".test"));
+
+        // Back in the first account, which still has its own.
+        use_account(conn, "first").unwrap();
+        let cloud = format!(
+            r#"[{{"id":0,"title":"","url":"https://before.test/","visited_at":{}}}]"#,
+            now - 9
+        );
+        apply_history(conn, &cloud).unwrap();
+        assert!(merge_history(&history_json(conn).unwrap(), &cloud).is_none());
+        assert_eq!(list_history(conn, 5000).unwrap().len(), all.len() - 1);
+        // The person's own "clear all" takes everything.
+        clear_history(conn).unwrap();
+        assert!(list_history(conn, 5000).unwrap().is_empty());
     }
 
     #[test]

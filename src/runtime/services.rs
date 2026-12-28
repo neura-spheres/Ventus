@@ -95,6 +95,25 @@ fn queue_cloud_sync(
     });
 }
 
+/// Sends the last changes of the account and stops its engine. Before another account takes over: after
+/// that its history can't be told apart any more.
+fn leave_account(state: &AppState, engine: &mut Option<cloud::engine::Engine>) {
+    use cloud::engine::Kind;
+    let Some(old) = engine.take() else {
+        return;
+    };
+    // The visits listed with the tabs move to the history.
+    if state.settings.sync.history && storage::cloud_merge::is_account(&state.conn, &old.uid) {
+        if let Ok(history) = storage::cloud_merge::history_json(&state.conn) {
+            old.upload(Kind::History, history);
+        }
+    }
+    // This device's open tabs belong to it, so they leave the account with it.
+    let gone = storage::cloud_merge::device_json(&state.conn, "", None, false, false);
+    old.upload(Kind::Tabs, gone);
+    old.finish();
+}
+
 /// Starts, updates or ends the sync engine when the account or the sync settings changed.
 fn follow_account(
     rt: &tokio::runtime::Runtime,
@@ -104,25 +123,14 @@ fn follow_account(
     session_changed: bool,
     main_window: bool,
 ) {
-    use cloud::engine::{Engine, Kind};
+    use cloud::engine::Engine;
     let on = &state.settings.sync;
     // Passwords have no switch here: without the passphrase there is nothing to read. New visits
     // travel with the tabs.
     let wanted = [on.bookmarks, on.history, on.settings, true, on.tabs || on.history];
     let uid = state.auth.as_ref().map(|session| session.uid.as_str());
     if engine.as_ref().is_some_and(|engine| Some(engine.uid.as_str()) != uid) {
-        if let Some(old) = engine.take() {
-            // The visits listed with the tabs move to the history.
-            if on.history {
-                if let Ok(history) = storage::cloud_merge::history_json(&state.conn) {
-                    old.upload(Kind::History, history);
-                }
-            }
-            // This device's open tabs belong to it, so they leave the account with it.
-            let gone = storage::cloud_merge::device_json(&state.conn, "", None, false, false);
-            old.upload(Kind::Tabs, gone);
-            old.finish();
-        }
+        leave_account(state, engine);
     }
     let Some(session) = &state.auth else {
         return;
@@ -175,6 +183,7 @@ fn push_cloud_sync(
     };
     let [bookmarks, history, settings, passwords, tabs] = std::mem::take(dirty);
     let on = &state.settings.sync;
+    let sends_history = on.history && cloud_merge::is_account(&state.conn, &engine.uid);
     let send = |kind, json: anyhow::Result<String>| match json {
         Ok(json) => engine.upload(kind, json),
         Err(error) => tracing::warn!(target: "ventus::sync", %error, "nothing to upload"),
@@ -183,7 +192,7 @@ fn push_cloud_sync(
         send(Kind::Bookmarks, cloud_merge::bookmarks_json(&state.conn));
     }
     let many = || cloud_merge::waiting_visits(&state.conn) > cloud_merge::LIVE_VISITS;
-    if on.history && (history || tabs && many()) {
+    if sends_history && (history || tabs && many()) {
         send(Kind::History, cloud_merge::history_json(&state.conn));
     }
     if settings && on.settings {
@@ -200,7 +209,7 @@ fn push_cloud_sync(
         let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Computer".into());
         let tabs = on.tabs.then(|| open_tabs(state));
         // After a deletion the page must not stay listed with the tabs.
-        let device = cloud_merge::device_json(&state.conn, &name, tabs, on.history, history);
+        let device = cloud_merge::device_json(&state.conn, &name, tabs, sends_history, history);
         engine.upload(Kind::Tabs, device);
     }
 }

@@ -1335,6 +1335,9 @@
 
             Event::UserEvent(AppEvent::SyncPush) => {
                 sync_queued = false;
+                if state.leave_replaced_account(&chrome) {
+                    follow_account(&rt, &proxy_main, &state, &mut sync_engine, false, !new_window);
+                }
                 push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
             }
 
@@ -2774,6 +2777,11 @@
                 } else {
                     false
                 };
+                if let AppEvent::AuthApplied { session, .. } = &app_event {
+                    if sync_engine.as_ref().is_some_and(|engine| engine.uid != session.uid) {
+                        leave_account(&state, &mut sync_engine);
+                    }
+                }
                 let action_opt = handle_app_event_inner(app_event, &mut state, &chrome);
                 // Reload, Back and Forward close the sidebar, and fullscreen hides it. Its strip has to
                 // go before a load starts: the page's last frame stays on screen until the next page

@@ -1146,10 +1146,17 @@ pub fn delete_matching_history(
     Ok(deleted.into_iter().map(|(id, url, _)| (id, url)).collect())
 }
 
-pub fn delete_history_range(conn: &Connection, start_ms: i64, end_ms: i64) -> Result<Vec<String>> {
-    let mut stmt = conn
-        .prepare("DELETE FROM history WHERE visited_at >= ?1 AND visited_at < ?2 RETURNING url")?;
-    let rows = stmt.query_map(params![start_ms, end_ms], |row| row.get(0))?;
+/// Only visits with an ID above `after`.
+pub fn delete_history_range(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    after: i64,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "DELETE FROM history WHERE visited_at >= ?1 AND visited_at < ?2 AND id > ?3 RETURNING url",
+    )?;
+    let rows = stmt.query_map(params![start_ms, end_ms, after], |row| row.get(0))?;
     let mut seen = std::collections::HashSet::new();
     let mut urls = Vec::new();
     for url in rows {
@@ -1170,10 +1177,19 @@ pub fn update_history_title(conn: &Connection, id: i64, title: &str) -> Result<(
 }
 
 pub fn list_history(conn: &Connection, limit: usize) -> Result<Vec<HistoryEntry>> {
+    list_history_after(conn, 0, limit)
+}
+
+/// The newest visits with an ID above `after`.
+pub fn list_history_after(
+    conn: &Connection,
+    after: i64,
+    limit: usize,
+) -> Result<Vec<HistoryEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT id, url, title, workspace_id, visited_at, device FROM history ORDER BY visited_at DESC LIMIT ?1"
+        "SELECT id, url, title, workspace_id, visited_at, device FROM history WHERE id > ?1 ORDER BY visited_at DESC LIMIT ?2"
     )?;
-    let rows = stmt.query_map([limit as i64], history_entry)?;
+    let rows = stmt.query_map([after, limit as i64], history_entry)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

@@ -686,6 +686,26 @@ impl AppState {
         let _ = settings_store::set(&self.conn, crate::cloud::PROFILE_CACHE_KEY, profile);
     }
 
+    /// Signs this window out once another account took over in another window. The saved session is
+    /// already the other account's, so it stays.
+    pub fn leave_replaced_account(&mut self, chrome: &WebView) -> bool {
+        let uid = self.auth.as_ref().map(|session| session.uid.as_str());
+        let replaced = uid.is_some_and(|uid| cloud_merge::is_replaced(&self.conn, uid));
+        if replaced {
+            self.forget_account(chrome);
+        }
+        replaced
+    }
+
+    fn forget_account(&mut self, chrome: &WebView) {
+        self.auth = None;
+        self.user_profile = None;
+        self.other_devices.clear();
+        self.account_vault = None;
+        self.push_account(chrome);
+        self.push_devices(chrome);
+    }
+
     pub fn clear_session(&self) {
         let _ = keychain::delete_api_key(crate::cloud::KEYCHAIN_REFRESH_KEY);
         let _ = settings_store::delete(&self.conn, crate::cloud::PROFILE_CACHE_KEY);
@@ -3086,15 +3106,10 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::AuthSignOut => {
             state.clear_session();
-            state.auth = None;
-            state.user_profile = None;
-            state.other_devices.clear();
-            state.account_vault = None;
             if let Err(error) = password_vault::forget(&state.conn) {
                 tracing::warn!(target: "ventus::sync", %error, "password vault not removed");
             }
-            state.push_account(chrome);
-            state.push_devices(chrome);
+            state.forget_account(chrome);
             let _ = chrome
                 .evaluate_script("window.__neura && window.__neura.authSuccess('Signed out')");
             None
@@ -7046,10 +7061,19 @@ pub fn handle_app_event_inner(
                 has_message = !message.is_empty(),
                 "auth applied"
             );
-            state.persist_session(&session, &profile);
+            // Saving the profile, photo or password ends here too, and is no sign-in.
+            let same = state
+                .auth
+                .as_ref()
+                .is_some_and(|old| old.uid == session.uid);
+            if same && state.leave_replaced_account(chrome) {
+                return None;
+            }
+            // First, so the next start never finds the new session with the old account's history.
             if let Err(error) = cloud_merge::use_account(&state.conn, &session.uid) {
                 tracing::warn!(target: "ventus::sync", %error, "sync account not saved");
             }
+            state.persist_session(&session, &profile);
             if let Err(error) = password_vault::use_account(&state.conn, &session.uid) {
                 tracing::warn!(target: "ventus::sync", %error, "old password vault not removed");
             }
@@ -7082,6 +7106,9 @@ pub fn handle_app_event_inner(
         AppEvent::Synced { uid, news } => {
             // The last words of an account that signed out since.
             if state.auth.as_ref().is_none_or(|session| session.uid != uid) {
+                return None;
+            }
+            if state.leave_replaced_account(chrome) {
                 return None;
             }
             apply_synced(state, news, chrome)

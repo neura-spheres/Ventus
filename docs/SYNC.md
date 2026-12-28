@@ -33,6 +33,16 @@ When the desktop is updated from 1.0.48, a visit that waits for upload is placed
 
 Only the account limits the history. A computer keeps every visit until the user deletes it, about 25 MB for a year of 200 pages a day. The address bar looks at the newest 20,000 visits, and at all visits to a site that was picked there before. The History page looks at everything.
 
+### When the account changes
+
+The first account on a device gets the history that is already there. When a different one signs in later, visits from before that moment stay on the device and are never uploaded to it, neither with `history` nor with `tabs`. This also holds for visits made while nobody was signed in, and when the first account comes back. Each app remembers the last visit from before the change by its row ID, `sync_history_after` on the desktop and `historyAfter` on mobile, and uploads only what came later. IDs don't depend on a clock. Mobile can use an ID again after its history was cleared, so there a visit also counts as later when it was made after `historySince`. Visits that the account already has are still downloaded. Bookmarks and the open tabs do go to the new account.
+
+A deletion that arrives from the account removes only the visits that came with or after it, never the ones from before the change, even after "clear all" elsewhere. When the first account comes back, its later deletions therefore don't reach its older visits on this device either. Deleting on the device itself removes everything that matches.
+
+All windows of a computer share one history and one account. A window that is still signed in to the account before signs itself out at its next sync.
+
+Two cases can't be told apart. A device that never stored its account treats the next sign-in as the first one. A device that changed accounts with an older version has no mark, so everything on it counts as the current account's until the next change.
+
 ## How a change travels
 
 The main window holds one open connection and hears each change as it is saved. An edit made on this device is merged with the last copy heard and saved on the condition that the account still has exactly that copy. If another device was faster the save is refused, the newer copy is heard, and the merge runs again. Nothing is saved when the merge changes nothing.

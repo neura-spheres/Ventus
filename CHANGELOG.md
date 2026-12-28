@@ -8,6 +8,7 @@ This project uses simple version sections. Dates use `YYYY-MM-DD`.
 
 - Redesigned History in Settings. Filter by date, your own dates, device and site, sort by newest, oldest or most visited, and select several pages to open, copy or remove. The filters open with the button next to the search box and stay after restarts and updates.
 - History now remembers which device a page was opened on. Older visits without a known device show as "Source not recorded" instead of a guess. Devices with the same name stay apart, and names stay after a device has not been used for a while.
+- Fixed history following into another account. When you sign in with a different account, what was visited before stays on this computer and is not uploaded. What the new account deleted elsewhere does not remove it either.
 - Fixed Today, 7 days and 30 days in History leaving out pages that were not loaded yet.
 - Fixed account sync shortening the history of this computer to 1,000 pages. The account still carries the newest 1,000.
 - Made the address bar and the History page fast with a history of many years. This computer keeps every page, and the window no longer waits while History loads. The address bar suggests from the newest 20,000 visits and from sites you picked there before. History in Settings finds everything.
