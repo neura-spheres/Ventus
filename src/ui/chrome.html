@@ -5799,6 +5799,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
           <div class="newtab-search">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--nt-muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
             <input id="newtab-input" placeholder="Search the web"
+              onmousedown="handleNewtabMouseDown()"
               onkeydown="handleNewtabKey(event)"
               oninput="handleNewtabInput(event)"
               onfocus="handleNewtabFocus()"
@@ -7841,6 +7842,7 @@ let _thinkThrottleTimer = null;
 let _lastThinkingHtml = '';
 let activeSuggestionTarget = null;
 let activeSuggestionIndex = -1;
+let suggestionDraft = null;
 let editingWorkspaceId = null;
 let deletingWorkspaceId = null;
 let findOpen = false;
@@ -13448,6 +13450,7 @@ function openUrlSuggestions(q = '') {
   urlSuggestionsOpenedOnFocus = true;
   activeSuggestionTarget = 'url';
   activeSuggestionIndex = -1;
+  suggestionDraft = null;
   queueSearchSuggestions(q);
   renderSuggestions('url', q);
   send('RefreshTrends');
@@ -13475,6 +13478,9 @@ function handleAddressBarClick(event) {
 }
 function handleUrlMouseDown(e) {
   const input = document.getElementById('url-input');
+  if (isPreviewingSuggestion('url')) {
+    commitSuggestionPreview(document.getElementById('url-suggestions'));
+  }
   if (!input || e.button !== 0) {
     urlSelectAllOnMouseUp = false;
     return;
@@ -13500,6 +13506,9 @@ function focusUrl(showSuggestions = true) {
   const input = document.getElementById('url-input');
   if (!input) return;
   const wasFocused = document.activeElement === input;
+  if (wasFocused && isPreviewingSuggestion('url')) {
+    commitSuggestionPreview(document.getElementById('url-suggestions'));
+  }
   if (showSuggestions === false) urlSuggestionsOpenedOnFocus = false;
   suppressNextUrlSuggestions = showSuggestions === false;
   input.focus();
@@ -13523,6 +13532,7 @@ function handleUrlFocus() {
   suppressNextUrlSuggestions = false;
   setUrlEditing(true);
   resetInline(input);
+  suggestionDraft = null;
   input.select();
   input.dataset.showingCurrent = '1';
   lastTypedOmnibox = '';
@@ -13537,6 +13547,7 @@ function handleUrlInput(e) {
   const value = input.value;
   setUrlEditing(true);
   delete input.dataset.showingCurrent;
+  suggestionDraft = null;
   lastTypedOmnibox = value;
   if (!searchSuggestionsEnabled()) {
     hideSuggestions();
@@ -13700,6 +13711,7 @@ function urlEditReplace(sel, insert) {
   input.focus();
   input.setSelectionRange(caret, caret);
   delete input.dataset.showingCurrent;
+  suggestionDraft = null;
   lastTypedOmnibox = next;
   if (searchSuggestionsEnabled()) {
     queueSearchSuggestions(next);
@@ -14015,11 +14027,11 @@ function applyInlineCompletion(input, value, e) {
 }
 function syncInlineCompletion() {
   const url = document.getElementById('url-input');
-  if (document.activeElement === url && url.dataset.showingCurrent !== '1') {
+  if (document.activeElement === url && url.dataset.showingCurrent !== '1' && !isPreviewingSuggestion('url')) {
     applyInlineCompletion(url, typedInputValue(url));
   }
   const nt = document.getElementById('newtab-input');
-  if (document.activeElement === nt) applyInlineCompletion(nt, typedInputValue(nt));
+  if (document.activeElement === nt && !isPreviewingSuggestion('newtab')) applyInlineCompletion(nt, typedInputValue(nt));
   const tsp = document.getElementById('tsp-input');
   if (spotlightOpen && !tspAiMode && document.activeElement === tsp) {
     applyInlineCompletion(tsp, typedInputValue(tsp));
@@ -14805,8 +14817,14 @@ function handleNewtabKey(e) {
     if (v) { recordOmniboxPick(v); send('Navigate', {url: v}); input.value = ''; hideSuggestions(); }
   }
 }
+function handleNewtabMouseDown() {
+  if (isPreviewingSuggestion('newtab')) {
+    commitSuggestionPreview(document.getElementById('newtab-suggestions'));
+  }
+}
 function handleNewtabFocus() {
   resetInline(document.getElementById('newtab-input'));
+  suggestionDraft = null;
   lastTypedOmnibox = '';
   if (!searchSuggestionsEnabled()) return;
   queueSearchSuggestions('');
@@ -14818,6 +14836,7 @@ function handleNewtabFocus() {
 function handleNewtabInput(e) {
   const input = e && e.target ? e.target : document.getElementById('newtab-input');
   const value = input ? input.value : '';
+  suggestionDraft = null;
   lastTypedOmnibox = value;
   if (!searchSuggestionsEnabled()) {
     hideSuggestions();
@@ -15130,6 +15149,7 @@ function openSuggestions(target) {
   clearTimeout(suggestionHideTimer);
   activeSuggestionTarget = target;
   activeSuggestionIndex = -1;
+  suggestionDraft = null;
   renderSuggestions(target, getSuggestionInput(target).value);
 }
 
@@ -15145,6 +15165,7 @@ function hideSuggestions() {
   urlSuggestionsOpenedOnFocus = false;
   activeSuggestionTarget = null;
   activeSuggestionIndex = -1;
+  suggestionDraft = null;
   activeSuggestions = [];
   lastTypedOmnibox = '';
   setUrlSuggestionsOpen(false);
@@ -15237,15 +15258,22 @@ function queueSearchSuggestions(raw) {
   }, SEARCH_SUGGESTION_DEBOUNCE);
 }
 
-function currentSearchSuggestionQuery() {
-  if (spotlightOpen && !tspAiMode) {
-    return typedInputValue(document.getElementById('tsp-input')).trim();
-  }
+function activeSuggestionQuery() {
   if (!activeSuggestionTarget) return '';
+  if (isPreviewingSuggestion(activeSuggestionTarget)) {
+    return suggestionDraft.showingCurrent ? '' : suggestionDraft.value.trim();
+  }
   const input = getSuggestionInput(activeSuggestionTarget);
   if (!input) return '';
   if (activeSuggestionTarget === 'url' && input.dataset.showingCurrent === '1') return '';
   return typedInputValue(input).trim();
+}
+
+function currentSearchSuggestionQuery() {
+  if (spotlightOpen && !tspAiMode) {
+    return typedInputValue(document.getElementById('tsp-input')).trim();
+  }
+  return activeSuggestionQuery();
 }
 
 function applySearchSuggestions(payload) {
@@ -15292,10 +15320,8 @@ function refreshOmnibox() {
     state.omnibox = [];
     return;
   }
-  const input = getSuggestionInput(activeSuggestionTarget);
-  if (!input) return;
-  const q = activeSuggestionTarget === 'url' && input.dataset.showingCurrent === '1' ? '' : typedInputValue(input);
-  send('OmniboxSuggest', {q});
+  if (!getSuggestionInput(activeSuggestionTarget)) return;
+  send('OmniboxSuggest', {q: activeSuggestionQuery()});
 }
 
 function recordOmniboxPick(url) {
@@ -15313,14 +15339,7 @@ function currentOmniboxQuery() {
     const inp = document.getElementById('tsp-input');
     return inp ? typedInputValue(inp).trim() : '';
   }
-  if (activeSuggestionTarget) {
-    const inp = getSuggestionInput(activeSuggestionTarget);
-    if (inp) {
-      if (activeSuggestionTarget === 'url' && inp.dataset.showingCurrent === '1') return '';
-      return (typedInputValue(inp) || '').trim();
-    }
-  }
-  return '';
+  return activeSuggestionQuery();
 }
 
 function omniboxSetPref(url, opts) {
@@ -15348,7 +15367,7 @@ function omniboxItemMenu(event, url, pinned, blocked) {
 }
 
 function renderSuggestionPanels() {
-  if (!activeSuggestionTarget) return;
+  if (!activeSuggestionTarget || isPreviewingSuggestion(activeSuggestionTarget)) return;
   const input = getSuggestionInput(activeSuggestionTarget);
   const query = activeSuggestionTarget === 'url' && input && input.dataset.showingCurrent === '1'
     ? ''
@@ -15603,19 +15622,73 @@ function renderSuggestionGroups(items, target) {
   }).join('');
 }
 
+function isPreviewingSuggestion(target) {
+  return !!(suggestionDraft && suggestionDraft.target === target);
+}
+
+function suggestionFillText(item) {
+  if (!item) return '';
+  if (item.icon === 'search') return String(item.url || item.title || '').trim();
+  const raw = String(item.url || '');
+  if (!raw || raw.startsWith('neura://') || raw.startsWith('data:')) return formatDisplayUrl(raw);
+  try {
+    const u = new URL(withoutBlob(raw));
+    return u.protocol + '//' + u.host + (u.pathname !== '/' || u.hash ? u.pathname : '') + u.search + u.hash;
+  } catch {
+    return formatDisplayUrl(raw);
+  }
+}
+
+function restoreSuggestionDraft(target, input) {
+  if (!input || !isPreviewingSuggestion(target)) return;
+  const draft = suggestionDraft;
+  suggestionDraft = null;
+  clearInline(input);
+  input.value = draft.value;
+  if (target === 'url' && draft.showingCurrent) {
+    input.dataset.showingCurrent = '1';
+    input.select();
+  } else {
+    if (target === 'url') delete input.dataset.showingCurrent;
+    clearUrlSelection(input);
+  }
+}
+
+function commitSuggestionPreview(panel) {
+  suggestionDraft = null;
+  activeSuggestionIndex = -1;
+  if (panel) updateSuggestionHighlight(panel);
+}
+
 function handleSuggestionKey(e, target) {
   const panel = document.getElementById(target === 'newtab' ? 'newtab-suggestions' : 'url-suggestions');
   if (!panel || !panel.classList.contains('open')) return false;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!activeSuggestions.length) return false;
     e.preventDefault();
     const input = getSuggestionInput(target);
-    if (hasInline(input)) { input.value = typedInputValue(input); clearInline(input); }
+    if (input && !isPreviewingSuggestion(target)) {
+      const showingCurrent = target === 'url' && input.dataset.showingCurrent === '1';
+      suggestionDraft = { target, value: showingCurrent ? input.value : typedInputValue(input), showingCurrent };
+    }
     const max = activeSuggestions.length - 1;
     activeSuggestionIndex = e.key === 'ArrowDown'
-      ? Math.min(activeSuggestionIndex + 1, max)
-      : Math.max(activeSuggestionIndex - 1, -1);
+      ? (activeSuggestionIndex >= max ? -1 : activeSuggestionIndex + 1)
+      : (activeSuggestionIndex <= -1 ? max : activeSuggestionIndex - 1);
+    if (activeSuggestionIndex >= 0 && input) {
+      clearInline(input);
+      if (target === 'url') delete input.dataset.showingCurrent;
+      input.value = suggestionFillText(activeSuggestions[activeSuggestionIndex]);
+      clearUrlSelection(input);
+    } else {
+      restoreSuggestionDraft(target, input);
+    }
     updateSuggestionHighlight(panel);
     return true;
+  }
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') && !e.altKey && isPreviewingSuggestion(target)) {
+    commitSuggestionPreview(panel);
+    return false;
   }
   if (e.key === 'Enter' && activeSuggestionIndex >= 0) {
     e.preventDefault();
@@ -15623,15 +15696,23 @@ function handleSuggestionKey(e, target) {
     return true;
   }
   if (e.key === 'Escape') {
+    const previewing = isPreviewingSuggestion(target);
+    if (previewing) {
+      e.preventDefault();
+      e.stopPropagation();
+      restoreSuggestionDraft(target, getSuggestionInput(target));
+    }
     hideSuggestions();
-    return false;
+    return previewing;
   }
   return false;
 }
 
 function updateSuggestionHighlight(panel) {
   panel.querySelectorAll('.suggestion-item').forEach((el, i) => {
-    el.classList.toggle('highlighted', i === activeSuggestionIndex);
+    const active = i === activeSuggestionIndex;
+    el.classList.toggle('highlighted', active);
+    if (active) el.scrollIntoView({ block: 'nearest' });
   });
 }
 
@@ -15642,15 +15723,16 @@ function chooseSuggestion(index) {
 }
 
 function navigateWithSuggestion(url) {
+  const target = activeSuggestionTarget || 'url';
   if (!url) {
-    getSuggestionInput(activeSuggestionTarget || 'url').focus();
+    getSuggestionInput(target).focus();
     return;
   }
   recordOmniboxPick(url);
-  send('Navigate', {url});
-  const input = getSuggestionInput(activeSuggestionTarget || 'url');
-  if (input) input.value = '';
   hideSuggestions();
+  send('Navigate', {url});
+  const input = getSuggestionInput(target);
+  if (input) target === 'url' ? input.blur() : (input.value = '');
 }
 
 function getSuggestionInput(target) {

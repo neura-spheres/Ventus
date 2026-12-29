@@ -738,4 +738,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn address_bar_arrow_navigation_fills_input_and_restores_draft() {
+        let html = chrome_html();
+        for expected in [
+            r#"onmousedown="handleNewtabMouseDown()""#,
+            "commitSuggestionPreview(document.getElementById('url-suggestions'))",
+            "commitSuggestionPreview(document.getElementById('newtab-suggestions'))",
+            "if (wasFocused && isPreviewingSuggestion('url')) {",
+            "function activeSuggestionQuery()",
+            "send('OmniboxSuggest', {q: activeSuggestionQuery()});",
+            "function suggestionFillText(item)",
+            "(u.pathname !== '/' || u.hash ? u.pathname : '') + u.search + u.hash",
+            "function restoreSuggestionDraft(target, input)",
+            "if (!activeSuggestionTarget || isPreviewingSuggestion(activeSuggestionTarget)) return;",
+            "(e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') && !e.altKey && isPreviewingSuggestion(target)",
+            "e.preventDefault();\n      e.stopPropagation();\n      restoreSuggestionDraft(target, getSuggestionInput(target));",
+            "el.scrollIntoView({ block: 'nearest' });",
+            "if (input) target === 'url' ? input.blur() : (input.value = '');",
+        ] {
+            assert!(
+                html.contains(expected),
+                "missing arrow-key suggestion preview hook: {expected}"
+            );
+        }
+    }
 }
