@@ -1,6 +1,6 @@
 use super::cloud_merge::{
-    bar_order, bookmark_key, bookmarks_json, device_id, note_history_deleted, note_order_changed,
-    save_bar_order, saved_bar_order,
+    bar_order, bookmark_key, bookmarks_json, device_id, folder_order, note_history_deleted,
+    note_order_changed, save_bar_order, saved_bar_order,
 };
 use crate::browser::{
     bookmark_import,
@@ -391,7 +391,7 @@ pub fn delete_workspace(conn: &Connection, id: &str) -> Result<()> {
 }
 
 /// All bookmarks share one record of at most 1 MiB in the account, so what is not set is left out.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bookmark {
     pub id: String,
     pub url: String,
@@ -471,64 +471,63 @@ pub fn add_bookmark(
 }
 
 /// Adds bookmarks read from another browser after the ones already here. A page that is already
-/// bookmarked stays as it is, and a folder with the same name takes in the new ones, so importing
-/// twice adds nothing. Returns how many were added, or None if the result would be more than
-/// `most_bytes` in the account. Then nothing is saved, as it would stop all bookmarks from syncing.
+/// bookmarked stays as it is, and a folder with the same name in the same place takes in the new
+/// ones, so importing twice adds nothing.
+///
+/// Before Ventus had folders inside folders it imported them side by side, as "Food / Recipes".
+/// Those become real ones when the same bookmarks are imported again.
+///
+/// Returns how many bookmarks were added and how many such folders were put right, or None if the
+/// result would be more than `most_bytes` in the account. Then nothing is saved, as it would stop
+/// all bookmarks from syncing.
 pub fn import_bookmarks(
     conn: &Connection,
     items: &[bookmark_import::Item],
     most_bytes: usize,
-) -> Result<Option<usize>> {
+) -> Result<Option<(usize, usize)>> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let bookmarks = list_bookmarks(&tx)?;
     let folders = list_bookmark_folders(&tx)?;
-    let mut order = bar_order(&saved_bar_order(&tx)?, &folders, &bookmarks);
-    let mut place = bookmarks.iter().map(|b| b.position).max().unwrap_or(-1);
-    let mut folder_place = folders.iter().map(|f| f.position).max().unwrap_or(-1);
+    let places = bookmarks.iter().map(|b| b.position);
+    let last = places.chain(folders.iter().map(|f| f.position)).max();
+    let mut import = Import {
+        tx: &tx,
+        order: bar_order(&saved_bar_order(&tx)?, &folders, &bookmarks),
+        place: last.unwrap_or(-1),
+        now: edit_time(),
+        ids: folders.iter().map(|f| f.id.clone()).collect(),
+        shelves: HashMap::new(),
+        flat: Vec::new(),
+    };
     let mut known: HashSet<String> = bookmarks
         .into_iter()
         .map(|b| bookmark_import::page_url(&b.url).unwrap_or(b.url))
         .collect();
-    let mut shelves: HashMap<String, String> = HashMap::new();
-    let mut folder_ids = HashSet::new();
-    for folder in folders {
-        folder_ids.insert(folder.id.clone());
-        shelves.entry(folder.name).or_insert(folder.id);
+    for item in items {
+        for depth in 2..=item.folder.len() {
+            let path = &item.folder[..depth];
+            let name = bookmark_import::flat_name(path);
+            let id = import_folder_id(None, &name);
+            let made = folders.iter().any(|f| f.id == id && f.name == name);
+            if made && !import.flat.iter().any(|(flat, _)| *flat == id) {
+                import.flat.push((id, path));
+            }
+        }
     }
-    let now = edit_time();
+    for folder in folders {
+        let parent = folder.parent_id.filter(|id| import.ids.contains(id));
+        let shelf = import.shelves.entry((parent, folder.name));
+        shelf.or_insert(folder.id);
+    }
     let mut added = 0;
     for item in items {
         if !known.insert(item.url.clone()) {
             continue;
         }
-        let folder_id = match &item.folder {
-            None => None,
-            Some(name) => Some(match shelves.get(name) {
-                Some(id) => id.clone(),
-                None => {
-                    // The same on every device, so two that import the same browser before they
-                    // sync end up with one folder. The id is taken if that folder got a new name.
-                    let mut id = bookmark_key(&format!("folder:{name}"))[..32].to_string();
-                    if !folder_ids.insert(id.clone()) {
-                        id = Uuid::new_v4().to_string();
-                    }
-                    folder_place += 1;
-                    tx.execute(
-                        "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at, edited_at) VALUES(?1,?2,NULL,?3,?4,?5)",
-                        params![id, name, folder_place, now, after_deletion(&tx, &id)?],
-                    )?;
-                    shelves.insert(name.clone(), id.clone());
-                    order.push(BarOrderRef {
-                        id: id.clone(),
-                        folder: true,
-                    });
-                    id
-                }
-            }),
-        };
+        let folder_id = import.folder(&item.folder)?;
         let id = Uuid::new_v4().to_string();
         let title = Some(item.title.as_str()).filter(|title| !title.is_empty());
-        place += 1;
+        import.place += 1;
         tx.execute(
             "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, icon_only, edited_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             params![
@@ -537,25 +536,98 @@ pub fn import_bookmarks(
                 title.unwrap_or(&item.url),
                 crate::utils::url::extract_favicon_url(&item.url),
                 folder_id,
-                place,
-                now,
+                import.place,
+                import.now,
                 title.is_none() && folder_id.is_none(),
                 after_deletion(&tx, &bookmark_key(&item.url))?
             ],
         )?;
         if folder_id.is_none() {
-            order.push(BarOrderRef { id, folder: false });
+            import.order.push(BarOrderRef { id, folder: false });
         }
         added += 1;
     }
-    if added > 0 {
-        save_bar_order(&tx, &order)?;
+    let mut moves = Vec::new();
+    for (id, path) in import.flat.clone() {
+        moves.push((id, import.folder(path)?));
+    }
+    let tidied = moves.len();
+    if added + tidied > 0 {
+        save_bar_order(&tx, &import.order)?;
+        for (flat, folder) in &moves {
+            let inside = folder_order(flat, &list_bookmark_folders(&tx)?, &list_bookmarks(&tx)?);
+            move_items(&tx, &inside, folder.as_deref(), None)?;
+            delete_folder_row(&tx, flat)?;
+        }
         if bookmarks_json(&tx)?.len() > most_bytes {
             return Ok(None);
         }
     }
     tx.commit()?;
-    Ok(Some(added))
+    Ok(Some((added, tidied)))
+}
+
+/// The same on every device, so two that import the same browser before they sync end up with one
+/// folder. It includes the parent, because a folder never gets another one.
+fn import_folder_id(parent: Option<&str>, name: &str) -> String {
+    let key = match parent {
+        Some(parent) => format!("folder:{parent}/{name}"),
+        None => format!("folder:{name}"),
+    };
+    bookmark_key(&key)[..32].to_string()
+}
+
+struct Import<'a> {
+    tx: &'a Connection,
+    order: Vec<BarOrderRef>,
+    /// Folders and bookmarks count together, so that they keep their order inside a folder.
+    place: i32,
+    now: i64,
+    ids: HashSet<String>,
+    /// Folder ids by parent and name.
+    shelves: HashMap<(Option<String>, String), String>,
+    /// Folders from an older import that stand for a path, and that path.
+    flat: Vec<(String, &'a [String])>,
+}
+
+impl Import<'_> {
+    /// The id of the folder at the end of `path`. Makes what is missing on the way.
+    fn folder(&mut self, path: &[String]) -> Result<Option<String>> {
+        let mut parent: Option<String> = None;
+        for name in path {
+            let shelf = (parent.clone(), name.clone());
+            if let Some(id) = self.shelves.get(&shelf) {
+                parent = Some(id.clone());
+                continue;
+            }
+            let mut id = import_folder_id(parent.as_deref(), name);
+            // Taken if that folder got a new name.
+            if !self.ids.insert(id.clone()) {
+                id = Uuid::new_v4().to_string();
+            }
+            self.place += 1;
+            self.tx.execute(
+                "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at, edited_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![id, name, parent, self.place, self.now, after_deletion(self.tx, &id)?],
+            )?;
+            if parent.is_none() {
+                // Where the first of its flat folders is, if there is one.
+                let stands_in = |entry: &BarOrderRef| {
+                    let mut flat = self.flat.iter();
+                    flat.any(|(id, path)| *id == entry.id && path[0] == *name)
+                };
+                let at = self.order.iter().position(stands_in);
+                let entry = BarOrderRef {
+                    id: id.clone(),
+                    folder: true,
+                };
+                self.order.insert(at.unwrap_or(self.order.len()), entry);
+            }
+            self.shelves.insert(shelf, id.clone());
+            parent = Some(id);
+        }
+        Ok(parent)
+    }
 }
 
 pub fn set_bookmark_favicon_for_url(
@@ -578,6 +650,53 @@ pub fn rename_bookmark(conn: &Connection, id: &str, title: &str) -> Result<()> {
         "UPDATE bookmarks SET title = ?1, edited_at = MAX(edited_at + 1, ?3) WHERE id = ?2",
         params![title, id, edit_time()],
     )?;
+    Ok(())
+}
+
+/// What the edit window changes about a bookmark, all of it or nothing. `folder` is where it goes:
+/// "" is the bar, and without one it stays.
+pub fn edit_bookmark(
+    conn: &Connection,
+    id: &str,
+    title: Option<&str>,
+    url: Option<&str>,
+    folder: Option<&str>,
+) -> Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    if let Some(title) = title {
+        rename_bookmark(&tx, id, title)?;
+    }
+    if let Some(folder) = folder {
+        let item = BarOrderRef {
+            id: id.to_string(),
+            folder: false,
+        };
+        move_items(&tx, &[item], Some(folder).filter(|id| !id.is_empty()), None)?;
+    }
+    // Last, as it gives the bookmark another id.
+    if let Some(url) = url {
+        set_bookmark_url(&tx, id, url)?;
+    }
+    Ok(tx.commit()?)
+}
+
+/// Gives a bookmark another address. It becomes a new bookmark, because sync knows them by address.
+fn set_bookmark_url(tx: &Connection, id: &str, url: &str) -> Result<()> {
+    let new_id = Uuid::new_v4().to_string();
+    let edited_at = after_deletion(tx, &bookmark_key(url))?.max(edit_time());
+    let made = tx.execute(
+        "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, icon_only, edited_at) SELECT ?1, ?2, title, ?3, folder_id, position, created_at, icon_only, ?4 FROM bookmarks WHERE id = ?5",
+        params![new_id, url, crate::utils::url::extract_favicon_url(url), edited_at, id],
+    )?;
+    if made == 0 {
+        return Ok(());
+    }
+    remove_bookmark(tx, id)?;
+    let mut order = saved_bar_order(tx)?;
+    if let Some(entry) = order.iter_mut().find(|entry| entry.id == id) {
+        entry.id = new_id;
+        save_bar_order(tx, &order)?;
+    }
     Ok(())
 }
 
@@ -610,30 +729,6 @@ pub fn remove_bookmark(conn: &Connection, id: &str) -> Result<()> {
             note_bookmark_deleted(conn, &bookmark_key(&url), last_change)?;
         }
     }
-    Ok(())
-}
-
-/// Reorder a bookmark to sit before `before_id` (or at the end when None). Rewrites every
-/// bookmark's position to a normalized 0..N sequence reflecting the new order.
-pub fn move_bookmark(conn: &Connection, id: &str, before_id: Option<&str>) -> Result<()> {
-    let mut ids: Vec<String> = list_bookmarks(conn)?.into_iter().map(|b| b.id).collect();
-    let Some(from) = ids.iter().position(|b| b == id) else {
-        return Ok(());
-    };
-    let moved = ids.remove(from);
-    let insert_at = before_id
-        .and_then(|bid| ids.iter().position(|b| b == bid))
-        .unwrap_or(ids.len());
-    ids.insert(insert_at, moved);
-    let tx = conn.unchecked_transaction()?;
-    {
-        let mut stmt = tx.prepare_cached("UPDATE bookmarks SET position = ?1 WHERE id = ?2")?;
-        for (pos, bid) in ids.iter().enumerate() {
-            stmt.execute(params![pos as i32, bid])?;
-        }
-    }
-    note_order_changed(&tx)?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -683,7 +778,7 @@ pub fn search_bookmarks(conn: &Connection, q: &str) -> Result<Vec<Bookmark>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BookmarkFolder {
     pub id: String,
     pub name: String,
@@ -694,7 +789,11 @@ pub struct BookmarkFolder {
     pub edited_at: i64,
 }
 
-pub fn add_bookmark_folder(conn: &Connection, name: &str) -> Result<BookmarkFolder> {
+pub fn add_bookmark_folder(
+    conn: &Connection,
+    name: &str,
+    parent: Option<&str>,
+) -> Result<BookmarkFolder> {
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().timestamp_millis();
     let position: i32 = conn
@@ -705,17 +804,37 @@ pub fn add_bookmark_folder(conn: &Connection, name: &str) -> Result<BookmarkFold
         )
         .unwrap_or(0);
     conn.execute(
-        "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at) VALUES(?1,?2,NULL,?3,?4)",
-        params![id, name, position, now],
+        "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at) VALUES(?1,?2,?3,?4,?5)",
+        params![id, name, parent, position, now],
     )?;
     Ok(BookmarkFolder {
         id,
         name: name.to_string(),
-        parent_id: None,
+        parent_id: parent.map(String::from),
         position,
         created_at: now,
         edited_at: 0,
     })
+}
+
+/// Makes a folder in `parent`, or on the bar, ahead of `before` or at the end, and puts `items` in
+/// it. Returns the same as `move_bookmark_items`.
+pub fn new_bookmark_folder(
+    conn: &Connection,
+    name: &str,
+    parent: Option<&str>,
+    before: Option<&str>,
+    items: &[BarOrderRef],
+) -> Result<HashMap<String, String>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let made = BarOrderRef {
+        id: add_bookmark_folder(&tx, name, parent)?.id,
+        folder: true,
+    };
+    move_items(&tx, std::slice::from_ref(&made), parent, before)?;
+    let new_ids = move_items(&tx, items, Some(&made.id), None)?;
+    tx.commit()?;
+    Ok(new_ids)
 }
 
 pub fn list_bookmark_folders(conn: &Connection) -> Result<Vec<BookmarkFolder>> {
@@ -747,11 +866,17 @@ pub fn set_bookmark_folder(
     Ok(())
 }
 
-pub fn delete_bookmark_folder(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE bookmarks SET folder_id = NULL WHERE folder_id = ?1",
-        [id],
+/// The folder itself and every folder inside it.
+fn folders_inside(conn: &Connection, id: &str) -> Result<Vec<String>> {
+    // UNION and not UNION ALL, so damaged data that goes round in a circle still ends.
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE inside(id) AS (SELECT id FROM bookmark_folders WHERE id = ?1 UNION SELECT f.id FROM bookmark_folders f JOIN inside ON f.parent_id = inside.id) SELECT id FROM inside",
     )?;
+    let ids = stmt.query_map([id], |row| row.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+fn delete_folder_row(conn: &Connection, id: &str) -> Result<()> {
     let last_change: Option<i64> = conn
         .query_row(
             "DELETE FROM bookmark_folders WHERE id = ?1 RETURNING MAX(created_at, edited_at)",
@@ -762,37 +887,251 @@ pub fn delete_bookmark_folder(conn: &Connection, id: &str) -> Result<()> {
     last_change.map_or(Ok(()), |at| note_bookmark_deleted(conn, id, at))
 }
 
+/// Deletes bookmarks, and folders with everything in them.
+pub fn remove_bookmark_items(conn: &Connection, items: &[BarOrderRef]) -> Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    for item in items {
+        if !item.folder {
+            remove_bookmark(&tx, &item.id)?;
+            continue;
+        }
+        for folder in folders_inside(&tx, &item.id)? {
+            let pages = tx
+                .prepare_cached("SELECT id FROM bookmarks WHERE folder_id = ?1")?
+                .query_map([&folder], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            pages.iter().try_for_each(|id| remove_bookmark(&tx, id))?;
+            delete_folder_row(&tx, &folder)?;
+        }
+    }
+    Ok(tx.commit()?)
+}
+
+/// Puts bookmarks and folders into `target`, or on the bar, ahead of `before` or at the end.
+/// Returns the new ids of the folders that got one, by their old id.
+pub fn move_bookmark_items(
+    conn: &Connection,
+    items: &[BarOrderRef],
+    target: Option<&str>,
+    before: Option<&str>,
+) -> Result<HashMap<String, String>> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let new_ids = move_items(&tx, items, target, before)?;
+    tx.commit()?;
+    Ok(new_ids)
+}
+
+fn move_items(
+    tx: &Connection,
+    items: &[BarOrderRef],
+    target: Option<&str>,
+    before: Option<&str>,
+) -> Result<HashMap<String, String>> {
+    let folders = list_bookmark_folders(tx)?;
+    let bookmarks = list_bookmarks(tx)?;
+    let mut new_ids = HashMap::new();
+    let parents: HashMap<&str, Option<&str>> = folders
+        .iter()
+        .map(|f| (f.id.as_str(), f.parent_id.as_deref()))
+        .collect();
+    // A folder whose parent is gone is on the bar.
+    let parent_of = |id: &str| {
+        let parent = parents.get(id).copied().flatten();
+        parent.filter(|parent| parents.contains_key(parent))
+    };
+    if target.is_some_and(|id| !parents.contains_key(id)) {
+        return Ok(new_ids);
+    }
+    let folder_of: HashMap<&str, Option<&str>> = bookmarks
+        .iter()
+        .map(|b| (b.id.as_str(), b.folder_id.as_deref()))
+        .collect();
+    let chosen: HashSet<&str> = items
+        .iter()
+        .filter(|item| item.folder)
+        .map(|item| item.id.as_str())
+        .collect();
+    let in_chosen = |folder: Option<&str>| {
+        let mut seen = HashSet::new();
+        let mut next = folder;
+        while let Some(id) = next.filter(|id| seen.insert(id.to_string())) {
+            if chosen.contains(id) {
+                return true;
+            }
+            next = parent_of(id);
+        }
+        false
+    };
+    // A folder cannot go into itself or into one of its own.
+    if in_chosen(target) {
+        return Ok(new_ids);
+    }
+    // What lies in a chosen folder goes with it.
+    let moving: Vec<&BarOrderRef> = items
+        .iter()
+        .filter(|item| match item.folder {
+            true => parents.contains_key(item.id.as_str()) && !in_chosen(parent_of(&item.id)),
+            false => folder_of
+                .get(item.id.as_str())
+                .is_some_and(|folder| !in_chosen(*folder)),
+        })
+        .collect();
+    if moving.is_empty() {
+        return Ok(new_ids);
+    }
+    let mut entries = match target {
+        Some(id) => folder_order(id, &folders, &bookmarks),
+        None => bar_order(&saved_bar_order(tx)?, &folders, &bookmarks),
+    };
+    let stays = |entry: &BarOrderRef| !moving.iter().any(|item| **item == *entry);
+    let ahead = before
+        .and_then(|id| entries.iter().position(|entry| entry.id == id))
+        .unwrap_or(entries.len());
+    let at = entries[..ahead].iter().filter(|entry| stays(entry)).count();
+    entries.retain(stays);
+
+    let mut placed = Vec::new();
+    for item in &moving {
+        let mut entry = (*item).clone();
+        if !item.folder {
+            if folder_of[item.id.as_str()] != target {
+                set_bookmark_folder(tx, &item.id, target)?;
+            }
+        } else if parent_of(&item.id) != target {
+            entry.id = remake_folder(tx, &item.id, target, &mut new_ids)?;
+        }
+        placed.push(entry);
+    }
+    entries.splice(at..at, placed);
+    for (place, entry) in entries.iter().enumerate() {
+        let table = if entry.folder {
+            "UPDATE bookmark_folders SET position = ?1 WHERE id = ?2"
+        } else {
+            "UPDATE bookmarks SET position = ?1 WHERE id = ?2"
+        };
+        tx.prepare_cached(table)?
+            .execute(params![place as i32, entry.id])?;
+    }
+    match target {
+        Some(_) => note_order_changed(tx)?,
+        None => save_bar_order(tx, &entries)?,
+    }
+    Ok(new_ids)
+}
+
+/// Puts a folder into another parent by making it, and every folder in it, anew.
+///
+/// Sync never takes over a new parent for a folder that a device already has, and released phones
+/// and computers work that way too. With the same id they would put the folder back.
+fn remake_folder(
+    tx: &Connection,
+    id: &str,
+    parent: Option<&str>,
+    new_ids: &mut HashMap<String, String>,
+) -> Result<String> {
+    let inside = folders_inside(tx, id)?;
+    for old in &inside {
+        new_ids.insert(old.clone(), Uuid::new_v4().to_string());
+    }
+    let now = edit_time();
+    for old in &inside {
+        let new = &new_ids[old];
+        let around: Option<String> = tx.query_row(
+            "SELECT parent_id FROM bookmark_folders WHERE id = ?1",
+            [old],
+            |row| row.get(0),
+        )?;
+        let around = match around {
+            Some(around) if old != id => new_ids.get(&around).cloned(),
+            _ => parent.map(String::from),
+        };
+        tx.execute(
+            "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at, edited_at) SELECT ?1, name, ?2, position, created_at, MAX(edited_at + 1, ?3) FROM bookmark_folders WHERE id = ?4",
+            params![new, around, now, old],
+        )?;
+        tx.execute(
+            "UPDATE bookmarks SET folder_id = ?1, edited_at = MAX(edited_at + 1, ?2) WHERE folder_id = ?3",
+            params![new, now, old],
+        )?;
+    }
+    // Only now, as the folders inside are found through their parents.
+    inside
+        .iter()
+        .try_for_each(|old| delete_folder_row(tx, old))?;
+    Ok(new_ids[id].clone())
+}
+
+/// All bookmarks as they are at one moment, for undo.
+pub struct BookmarkTree {
+    bookmarks: Vec<Bookmark>,
+    folders: Vec<BookmarkFolder>,
+    order: Vec<BarOrderRef>,
+}
+
+pub fn bookmark_tree(conn: &Connection) -> Result<BookmarkTree> {
+    let bookmarks = list_bookmarks(conn)?;
+    let folders = list_bookmark_folders(conn)?;
+    let order = bar_order(&saved_bar_order(conn)?, &folders, &bookmarks);
+    Ok(BookmarkTree {
+        bookmarks,
+        folders,
+        order,
+    })
+}
+
+/// Puts everything back as it was. Each change counts as a new edit, so it reaches other devices.
+pub fn restore_bookmarks(conn: &Connection, tree: &BookmarkTree) -> Result<()> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let now = edit_time();
+    let pages: HashMap<String, Bookmark> = list_bookmarks(&tx)?
+        .into_iter()
+        .map(|b| (b.id.clone(), b))
+        .collect();
+    let folders: HashMap<String, BookmarkFolder> = list_bookmark_folders(&tx)?
+        .into_iter()
+        .map(|f| (f.id.clone(), f))
+        .collect();
+    for f in &tree.folders {
+        let edited_at = match folders.get(&f.id) {
+            Some(is) if is.name == f.name => is.edited_at,
+            Some(is) => now.max(is.edited_at + 1),
+            None => now.max(after_deletion(&tx, &f.id)?),
+        };
+        tx.execute(
+            "INSERT INTO bookmark_folders(id, name, parent_id, position, created_at, edited_at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET name = ?2, parent_id = ?3, position = ?4, edited_at = ?6",
+            params![f.id, f.name, f.parent_id, f.position, f.created_at, edited_at],
+        )?;
+    }
+    for b in &tree.bookmarks {
+        let edited_at = match pages.get(&b.id) {
+            Some(is) if is.title == b.title && is.folder_id == b.folder_id => is.edited_at,
+            Some(is) => now.max(is.edited_at + 1),
+            None => now.max(after_deletion(&tx, &bookmark_key(&b.url))?),
+        };
+        tx.execute(
+            "INSERT INTO bookmarks(id, url, title, favicon, folder_id, position, created_at, icon_only, edited_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO UPDATE SET title = ?3, folder_id = ?5, position = ?6, edited_at = ?9",
+            params![b.id, b.url, b.title, b.favicon, b.folder_id, b.position, b.created_at, b.icon_only, edited_at],
+        )?;
+    }
+    for id in pages.keys() {
+        if !tree.bookmarks.iter().any(|b| b.id == *id) {
+            remove_bookmark(&tx, id)?;
+        }
+    }
+    for id in folders.keys() {
+        if !tree.folders.iter().any(|f| f.id == *id) {
+            delete_folder_row(&tx, id)?;
+        }
+    }
+    save_bar_order(&tx, &tree.order)?;
+    Ok(tx.commit()?)
+}
+
 pub fn rename_bookmark_folder(conn: &Connection, id: &str, name: &str) -> Result<()> {
     conn.execute(
         "UPDATE bookmark_folders SET name = ?1, edited_at = MAX(edited_at + 1, ?3) WHERE id = ?2",
         params![name, id, edit_time()],
     )?;
-    Ok(())
-}
-
-pub fn move_bookmark_folder(conn: &Connection, id: &str, before_id: Option<&str>) -> Result<()> {
-    let mut ids: Vec<String> = list_bookmark_folders(conn)?
-        .into_iter()
-        .map(|f| f.id)
-        .collect();
-    let Some(from) = ids.iter().position(|f| f == id) else {
-        return Ok(());
-    };
-    let moved = ids.remove(from);
-    let insert_at = before_id
-        .and_then(|bid| ids.iter().position(|f| f == bid))
-        .unwrap_or(ids.len());
-    ids.insert(insert_at, moved);
-    let tx = conn.unchecked_transaction()?;
-    {
-        let mut stmt =
-            tx.prepare_cached("UPDATE bookmark_folders SET position = ?1 WHERE id = ?2")?;
-        for (pos, fid) in ids.iter().enumerate() {
-            stmt.execute(params![pos as i32, fid])?;
-        }
-    }
-    note_order_changed(&tx)?;
-    tx.commit()?;
     Ok(())
 }
 

@@ -840,12 +840,12 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 #address-bar.drag-over{border-color:var(--accent)!important;box-shadow:0 0 0 2px var(--accent-dim)!important}
 [data-nav-url][draggable="true"]{-webkit-user-drag:element}
 .dragging-url{opacity:0.45}
-.tab-item.dragging-url,.bm-item.dragging-url,.bm-bar-item.dragging-url{opacity:1}
-.tab-item.dz-line,.bm-item.dz-line{box-shadow:inset 0 2px 0 0 var(--accent)}
-.tab-item.dz-line-end,.bm-item.dz-line-end{box-shadow:inset 0 -2px 0 0 var(--accent)}
+.tab-item.dragging-url,.bm-bar-item.dragging-url{opacity:1}
+.tab-item.dz-line,.bm-item.dz-line,.fm-item.dz-line{box-shadow:inset 0 2px 0 0 var(--accent)}
+.tab-item.dz-line-end,.bm-item.dz-line-end,.fm-item.dz-line-end{box-shadow:inset 0 -2px 0 0 var(--accent)}
 .bm-bar-item.dz-line{box-shadow:inset 2px 0 0 0 var(--accent)}
 .bm-bar-item.dz-line-end{box-shadow:inset -2px 0 0 0 var(--accent)}
-#sb-page.dz-save,#bookmarks-bar.dz-save,#bookmarks-list.dz-save{outline:2px dashed var(--accent);outline-offset:-2px;border-radius:8px}
+#sb-page.dz-save,#bookmarks-bar.dz-save{outline:2px dashed var(--accent);outline-offset:-2px;border-radius:8px}
 #address-bar.loading{border-color:transparent}
 #address-bar.suggestions-open > .ab-load{opacity:0}
 /* small icon buttons inside the address bar pill */
@@ -3099,6 +3099,8 @@ input[type="date"]::-webkit-datetime-edit-year-field:focus{
 [data-theme="light"] .toast.success{background:#137a4b}
 [data-theme="light"] .toast.error{background:#b42318}
 [data-theme="light"] .toast.info{background:#315ab8}
+.toast button{margin:-4px -6px -4px 12px;padding:4px 8px;border:none;border-radius:6px;background:rgba(255,255,255,.18);color:inherit;font:inherit;font-weight:600;cursor:pointer}
+.toast button:hover,.toast button:focus-visible{background:rgba(255,255,255,.32);outline:none}
 
 /* Password prompts: popovers hanging off the key button in the address bar. */
 .pwd-save-bar{
@@ -4348,6 +4350,7 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
   transition:transform .2s cubic-bezier(.2,.85,.25,1),opacity .14s ease,background var(--transition),color var(--transition),box-shadow var(--transition);
   flex-shrink:0;
 }
+.bm-bar-item:focus-visible,.bm-bar-overflow-btn:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .bm-bar-item:hover{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--text)}
 .bm-bar-item.icon-only{padding:4px 6px;max-width:none}
 .bm-bar-icon,.bm-bar-fallback{width:14px;height:14px;border-radius:3px;flex-shrink:0}
@@ -4362,13 +4365,6 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .bm-bar-overflow-btn{display:none;align-items:center;gap:4px;padding:0 10px;height:100%;border:none;border-left:1px solid var(--border-subtle);background:transparent;color:var(--text);font-size:12px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:background var(--transition),color var(--transition)}
 .bm-bar-overflow-btn:hover{background:color-mix(in srgb,var(--text) 12%,transparent);color:var(--text)}
 .bm-bar-overflow-btn.active{background:var(--bg-active);color:var(--text)}
-#bm-bar-overflow-panel{position:fixed;z-index:9010;min-width:200px;max-width:280px;max-height:320px;overflow-y:auto;background:var(--modal-bg);border:1px solid var(--modal-border);border-radius:10px;box-shadow:var(--popover-shadow);padding:4px;display:none;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
-#bm-bar-overflow-panel.open{display:block}
-.bm-overflow-item{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:7px;cursor:pointer;transition:background var(--transition);white-space:nowrap;overflow:hidden}
-.bm-overflow-item:hover{background:var(--bg-hover)}
-.bm-overflow-icon{width:14px;height:14px;border-radius:3px;flex-shrink:0;object-fit:contain}
-.bm-overflow-fallback{width:14px;height:14px;border-radius:3px;flex-shrink:0;background:var(--accent-dim);color:var(--accent);font-size:8px;font-weight:800;display:flex;align-items:center;justify-content:center}
-.bm-overflow-label{font-size:12px;color:var(--text);overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
 
 /* zoom modal */
 #zoom-backdrop{
@@ -4442,82 +4438,69 @@ button:not(#btn-reload):has(> .x-ico){border-radius:50%}
 .ctx-item.danger:hover{background:var(--danger-dim)}
 .ctx-sep{height:1px;background:var(--border-subtle);margin:3px 0}
 
-/* Bookmarks settings list — grouped Apple-style */
+/* Bookmarks page: the folder tree */
+.bm-search-row{margin:0 0 12px;display:flex;align-items:center;gap:6px}
 #bookmarks-list{display:flex;flex-direction:column;border:1px solid var(--border-subtle);border-radius:10px;overflow:hidden;background:var(--bg-elevated)}
-.bm-item{display:flex;align-items:center;gap:10px;padding:9px 14px;background:transparent;border:none;border-top:1px solid var(--border-subtle);cursor:pointer;transition:transform .2s cubic-bezier(.2,.85,.25,1),opacity .14s ease,background var(--transition),box-shadow var(--transition)}
+.bm-item{display:flex;align-items:center;gap:9px;min-height:42px;padding:5px 8px 5px calc(8px + var(--d,0) * 22px);border-top:1px solid var(--border-subtle);cursor:pointer;outline:none;transition:background var(--transition)}
 .bm-item:first-child{border-top:none}
 .bm-item:hover{background:var(--bg-hover)}
+.bm-item:focus-visible{box-shadow:inset 0 0 0 2px var(--accent)}
+.bm-item.picked{background:color-mix(in srgb,var(--accent) 16%,transparent)}
 .bm-item-info{flex:1;min-width:0}
 .bm-item-title{font-size:13px;font-weight:450;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bm-item-url{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:1px}
-.bm-item{cursor:grab}
-.bm-item:active{cursor:grabbing}
-.bm-reorder{display:flex;flex-direction:column;gap:1px;flex-shrink:0;margin-left:4px;opacity:0.4;transition:opacity var(--transition)}
-.bm-item:hover .bm-reorder{opacity:1}
-.bm-item.bookmark-dragging .bm-reorder{opacity:0}
-.bm-reorder-btn{display:flex;align-items:center;justify-content:center;width:24px;height:17px;border:none;background:transparent;color:var(--text-muted);cursor:pointer;border-radius:5px;padding:0;transition:background var(--transition),color var(--transition)}
-.bm-reorder-btn:hover:not(:disabled){background:var(--bg-hover);color:var(--text)}
-.bm-reorder-btn:disabled{opacity:0.3;cursor:default}
-.bm-list-icon{width:18px;height:18px;flex-shrink:0;display:flex;align-items:center;justify-content:center}
+.bm-twist{width:16px;height:16px;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--text-muted);transition:transform var(--transition)}
+.bm-item[aria-expanded=true] .bm-twist{transform:rotate(90deg)}
+.bm-list-icon{width:18px;height:18px;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--accent)}
 .bm-list-icon img{width:16px;height:16px;object-fit:contain}
 .bm-list-fallback{width:18px;height:18px;flex-shrink:0;display:flex;align-items:center;justify-content:center;border-radius:4px;background:color-mix(in srgb,var(--text) 10%,transparent);font-size:10px;font-weight:600;color:var(--text-muted)}
-.bm-add-folder-row{display:flex;align-items:center;gap:10px;padding:9px 14px;border-top:1px solid var(--border-subtle);border-left:none;border-right:none;border-bottom:none;background:transparent;width:100%;font-family:var(--font);font-size:13px;font-weight:500;color:var(--accent);cursor:pointer;text-align:left;transition:background var(--transition)}
-.bm-add-folder-row:hover{background:var(--accent-dim)}
-/* Folder item */
-.bm-folder-item{background:transparent}
-.bm-folder-item:hover{background:var(--bg-hover)}
-.bm-folder-icon{width:32px;height:32px;border-radius:7px;background:color-mix(in srgb,var(--accent) 14%,var(--bg));display:flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0}
-.bm-folder-grid{display:grid;grid-template-columns:1fr 1fr;gap:2px;width:18px;height:18px}
-.bm-folder-grid span{border-radius:2px;background:currentColor;opacity:0.7}
-.bm-folder-grid span:first-child{opacity:1}
+.bm-row-more{opacity:0}
+.bm-item:hover .bm-row-more,.bm-item:focus .bm-row-more,.bm-row-more:focus-visible{opacity:1}
+.bm-list-empty{color:var(--text-muted);font-size:12px;text-align:center;padding:20px 16px}
+.bm-list-hint{margin:10px 2px 0;font-size:11.5px;line-height:1.5;color:var(--text-muted)}
 /* Drag-over-folder target highlight */
-.bm-item.bm-folder-target,.bm-bar-item.bm-folder-target{border-color:var(--accent)!important;background:color-mix(in srgb,var(--accent) 12%,var(--bg))!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
+.bm-item.bm-folder-target,.fm-item.bm-folder-target,.bm-bar-item.bm-folder-target{border-color:var(--accent)!important;background:color-mix(in srgb,var(--accent) 12%,var(--bg))!important;box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 25%,transparent)}
 .bm-bar-item{position:relative}
 .bookmark-drag-active .bm-bar-item.bookmark-dragging,
-.bookmark-drag-active .bm-bar-item.bookmark-shifted,
-.bookmark-drag-active .bm-item.bookmark-dragging,
-.bookmark-drag-active .bm-item.bookmark-shifted{will-change:transform}
-.bm-bar-item.bookmark-dragging,.bm-item.bookmark-dragging{
+.bookmark-drag-active .bm-bar-item.bookmark-shifted{will-change:transform}
+.bm-bar-item.bookmark-dragging{
   opacity:0;background:transparent;box-shadow:none;transform:scale(.96);z-index:1;transition:none;
 }
-.bm-bar-item.bookmark-shifted,.bm-item.bookmark-shifted{z-index:1}
-.bm-item.bm-merge-pending,.bm-bar-item.bm-merge-pending{position:relative;border-color:var(--accent)!important}
-.bm-item.bm-merge-pending::after,.bm-bar-item.bm-merge-pending::after{content:"";position:absolute;left:0;bottom:0;height:2.5px;width:0;background:var(--accent);border-radius:2px;animation:bmMergeFill 800ms linear forwards}
-.bm-item.bm-merge-armed,.bm-bar-item.bm-merge-armed{border-color:var(--accent)!important;background:color-mix(in srgb,var(--accent) 18%,var(--bg))!important;animation:bmMergePulse 0.9s ease-in-out infinite}
+.bm-bar-item.bookmark-shifted{z-index:1}
+.bm-bar-item.bm-merge-pending{position:relative;border-color:var(--accent)!important}
+.bm-bar-item.bm-merge-pending::after{content:"";position:absolute;left:0;bottom:0;height:2.5px;width:0;background:var(--accent);border-radius:2px;animation:bmMergeFill 800ms linear forwards}
+.bm-bar-item.bm-merge-armed{border-color:var(--accent)!important;background:color-mix(in srgb,var(--accent) 18%,var(--bg))!important;animation:bmMergePulse 0.9s ease-in-out infinite}
 @keyframes bmMergeFill{from{width:0}to{width:100%}}
 @keyframes bmMergePulse{0%,100%{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 45%,transparent)}50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 18%,transparent)}}
 #bm-merge-hint{position:fixed;z-index:9300;pointer-events:none;display:none;align-items:center;gap:6px;padding:5px 11px;border-radius:9px;background:var(--modal-bg);border:1px solid var(--accent);color:var(--text);font-size:11px;font-weight:600;white-space:nowrap;box-shadow:var(--shadow);transform:translateX(-50%)}
 #bm-merge-hint.show{display:flex}
 #bm-merge-hint svg{color:var(--accent)}
-/* Folder modal */
-#folder-modal-backdrop{position:fixed;inset:0;z-index:9000;display:none}
-#folder-modal{position:fixed;left:0;top:0;z-index:9011;width:260px;max-width:calc(100vw - 16px);max-height:min(360px,calc(100vh - 16px));display:none;flex-direction:column;border-radius:8px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:var(--popover-shadow);overflow:hidden}
-#folder-modal.open{display:flex}
+/* Folder popups: one for the folder, and one more for each folder opened inside */
+.folder-panel{position:fixed;left:0;top:0;z-index:9011;width:260px;max-width:calc(100vw - 16px);max-height:min(440px,calc(100vh - 16px));display:flex;flex-direction:column;border-radius:8px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:var(--popover-shadow);overflow:hidden}
 /* Rename bookmark modal */
 #bm-edit-backdrop{position:fixed;inset:0;z-index:9100;background:rgba(0,0,0,0.45);backdrop-filter:blur(2px);display:none}
 #bm-edit-backdrop.open{display:block}
-#bm-edit-modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9101;width:340px;border-radius:14px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:var(--modal-shadow);overflow:hidden;display:none}
+#bm-edit-modal{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9101;width:380px;max-width:calc(100vw - 32px);border-radius:14px;background:var(--modal-bg);border:1px solid var(--modal-border);box-shadow:var(--modal-shadow);padding:20px;display:none}
 #bm-edit-modal.open{display:block}
-.fm-header{display:flex;align-items:center;gap:10px;padding:14px 14px 12px;border-bottom:1px solid var(--border-subtle)}
-.fm-header-icon{width:34px;height:34px;border-radius:9px;background:color-mix(in srgb,var(--accent) 14%,var(--bg));display:flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0}
-.fm-name{flex:1;border:none;background:transparent;color:var(--text);font-size:13px;font-weight:600;outline:none;padding:4px 6px;border-radius:5px;transition:background var(--transition)}
-.fm-name[readonly]{pointer-events:none}
-.fm-name:hover{background:var(--bg-hover)}
-.fm-name:focus{background:var(--bg-active);outline:1px solid var(--accent)}
-.fm-close{width:26px;height:26px;border:none;background:transparent;color:var(--text-muted);cursor:pointer;border-radius:6px;display:flex;align-items:center;justify-content:center;transition:background var(--transition)}
-.fm-close:hover{background:var(--bg-hover);color:var(--text)}
+#bm-edit-title{margin:0 0 14px;font-size:15px;font-weight:700;color:var(--text)}
+#bm-edit-modal label{display:block;margin-bottom:12px;font-size:12px;font-weight:500;color:var(--text-muted)}
+#bm-edit-modal label .settings-input,#bm-edit-modal label .settings-select{display:block;width:100%;margin-top:5px}
+#bm-edit-modal [hidden]{display:none}
+#bm-edit-text{margin:0 0 16px;font-size:13px;line-height:1.5;color:var(--text-muted)}
+#bm-edit-error{margin:0 0 12px;font-size:12px;color:var(--danger)}
+.bm-edit-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
 .fm-body{flex:1;overflow-y:auto;padding:4px;scrollbar-width:thin;scrollbar-color:var(--border) transparent;display:flex;flex-direction:column;gap:1px}
 .fm-item{display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:6px;cursor:pointer;transition:background var(--transition)}
 .fm-item.dragging-url{opacity:0.55}
 .fm-item:hover{background:var(--bg-hover)}
 .fm-item-info{flex:1;min-width:0}
 .fm-item-title{font-size:12px;font-weight:500;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.fm-item-url{display:none}
-.fm-item-remove{width:22px;height:22px;border:none;background:transparent;color:var(--text-dim);cursor:pointer;border-radius:4px;display:flex;align-items:center;justify-content:center;transition:all var(--transition);opacity:0;flex-shrink:0}
-.fm-item:hover .fm-item-remove{opacity:1}
-.fm-item-remove:hover{background:var(--danger-dim);color:var(--danger)}
+.fm-item:focus{background:var(--bg-hover);outline:none}
+.fm-item.open{background:var(--bg-active)}
+.fm-item>svg,.fm-item>img{flex-shrink:0;border-radius:3px}
+.fm-item>.bm-list-fallback{width:15px;height:15px;font-size:9px}
+.fm-chevron{color:var(--text-dim)}
 .fm-empty{color:var(--text-muted);font-size:12px;text-align:center;padding:18px 0}
-.fm-footer{padding:10px 14px;border-top:1px solid var(--border-subtle)}
 
 #section-history .settings-section-head{margin-bottom:0;padding-bottom:10px}
 .history-tools{margin:18px -32px 0 0}
@@ -5288,7 +5271,7 @@ html.transparent-glass #content-loading{
   left:var(--sidebar-w);
   background:var(--glass-newtab-bg);
 }
-html.transparent-glass :is(#url-suggestions,#newtab-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,#folder-modal,#bm-bar-overflow-panel,#context-menu,#ctx-menu,#sb-ws-popover,#tab-spotlight),
+html.transparent-glass :is(#url-suggestions,#newtab-suggestions,#download-panel,#history-panel,#more-menu,#site-info-popover,#perm-prompt,#adblock-modal,#translate-modal,#zoom-modal,.folder-panel,#context-menu,#ctx-menu,#sb-ws-popover,#tab-spotlight),
 html.transparent-glass #ws-switcher-modal.anchored .ws-switcher-dialog{
   background:var(--glass-popup-bg);
   border-color:var(--glass-popup-border);
@@ -6093,7 +6076,7 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
     </div>
     <div class="add-app-preview">
       <div class="app-icon" id="add-app-preview-icon" style="--g:linear-gradient(135deg,#6366f1,#8b5cf6)">
-        <img id="add-app-preview-img" src="" alt="" style="display:none" onerror="appIconError(this)">
+        <img id="add-app-preview-img" alt="" style="display:none" onerror="appIconError(this)">
         <span class="app-icon-letter" id="add-app-preview-letter" style="display:flex">A</span>
       </div>
       <div class="add-app-preview-meta">
@@ -6370,8 +6353,15 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         </div>
         <div class="settings-toggle">
           <div class="settings-toggle-info">
+            <div class="toggle-title">Detect page media</div>
+            <div class="toggle-desc">Find videos, audio and images in Downloads → Page media, including embedded players.</div>
+          </div>
+          <div class="toggle-switch" id="toggle-media-detection" onclick="toggleSetting('media_detection')"></div>
+        </div>
+        <div class="settings-toggle" id="media-button-setting">
+          <div class="settings-toggle-info">
             <div class="toggle-title">Show media download button</div>
-            <div class="toggle-desc">Hover to download video or audio. Right-click for stream quality. Turning this off also disables Page media and media detection.</div>
+            <div class="toggle-desc">Hover over an image, video or audio player to download. Right-click a stream to choose quality.</div>
           </div>
           <div class="toggle-switch" id="toggle-media-download-button" onclick="toggleSetting('media_download_button')"></div>
         </div>
@@ -6697,12 +6687,26 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
             <h2>Bookmarks</h2>
             <p class="subtitle">Your saved pages</p>
           </div>
+          <button class="vbtn vbtn-sm" onclick="newBookmarkFolder()">New folder</button>
           <button class="vbtn vbtn-sm" onclick="openBookmarkImport()">Import</button>
           <button class="vbtn vbtn-sm" onclick="send('BookmarkExport')" title="Save your bookmarks to a file that other browsers can import">Export</button>
         </div>
-        <div id="bookmarks-list">
-          <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px 0">No bookmarks yet. Tap the bookmark icon to save a page, or import them from another browser.</div>
-          <button class="bm-add-folder-row" onclick="newBookmarkFolder()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New folder</button>
+        <div class="bm-search-row">
+          <div class="history-search">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input id="bookmark-search" placeholder="Search bookmarks and folders" aria-label="Search bookmarks" oninput="searchBookmarks(this.value)">
+            <button class="hist-ghost" id="bookmark-search-clear" onclick="searchBookmarks('')" aria-label="Clear search"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
+          </div>
+          <button class="hist-ghost" id="bookmark-expand" onclick="toggleAllBmFolders()"></button>
+        </div>
+        <div id="bookmarks-list" role="tree" aria-label="Bookmarks" aria-multiselectable="true" onkeydown="bmListKey(event)"></div>
+        <p class="bm-list-hint">Drag to move, also into a folder. Hold Ctrl or Shift to select several. Right-click for more.</p>
+        <div class="history-picked" id="bookmarks-picked" role="toolbar" aria-label="Selected bookmarks" hidden>
+          <b id="bookmarks-picked-count"></b>
+          <button class="hist-ghost text" onclick="openAllBookmarks(pickedBmPages())">Open</button>
+          <button class="hist-ghost text" onclick="openBmDialog({kind:'move', items: pickedBm()})">Move</button>
+          <button class="hist-ghost text danger" onclick="deleteBm(pickedBm())">Delete</button>
+          <button class="hist-ghost" onclick="clearBmPicks()" title="Cancel selection" aria-label="Cancel selection"><svg class="x-ico" width="11" height="11" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
         </div>
       </div>
 
@@ -7748,26 +7752,19 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
   </div>
 </div>
 
-<!-- BOOKMARKS BAR OVERFLOW PANEL -->
-<div id="bm-bar-overflow-panel"></div>
-
-<!-- FOLDER MODAL -->
-<div id="folder-modal-backdrop" onclick="closeFolderModal()"></div>
-<div id="folder-modal">
-  <div class="fm-body" id="fm-body"></div>
-</div>
-
-<!-- RENAME BOOKMARK MODAL -->
+<!-- BOOKMARK DIALOG -->
 <div id="bm-edit-backdrop" onclick="closeBmEdit()"></div>
-<div id="bm-edit-modal">
-  <div class="fm-header">
-    <div class="fm-header-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></div>
-    <input class="fm-name" id="bm-edit-name" type="text" placeholder="Bookmark name" maxlength="200"
-      onkeydown="if(event.key==='Enter')saveBmEdit();else if(event.key==='Escape')closeBmEdit();">
-    <button class="fm-close" onclick="closeBmEdit()"><svg class="x-ico" width="14" height="14" viewBox="0 0 24 24"><path d="M17 7 7 17M7 7l10 10"/></svg></button>
-  </div>
-  <div class="fm-footer">
-    <button class="vbtn vbtn-sm vbtn-primary" style="width:100%" onclick="saveBmEdit()">Save</button>
+<div id="bm-edit-modal" role="dialog" aria-modal="true" aria-labelledby="bm-edit-title" onkeydown="bmEditKey(event)">
+  <h3 id="bm-edit-title"></h3>
+  <p id="bm-edit-text"></p>
+  <label id="bm-edit-name-row">Name<input class="settings-input" id="bm-edit-name" maxlength="200"></label>
+  <label id="bm-edit-url-row">Address<input class="settings-input" id="bm-edit-url" maxlength="8000" spellcheck="false"></label>
+  <label id="bm-edit-folder-row">Folder<select class="settings-select" id="bm-edit-folder" onchange="syncBmEditFolder()"></select></label>
+  <label id="bm-edit-new-row">Name of the new folder<input class="settings-input" id="bm-edit-new" maxlength="200"></label>
+  <p id="bm-edit-error" role="alert"></p>
+  <div class="bm-edit-actions">
+    <button class="vbtn vbtn-sm" onclick="closeBmEdit()">Cancel</button>
+    <button class="vbtn vbtn-sm vbtn-primary" id="bm-edit-save" onclick="saveBmEdit()">Save</button>
   </div>
 </div>
 
@@ -8184,8 +8181,7 @@ function dropPopupBlur(owner) {
 
 const GLASS_BLUR_OWNERS = new Set([
   'suggestions', 'more-menu', 'downloads', 'history', 'site-info', 'permission',
-  'adblock', 'translate', 'zoom-modal', 'bookmark-folder',
-  'bookmark-overflow', 'context-menu', 'page-context-menu',
+  'adblock', 'translate', 'zoom-modal', 'context-menu', 'page-context-menu',
   'workspace-popover', 'workspace-switcher',
 ]);
 const _popupBlurRects = new Map();
@@ -8989,7 +8985,8 @@ window.__neura = {
       cancelSearchSuggestions();
       lastTypedOmnibox = '';
     }
-    const mediaOff = state.settings?.downloads?.media_download_button === false;
+    const mediaOff = state.settings?.downloads?.media_detection === false;
+    if (state.settings?.downloads?.media_download_button === false) hideMediaDownload();
     if (tabChanged || urlChanged || mediaOff) {
       hideMediaDownload();
       resetMediaChoices();
@@ -9198,6 +9195,18 @@ window.__neura = {
     refreshChatGptAfterPlanError(msg);
   },
   showSuccess(msg) { toast(msg, 'success'); },
+  /** Offers to file a page that was just bookmarked, like the bubble of other browsers. */
+  bookmarkSaved(id) {
+    this.mediaNotice('Bookmark saved', 'success', {label: 'Choose folder', run: () => openBmDialog({kind: 'page', id})});
+  },
+  /** Folders that went to another folder have new ids. Keeps them open and selected. */
+  bookmarkFoldersMoved(ids) {
+    for (const open of [_bmOpen, _bmPicked]) {
+      for (const [id, now] of Object.entries(ids)) if (open.delete(id)) open.add(now);
+    }
+    if (ids[_bmFocus]) _bmFocus = ids[_bmFocus];
+    _fmPanels.forEach(p => { p.id = ids[p.id] || p.id; });
+  },
   setWebShortcut(url, exists) { setWebShortcut(url, exists); },
   restartNeeded() { markRestartPending(); },
   showSavePassword(origin, username, isUpdate, tabId) { showSavePasswordBanner(origin, username, isUpdate, tabId); },
@@ -9248,7 +9257,6 @@ window.__neura = {
     if (tspInput && tspInput.value.trim()) renderTspSuggestions(tspInput.value);
   },
   showOnboarding() { openOnboarding(); },
-  openFolderModalAndRename(folderId) { openFolderModalAndRename(folderId); },
   updateNavState(canBack, canForward, loading) {
     const backBtn = document.getElementById('btn-back');
     const fwdBtn = document.getElementById('btn-forward');
@@ -9357,7 +9365,7 @@ window.__neura = {
   },
   clearTransientUi() {
     resetChromeOverlayCache();
-    if (_activeFolderId) closeFolderModal();
+    closeFolderModal();
     hideSuggestions();
     closeSiteInfo();
     closeContextMenu();
@@ -9366,15 +9374,12 @@ window.__neura = {
     closePasswordManager();
     const updateModal = document.getElementById('update-modal');
     if (updateModal && updateModal.classList.contains('open')) closeUpdateModal(false);
-    ['settings-overlay','tab-search-modal','workspace-modal','ws-switcher-modal','workspace-delete-modal','history-clear-confirm','adblock-modal','adblock-backdrop','translate-modal','translate-backdrop','zoom-modal','zoom-backdrop','download-panel','history-panel','model-modal','tab-spotlight-overlay','update-modal','folder-modal','bm-edit-backdrop','bm-edit-modal','site-info-popover'].forEach(id => {
+    ['settings-overlay','tab-search-modal','workspace-modal','ws-switcher-modal','workspace-delete-modal','history-clear-confirm','adblock-modal','adblock-backdrop','translate-modal','translate-backdrop','zoom-modal','zoom-backdrop','download-panel','history-panel','model-modal','tab-spotlight-overlay','update-modal','bm-edit-backdrop','bm-edit-modal','site-info-popover'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.classList.remove('open');
     });
     if (window.__neura && window.__neura.clearContentBlur) window.__neura.clearContentBlur();
-    _activeFolderId = null;
-    _activeFolderAnchor = null;
-    _bmEditId = null;
-    _folderEditId = null;
+    _bmDialog = null;
     // Download panel: also drop its peek state + auto-dismiss timer (clip is reset Rust-side).
     clearTimeout(_dlPeekTimer);
     const dlp = document.getElementById('download-panel');
@@ -9538,12 +9543,13 @@ window.__neura = {
     }
     if (message) this.mediaNotice(message, 'error');
   },
-  mediaNotice(message, type) {
+  mediaNotice(message, type, action) {
     const container = document.getElementById('toast-container');
-    toast(message, type);
+    toast(message, type, action);
     setChromeOverlayForEl('media-notice', container);
     clearTimeout(mediaNoticeTimer);
-    mediaNoticeTimer = setTimeout(() => clearChromeOverlay('media-notice'), 3500);
+    const long = container.querySelector('button');
+    mediaNoticeTimer = setTimeout(() => clearChromeOverlay('media-notice'), long ? TOAST_ACTION_MS : TOAST_MS);
   },
   applyClipboardPaste(text) { applyClipboardPaste(text); },
   setAiSessions(list) { setAiSessions(list); },
@@ -9628,11 +9634,6 @@ function render() {
     renderBookmarks();
     renderDownloads();
   }
-  if (_activeFolderId) {
-    const folder = (state.bookmark_folders || []).find(f => f.id === _activeFolderId);
-    if (folder) renderFolderModalBody(_activeFolderId);
-    else closeFolderModal();
-  }
   applyNewtabSettings();
   if (document.getElementById('download-panel') && document.getElementById('download-panel').classList.contains('open')) {
     renderDownloadPanel();
@@ -9645,11 +9646,7 @@ function render() {
   applyTheme();
   applyFontFamily();
   applySidebarMode();
-  if (_activeFolderId) requestAnimationFrame(() => {
-    _activeFolderAnchor = folderAnchor(_activeFolderId, _activeFolderAnchor);
-    placeFolderModal(_activeFolderAnchor);
-    syncFolderModalClip();
-  });
+  if (_fmPanels.length) requestAnimationFrame(refreshFolderPanels);
   if (settingsOpen) {
     populateSettingsPanel();
   }
@@ -10657,8 +10654,7 @@ function finishTabSettle() {
 
 function bookmarkListItems(list) {
   if (!list) return [];
-  const selector = list.id === 'bookmarks-bar' ? '.bm-bar-item' : '.bm-item[data-reorder-id]';
-  return [...list.querySelectorAll(selector)];
+  return [...list.querySelectorAll('.bm-bar-item')];
 }
 
 function bookmarkItemId(item) {
@@ -10682,18 +10678,17 @@ function captureBookmarkRects(list) {
 
 function startBookmarkDrag(source, e) {
   if (!source) return;
-  const list = source.closest('#bookmarks-bar,#bookmarks-list');
+  const list = source.closest('#bookmarks-bar');
   if (!list) return;
   endBookmarkDrag(true);
-  const axis = list.id === 'bookmarks-bar' ? 'x' : 'y';
   const items = bookmarkListItems(list);
   const sourceId = bookmarkItemId(source);
   if (!sourceId || !items.some(item => bookmarkItemId(item) === sourceId)) return;
   const style = window.getComputedStyle(list);
-  const gap = parseFloat(axis === 'x' ? style.columnGap : style.rowGap) || parseFloat(style.gap || '0') || 0;
+  const gap = parseFloat(style.columnGap) || parseFloat(style.gap || '0') || 0;
   const group = items.map(item => {
     const rect = item.getBoundingClientRect();
-    return {id:bookmarkItemId(item),start:axis === 'x' ? rect.left : rect.top,size:axis === 'x' ? rect.width : rect.height};
+    return {id:bookmarkItemId(item),start:rect.left,size:rect.width};
   }).filter(item => !!item.id);
   const rect = source.getBoundingClientRect();
   if (e && e.dataTransfer) {
@@ -10702,10 +10697,9 @@ function startBookmarkDrag(source, e) {
     e.dataTransfer.setDragImage(source, x, y);
   }
   bookmarkDrag = {
-    id:sourceId,list,listId:list.id,axis,gap,group,
+    id:sourceId,list,gap,group,
     candidates:group.filter(item => item.id !== sourceId),positions:new Map(group.map(item => [item.id,item])),
-    shifted:new Set(),beforeId:undefined,
-    scrollStart:axis === 'x' ? list.scrollLeft : list.scrollTop
+    shifted:new Set(),beforeId:undefined,scrollStart:list.scrollLeft
   };
   list.classList.add('bookmark-drag-active');
   setTimeout(() => {
@@ -10715,10 +10709,9 @@ function startBookmarkDrag(source, e) {
   }, 0);
 }
 
-function computeBookmarkBefore(e, listId) {
-  if (!bookmarkDrag || bookmarkDrag.id !== dragId || bookmarkDrag.listId !== listId) return undefined;
-  const scroll = bookmarkDrag.axis === 'x' ? bookmarkDrag.list.scrollLeft : bookmarkDrag.list.scrollTop;
-  const pos = (bookmarkDrag.axis === 'x' ? e.clientX : e.clientY) + scroll - bookmarkDrag.scrollStart;
+function computeBookmarkBefore(e) {
+  if (!bookmarkDrag || bookmarkDrag.id !== dragId) return undefined;
+  const pos = e.clientX + bookmarkDrag.list.scrollLeft - bookmarkDrag.scrollStart;
   let low = 0;
   let high = bookmarkDrag.candidates.length;
   while (low < high) {
@@ -10731,20 +10724,18 @@ function computeBookmarkBefore(e, listId) {
   return item ? bookmarkById(item.id, bookmarkDrag.list) : null;
 }
 
-function bookmarkMergeZone(e, listId) {
-  if (listId === 'bookmarks-list') return false;
-  if (dragKind !== 'bookmark') return false;
+function bookmarkMergeZone(e) {
+  if (dragKind !== 'bookmark' && dragKind !== 'folder') return false;
   const target = e.target.closest('[data-folder-id],[data-reorder-id]');
-  if (!target || !target.closest('#' + listId)) return false;
-  if (target.dataset.folderId) return true;
+  if (!target) return false;
+  if (target.dataset.folderId) return target.classList.contains('bm-folder-target');
+  if (dragKind === 'folder') return false;
   const id = target.dataset.reorderId;
   if (!id || id === dragId) return false;
   const item = bookmarkDrag && bookmarkDrag.positions.get(id);
   if (!item) return false;
-  const scroll = bookmarkDrag.axis === 'x' ? bookmarkDrag.list.scrollLeft : bookmarkDrag.list.scrollTop;
-  const pointer = bookmarkDrag.axis === 'x' ? e.clientX : e.clientY;
-  const start = item.start - scroll + bookmarkDrag.scrollStart;
-  const rel = item.size > 0 ? (pointer - start) / item.size : 0;
+  const start = item.start - bookmarkDrag.list.scrollLeft + bookmarkDrag.scrollStart;
+  const rel = item.size > 0 ? (e.clientX - start) / item.size : 0;
   return rel >= .25 && rel <= .75;
 }
 
@@ -10790,20 +10781,18 @@ function previewBookmarkReorder(beforeId) {
     item.classList.remove('bookmark-shifted');
   });
   const offset = shiftBack ? -step : step;
-  const x = bookmarkDrag.axis === 'x' ? offset : 0;
-  const y = bookmarkDrag.axis === 'y' ? offset : 0;
   shifted.forEach(id => {
     if (bookmarkDrag.shifted.has(id)) return;
     const item = bookmarkById(id, bookmarkDrag.list);
     if (!item) return;
-    item.style.transform = `translate3d(${x}px,${y}px,0)`;
+    item.style.transform = `translate3d(${offset}px,0,0)`;
     item.classList.add('bookmark-shifted');
   });
   bookmarkDrag.shifted = shifted;
 }
 
-function hoverBookmarkReorder(beforeId, e, listId) {
-  if (bookmarkMergeZone(e, listId)) {
+function hoverBookmarkReorder(beforeId, e) {
+  if (bookmarkMergeZone(e)) {
     resetBookmarkDragPreview();
     return;
   }
@@ -10813,7 +10802,7 @@ function hoverBookmarkReorder(beforeId, e, listId) {
 function prepareBookmarkReorderCommit(id, beforeId) {
   if (!bookmarkDrag || bookmarkDrag.id !== id) return;
   previewBookmarkReorder(beforeId);
-  bookmarkSettle = {listId:bookmarkDrag.listId,sourceId:id,rects:captureBookmarkRects(bookmarkDrag.list)};
+  bookmarkSettle = {sourceId:id,rects:captureBookmarkRects(bookmarkDrag.list)};
   bookmarkDropPending = true;
   if (bookmarkDropFallbackTimer) clearTimeout(bookmarkDropFallbackTimer);
   bookmarkDropFallbackTimer = setTimeout(() => {
@@ -10841,22 +10830,18 @@ function endBookmarkDrag(force=false) {
   bookmarkDrag = null;
   if (!bookmarkRenderPending) return;
   bookmarkRenderPending = false;
-  requestAnimationFrame(() => {
-    renderBookmarks();
-    renderBookmarksBar();
-  });
+  requestAnimationFrame(() => renderBookmarksBar());
 }
 
-function finishBookmarkSettle(listId) {
+function finishBookmarkSettle() {
   const pending = bookmarkSettle;
-  if (!pending || pending.listId !== listId) return false;
+  if (!pending) return false;
   bookmarkSettle = null;
   bookmarkDropPending = false;
   if (bookmarkDropFallbackTimer) clearTimeout(bookmarkDropFallbackTimer);
   bookmarkDropFallbackTimer = 0;
   endBookmarkDrag(true);
-  const list = document.getElementById(listId);
-  if (!list) return false;
+  const list = document.getElementById('bookmarks-bar');
   const reduceMotion = motionReduced();
   bookmarkListItems(list).forEach(item => {
     const id = bookmarkItemId(item);
@@ -11972,7 +11957,10 @@ function renderAppPanelBody() {
 function toggleBookmark() {
   if (state.is_bookmarked) {
     const tab = state.tabs && state.tabs.find(t => t.id === state.active_tab_id);
-    if (tab) send('BookmarkRemove', {url: tab.url});
+    if (tab) {
+      send('BookmarkRemove', {url: tab.url});
+      bmUndoNotice('Bookmark removed');
+    }
   } else {
     send('BookmarkAdd');
   }
@@ -12468,6 +12456,8 @@ function populateSettingsPanel() {
   setInputValue('set-homepage', cleanSettingValue('homepage', visibleSetting('homepage', s.homepage)));
   setInputValue('set-download-path', cleanSettingValue('download_path', visibleSetting('download_path', dl.default_folder)));
   setToggleEl('toggle-ask-download', dl.ask_where_to_save !== false);
+  setToggleEl('toggle-media-detection', dl.media_detection !== false);
+  document.getElementById('media-button-setting').style.display = dl.media_detection === false ? 'none' : '';
   setToggleEl('toggle-media-download-button', dl.media_download_button !== false);
   updateGeneralSettingsReadout();
   renderTabLayoutSettings();
@@ -15471,8 +15461,7 @@ function refreshSuggestionOverlayBounds() {
   if (translate && translate.classList.contains('open')) setChromeOverlayForEl('translate', translate);
   const zoomModal = document.getElementById('zoom-modal');
   if (zoomModal && zoomModal.classList.contains('open')) setChromeOverlayForEl('zoom-modal', zoomModal);
-  const folderModal = document.getElementById('folder-modal');
-  if (_activeFolderId && folderModal && folderModal.classList.contains('open')) syncFolderModalClip();
+  syncFolderPanelClips();
   const perm = document.getElementById('perm-prompt');
   if (perm && perm.classList.contains('open')) positionPermPrompt();
   positionPasswordPopovers();
@@ -17236,6 +17225,7 @@ function populateRegionSettings() {
 // SETTINGS
 // ============================================================
 function openSettings(section='general') {
+  closeFolderModal();
   hideMediaDownload();
   send('CaptureBlurBackdrop');
   send('OpenSettings');
@@ -17251,6 +17241,7 @@ function closeSettings() {
   closeDateMenu();
   send('CloseSettings');
   closeHistoryClearConfirm();
+  clearBmPicks();
   document.getElementById('settings-overlay').classList.remove('open');
   if (window.__neura && window.__neura.clearContentBlur) window.__neura.clearContentBlur();
   scheduleChromeBlurPreWarm();
@@ -19198,82 +19189,247 @@ function saveAiSettings() {
 // ============================================================
 // BOOKMARKS / HISTORY / DOWNLOADS
 // ============================================================
-function renderBookmarks() {
-  const list = document.getElementById('bookmarks-list');
-  if (!list) return;
-  if (bookmarkDrag && bookmarkDrag.listId === 'bookmarks-list' && !bookmarkDropPending) {
-    bookmarkRenderPending = true;
-    return;
-  }
-  if ((bookmarkDrag && bookmarkDrag.listId === 'bookmarks-list') || (bookmarkSettle && bookmarkSettle.listId === 'bookmarks-list')) {
-    bookmarkRenderPending = false;
-  }
-  const bms = state.bookmarks || [];
-  const unfiled = bms.filter(b => !b.folder_id);
-  const folders = state.bookmark_folders || [];
-  const folderSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-  const upSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>';
-  const downSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
-  const reorder = (id, kind, isFirst, isLast) => `<div class="bm-reorder">
-      <button class="bm-reorder-btn" ${isFirst ? 'disabled' : ''} title="Move up" onclick="event.stopPropagation();bmMoveItem(${jsArg(id)},'${kind}',-1)">${upSvg}</button>
-      <button class="bm-reorder-btn" ${isLast ? 'disabled' : ''} title="Move down" onclick="event.stopPropagation();bmMoveItem(${jsArg(id)},'${kind}',1)">${downSvg}</button>
-    </div>`;
-  const newFolderRow = '<button class="bm-add-folder-row" onclick="newBookmarkFolder()"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>New folder</button>';
-  const entries = computeBarEntries();
-  if (!entries.length) {
-    list.innerHTML = '<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:20px 0">No bookmarks yet. Tap the bookmark icon to save a page, or import them from another browser.</div>' + newFolderRow;
-    return;
-  }
-  const fMap = new Map(folders.map(f => [f.id, f]));
-  const bMap = new Map(unfiled.map(b => [b.id, b]));
-  const folderRow = (f, isFirst, isLast) => {
-    const count = bms.filter(b => b.folder_id === f.id).length;
-    return `<div class="bm-item bm-folder-item" draggable="true" data-kind="folder" data-folder-id="${escAttr(f.id)}" data-reorder-id="${escAttr(f.id)}" onclick="openFolderModal(${jsArg(f.id)},this,false,true)" oncontextmenu="bmFolderContextMenu(event,this)">
-      <div class="bm-list-icon" style="color:var(--accent)">${folderSvg}</div>
-      <div class="bm-item-info">
-        <div class="bm-item-title">${escHtml(f.name)}</div>
-        <div class="bm-item-url">${count} bookmark${count !== 1 ? 's' : ''}</div>
-      </div>
-      ${reorder(f.id, 'folder', isFirst, isLast)}
-    </div>`;
-  };
-  const bookmarkRow = (b, isFirst, isLast) => {
-    const icon = bookmarkIconUrl(b.url, b.favicon);
-    const iconHtml = icon
-      ? `<div class="bm-list-icon"><img src="${escAttr(icon)}" alt="" loading="lazy" width="16" height="16" onerror="this.style.display='none'"></div>`
-      : `<div class="bm-list-fallback">${escHtml(siteInitial(b.title || b.url))}</div>`;
-    return `<div class="bm-item" draggable="true" data-kind="bookmark" data-reorder-id="${escAttr(b.id)}" data-nav-url="${escAttr(b.url)}" oncontextmenu="bmItemContextMenu(event,this)">
-      ${iconHtml}
-      <div class="bm-item-info">
-        <div class="bm-item-title">${escHtml(b.title || b.url)}</div>
-        <div class="bm-item-url">${escHtml(b.url)}</div>
-      </div>
-      ${reorder(b.id, 'bookmark', isFirst, isLast)}
-    </div>`;
-  };
-  let html = '';
-  entries.forEach((e, i) => {
-    const isFirst = i === 0, isLast = i === entries.length - 1;
-    if (e.folder) { const f = fMap.get(e.id); if (f) html += folderRow(f, isFirst, isLast); }
-    else { const b = bMap.get(e.id); if (b) html += bookmarkRow(b, isFirst, isLast); }
-  });
-  list.innerHTML = html + newFolderRow;
-  requestAnimationFrame(() => finishBookmarkSettle('bookmarks-list'));
+const BM_FOLDER_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+const BM_CHEVRON_SVG = '<svg class="fm-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+const BM_MOST_FOUND = 300;
+/** Folders that are open in the tree. */
+const _bmOpen = new Set();
+/** Ids of the selected rows. */
+const _bmPicked = new Set();
+let _bmLastPick = '';
+let _bmFocus = '';
+let _bmQuery = '';
+
+function bmDragging() {
+  return dragKind === 'bookmark' || dragKind === 'folder';
 }
 
-function bmMoveItem(id, kind, dir) {
-  const isFolder = kind === 'folder';
-  const entries = computeBarEntries();
-  const i = entries.findIndex(e => e.id === id && e.folder === isFolder);
-  if (i < 0) return;
-  const j = i + dir;
-  if (j < 0 || j >= entries.length) return;
-  const [moved] = entries.splice(i, 1);
-  entries.splice(j, 0, moved);
-  state.bar_order = entries;
+function renderBookmarks() {
+  const list = document.getElementById('bookmarks-list');
+  // Drawing again would take the dragged row away. `dragend` catches up.
+  if (!list || bmDragging()) return;
+  const all = new Set([...(state.bookmarks || []), ...(state.bookmark_folders || [])].map(x => x.id));
+  for (const id of _bmPicked) if (!all.has(id)) _bmPicked.delete(id);
+  const html = _bmQuery ? bmFoundRows() : bmTreeRows(null, 0);
+  const empty = _bmQuery
+    ? 'No bookmarks or folders match your search.'
+    : 'No bookmarks yet. Tap the bookmark icon to save a page, or import them from another browser.';
+  const drawn = html || `<div class="bm-list-empty">${empty}</div>`;
+  if (list._drawn !== drawn) {
+    const focused = list.contains(document.activeElement);
+    list.innerHTML = list._drawn = drawn;
+    if (focused) focusBmRow(bmRow(_bmFocus) || list.querySelector('.bm-item'));
+  }
+  const expand = document.getElementById('bookmark-expand');
+  const folders = state.bookmark_folders || [];
+  expand.hidden = !folders.length || !!_bmQuery;
+  expand.title = folders.some(f => _bmOpen.has(f.id)) ? 'Close all folders' : 'Open all folders';
+  expand.setAttribute('aria-label', expand.title);
+  expand.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    + (folders.some(f => _bmOpen.has(f.id)) ? '<path d="m7 20 5-5 5 5M7 4l5 5 5-5"/>' : '<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>') + '</svg>';
+  syncBmPicks();
+}
+
+function bmTreeRows(folderId, depth) {
+  return bmChildren(folderId).map(e =>
+    bmTreeRow(e, folderId, depth) + (e.folder && _bmOpen.has(e.id) ? bmTreeRows(e.id, depth + 1) : '')).join('');
+}
+
+/** What matches the search, each with the folders it lies in. */
+function bmFoundRows() {
+  const words = _bmQuery.toLowerCase().split(/\s+/);
+  const match = text => words.every(word => text.toLowerCase().includes(word));
+  const found = [
+    ...(state.bookmark_folders || []).filter(f => match(f.name)).map(f => ({id: f.id, folder: true})),
+    ...(state.bookmarks || []).filter(b => match(`${b.title} ${b.url}`)).map(b => ({id: b.id, folder: false})),
+  ];
+  return found.slice(0, BM_MOST_FOUND).map(e => bmTreeRow(e, bmParentOf(e), 0, true)).join('');
+}
+
+function bmTreeRow(e, parent, depth, found) {
+  const item = e.folder ? bmFolder(e.id) : bmPage(e.id);
+  if (!item) return '';
+  const where = found ? (parent ? bmPath(parent) : 'Bookmarks bar') : '';
+  let icon, title, detail, own;
+  if (e.folder) {
+    const count = bmPagesInside(e.id).length;
+    icon = `<span class="bm-list-icon">${BM_FOLDER_SVG}</span>`;
+    title = item.name;
+    detail = [where, `${count} bookmark${count === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+    own = `data-folder-id="${escAttr(e.id)}"` + (found ? '' : ` aria-expanded="${_bmOpen.has(e.id)}"`);
+  } else {
+    title = item.title || item.url;
+    const url = bookmarkIconUrl(item.url, item.favicon);
+    icon = url
+      ? `<span class="bm-list-icon"><img src="${escAttr(url)}" alt="" loading="lazy" width="16" height="16" onerror="bmIconFailed(this)"></span>`
+      : `<span class="bm-list-fallback">${escHtml(siteInitial(title))}</span>`;
+    detail = [where, item.url].filter(Boolean).join(' · ');
+    own = `data-reorder-id="${escAttr(e.id)}" data-nav-url="${escAttr(item.url)}"`;
+  }
+  return `<div class="bm-item bm-row" role="treeitem" aria-level="${depth + 1}" aria-selected="false" tabindex="-1" draggable="true" style="--d:${Math.min(depth, 12)}" data-bm-id="${escAttr(e.id)}" data-parent="${escAttr(parent || '')}" data-label="${escAttr(title)}" ${own} onclick="bmRowClick(event,this)" onfocus="_bmFocus=this.dataset.bmId" oncontextmenu="bmContextMenu(event,this)">
+      <span class="bm-twist">${e.folder && !found ? BM_CHEVRON_SVG : ''}</span>${icon}
+      <div class="bm-item-info"><div class="bm-item-title">${escHtml(title)}</div><div class="bm-item-url">${escHtml(detail)}</div></div>
+      <button class="hist-ghost bm-row-more" tabindex="-1" title="More" aria-label="More" onclick="event.stopPropagation();bmContextMenu(event,this.closest('.bm-row'))"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
+    </div>`;
+}
+
+/** Shows the first letter of the name in place of an icon that does not load. */
+function bmIconFailed(img) {
+  const letter = document.createElement('span');
+  letter.className = 'bm-list-fallback';
+  letter.textContent = siteInitial(img.closest('.bm-row').dataset.label);
+  (img.closest('.bm-list-icon') || img).replaceWith(letter);
+}
+
+function bmRow(id) {
+  return id ? document.querySelector(`#bookmarks-list [data-bm-id="${CSS.escape(id)}"]`) : null;
+}
+
+function bmRowEntry(row) {
+  return {id: bookmarkItemId(row), folder: !!row.dataset.folderId};
+}
+
+function focusBmRow(row) {
+  if (!row) return;
+  _bmFocus = row.dataset.bmId;
+  row.focus();
+}
+
+function searchBookmarks(text) {
+  const input = document.getElementById('bookmark-search');
+  if (input.value !== text) { input.value = text; input.focus(); }
+  _bmQuery = text.trim();
+  document.getElementById('bookmark-search-clear').classList.toggle('show', !!text);
   renderBookmarks();
-  renderBookmarksBar();
-  send('SetBarOrder', {order: entries});
+}
+
+function toggleBmFolder(id, open = !_bmOpen.has(id)) {
+  if (open) _bmOpen.add(id); else _bmOpen.delete(id);
+  renderBookmarks();
+}
+
+function toggleAllBmFolders() {
+  const folders = state.bookmark_folders || [];
+  if (folders.some(f => _bmOpen.has(f.id))) _bmOpen.clear();
+  else folders.forEach(f => _bmOpen.add(f.id));
+  renderBookmarks();
+}
+
+/** Opens the tree at a folder: closes the search and opens everything around it. */
+function revealBmFolder(id) {
+  searchBookmarks('');
+  for (let at = id, n = 0; at && n < 64; at = bmParent(bmFolder(at)), n++) _bmOpen.add(at);
+  renderBookmarks();
+  const row = bmRow(id);
+  if (row) row.scrollIntoView({block: 'nearest'});
+  focusBmRow(row);
+}
+
+function bmRowClick(e, row) {
+  if (e.target.closest('button')) return;
+  const id = row.dataset.bmId;
+  if (e.ctrlKey || e.metaKey || e.shiftKey || _bmPicked.size) pickBm(row, e.shiftKey);
+  else if (!row.dataset.folderId) navigateToUrl(row.dataset.navUrl);
+  else if (_bmQuery) revealBmFolder(id);
+  else toggleBmFolder(id);
+}
+
+/** Selects or deselects a row. With `range`, every row from the last one up to it. */
+function pickBm(row, range) {
+  const rows = [...document.querySelectorAll('#bookmarks-list .bm-row')];
+  const to = rows.indexOf(row);
+  const last = rows.findIndex(r => r.dataset.bmId === _bmLastPick);
+  const from = range && last >= 0 ? last : to;
+  const on = range || !_bmPicked.has(row.dataset.bmId);
+  rows.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(r => {
+    if (on) _bmPicked.add(r.dataset.bmId); else _bmPicked.delete(r.dataset.bmId);
+  });
+  _bmLastPick = row.dataset.bmId;
+  syncBmPicks();
+}
+
+function clearBmPicks() {
+  _bmPicked.clear();
+  _bmLastPick = '';
+  syncBmPicks();
+}
+
+function syncBmPicks() {
+  document.getElementById('bookmarks-picked').hidden = !_bmPicked.size;
+  document.getElementById('bookmarks-picked-count').textContent = `${_bmPicked.size} selected`;
+  const rows = [...document.querySelectorAll('#bookmarks-list .bm-row')];
+  // One stop for the Tab key. The arrows go on from there.
+  const stop = rows.find(row => row.dataset.bmId === _bmFocus) || rows[0];
+  rows.forEach(row => {
+    const on = _bmPicked.has(row.dataset.bmId);
+    row.classList.toggle('picked', on);
+    row.setAttribute('aria-selected', String(on));
+    row.tabIndex = row === stop ? 0 : -1;
+  });
+}
+
+/** The selection from top to bottom, also what lies in folders that are closed by now. What lies
+ *  in a selected folder goes along with it and is not listed. */
+function pickedBm() {
+  const picked = [];
+  const walk = (id, depth) => bmChildren(id).forEach(e => {
+    if (_bmPicked.has(e.id)) picked.push(e);
+    else if (e.folder && depth < 64) walk(e.id, depth + 1);
+  });
+  walk(null, 0);
+  return picked;
+}
+
+function pickedBmPages() {
+  return pickedBm().flatMap(e => e.folder ? bmChildren(e.id).filter(x => !x.folder) : [e])
+    .map(e => bmPage(e.id)).filter((b, i, all) => all.indexOf(b) === i);
+}
+
+function bmListKey(e) {
+  const list = document.getElementById('bookmarks-list');
+  const rows = [...list.querySelectorAll('.bm-row')];
+  const at = rows.indexOf(document.activeElement);
+  if (at < 0) return;
+  const row = rows[at], entry = bmRowEntry(row);
+  const ctrl = e.ctrlKey || e.metaKey;
+  const go = to => {
+    const next = rows[Math.max(0, Math.min(rows.length - 1, to))];
+    focusBmRow(next);
+    if (e.shiftKey) {
+      if (!_bmPicked.size) pickBm(row);
+      pickBm(next, true);
+    }
+  };
+  if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    if (!_bmQuery) shiftBm(entry, e.key === 'ArrowUp' ? -1 : 1);
+  } else if (e.altKey) return;
+  else if (e.key === 'ArrowDown') go(at + 1);
+  else if (e.key === 'ArrowUp') go(at - 1);
+  else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(rows.length - 1);
+  else if (e.key === 'ArrowRight') {
+    if (!entry.folder || _bmQuery) return;
+    if (_bmOpen.has(entry.id)) go(at + 1); else toggleBmFolder(entry.id, true);
+  } else if (e.key === 'ArrowLeft') {
+    if (entry.folder && _bmOpen.has(entry.id) && !_bmQuery) toggleBmFolder(entry.id, false);
+    else focusBmRow(bmRow(row.dataset.parent));
+  } else if (e.key === 'Enter') {
+    if (ctrl && !entry.folder) send('OpenInNewTab', {url: row.dataset.navUrl});
+    else if (!entry.folder) navigateToUrl(row.dataset.navUrl);
+    else if (_bmQuery) revealBmFolder(entry.id);
+    else toggleBmFolder(entry.id);
+  } else if (e.key === ' ') pickBm(row, e.shiftKey);
+  else if (e.key === 'F2') editBm(entry);
+  else if (e.key === 'Delete') {
+    _bmFocus = (rows[at + 1] || rows[at - 1] || row).dataset.bmId;
+    deleteBm(_bmPicked.has(entry.id) ? pickedBm() : [entry]);
+  } else if (ctrl && e.key.toLowerCase() === 'a') {
+    rows.forEach(r => _bmPicked.add(r.dataset.bmId));
+    syncBmPicks();
+  } else if (ctrl && e.key.toLowerCase() === 'z') send('BookmarkUndo');
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
 }
 
 const HISTORY_RANGES = {today: 'today', yesterday: 'yesterday', week: 'the last 7 days', month: 'the last 30 days', custom: 'these dates'};
@@ -19974,16 +20130,7 @@ function closeChromePopovers(target) {
   const onHistBtn = target && ((histBtn && (target === histBtn || histBtn.contains(target))) || (sbHistBtn && (target === sbHistBtn || sbHistBtn.contains(target))));
   if (histPanel && histPanel.classList.contains('open') && !inside('#history-panel') && !onHistBtn) closeHistoryPanel();
 
-  const fm = document.getElementById('folder-modal');
-  const ctxMenu = document.getElementById('ctx-menu');
-  const bmEdit = document.getElementById('bm-edit-modal');
-  const inFolderMenu = target && ctxMenu && ctxMenu.contains(target);
-  const inBookmarkEdit = target && bmEdit && bmEdit.contains(target);
-  if (_activeFolderId && fm && fm.classList.contains('open') && !inside('#folder-modal') && !inside('[data-folder-id]') && !inFolderMenu && !inBookmarkEdit) {
-    closeFolderModal();
-  }
-
-  if (_bmOverflowOpen && !inside('#bm-bar-overflow-panel') && !inside('.bm-bar-overflow-btn')) closeBmOverflowPanel();
+  if (_fmPanels.length && !inside('.folder-panel,#bookmarks-bar [data-folder-id],.bm-bar-overflow-btn,#ctx-menu,#bm-edit-modal,#bm-edit-backdrop,#toast-container')) closeFolderModal();
 
   const adblock = document.getElementById('adblock-modal');
   if (adblock && adblock.classList.contains('open') && !inside('#adblock-modal') && !inside('#btn-adblock')) closeAdBlockModal();
@@ -20181,7 +20328,7 @@ function finishMediaPreparation() {
   _syncDownloadOverlay();
 }
 function beginMediaDownload(candidate, action = 'save') {
-  if (state.settings?.downloads?.media_download_button === false ||
+  if (state.settings?.downloads?.media_detection === false ||
       candidate.tab_id !== state.active_tab_id || mediaPending?.token === candidate.token) return;
   // Dispatch the chosen token before changing the native pointer region.
   send('DownloadMedia', {...candidate, action});
@@ -20209,7 +20356,7 @@ function resetMediaChoices() {
   _syncDownloadOverlay();
 }
 function requestMediaChoices(candidate, action) {
-  if (state.settings?.downloads?.media_download_button === false) return;
+  if (state.settings?.downloads?.media_detection === false) return;
   hideMediaDownload();
   clearMediaFailure();
   openDownloadPanel(false);
@@ -20228,6 +20375,12 @@ mediaListButton.addEventListener('click', () => {
   else requestMediaChoices({tab_id:state.active_tab_id, token:0}, 'list');
 });
 function renderMediaChoices(tabId, token, items) {
+  if (items?.chooseMedia && tabId === state.active_tab_id &&
+      (mediaPending?.token === token || mediaRequest?.token === token)) {
+    finishMediaPreparation();
+    requestMediaChoices({tab_id:tabId, token:0}, 'list');
+    return;
+  }
   if (!mediaRequest || mediaRequest.tab_id !== tabId || mediaRequest.token !== token) return;
   const listing = mediaRequest.action === 'list';
   mediaList.replaceChildren();
@@ -20325,7 +20478,7 @@ function syncMediaOverlay() {
 }
 for (const ev of ['transitionrun', 'pointerenter', 'focus', 'blur']) mediaButton.addEventListener(ev, syncMediaOverlay);
 function showMediaDownload(tabId, hover, idm) {
-  if (tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
+  if (state.settings?.downloads?.media_download_button === false || tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
   clearTimeout(mediaLeaveTimer);
   if (!hover) {
     if (!mediaCandidate || mediaHandoff) return hideMediaDownload();
@@ -20337,15 +20490,16 @@ function showMediaDownload(tabId, hover, idm) {
     }, 80);
     return;
   }
-  if (state.settings?.downloads?.media_download_button === false ||
+  if (state.settings?.downloads?.media_detection === false ||
       document.getElementById('settings-overlay').classList.contains('open')) return;
   mediaBounds = hover;
   if (mediaCandidate?.token === hover.token) return positionMediaDownload();
-  idm = idm && !hover.stream;
+  idm = idm && !hover.stream && !hover.local;
   mediaButton.dataset.idm = String(idm);
   mediaButton.dataset.stream = String(hover.stream && !isIncognitoWorkspace());
+  mediaButton.setAttribute('aria-label', hover.image ? 'Download image' : 'Download media');
   mediaButton.title = idm ? 'Download with Ventus · Right-click for Internet Download Manager' :
-    mediaButton.dataset.stream === 'true' ? 'Download video · Right-click for quality' : 'Download media';
+    hover.image ? 'Download image' : mediaButton.dataset.stream === 'true' ? 'Download video · Right-click for quality' : 'Download media';
   if (!mediaCandidate) {
     document.addEventListener('pointerover', leaveMediaButton, true);
     window.addEventListener('resize', positionMediaDownload);
@@ -20380,7 +20534,7 @@ function leaveMediaButton(e) {
 
 // The page receives presses outside the clipped chrome popovers.
 function onContentPointerDown() {
-  if (_activeFolderId) closeFolderModal();
+  closeFolderModal();
   closeContextMenu(true);
   closeChromePopovers(null);
 }
@@ -20819,43 +20973,88 @@ function muteTab(e, tabId) {
   send('MuteTab', {tab_id: tabId});
 }
 
-// Full left-to-right order of the bar: folders + unfiled bookmarks intermixed,
-// driven by the saved state.bar_order. Items not yet in the saved order (freshly
-// added) are appended at the end. Returns the complete list (no display cap) so it
-// is safe to use as the source of truth when persisting a reorder.
+let _bmIndex = {};
+/** The bookmarks and folders by id, and what lies in each folder. Made again when they change. */
+function bmIndex() {
+  const {bookmarks = [], bookmark_folders: folders = []} = state;
+  if (_bmIndex.bookmarks === bookmarks && _bmIndex.folders === folders) return _bmIndex;
+  const inside = new Map();
+  const add = (id, entry) => {
+    if (!inside.has(id)) inside.set(id, []);
+    inside.get(id).push(entry);
+  };
+  folders.forEach(f => f.parent_id && add(f.parent_id, {id: f.id, folder: true, at: f.position}));
+  bookmarks.forEach(b => b.folder_id && add(b.folder_id, {id: b.id, folder: false, at: b.position}));
+  inside.forEach(list => list.sort((a, b) => a.at - b.at));
+  const byId = list => new Map(list.map(item => [item.id, item]));
+  return _bmIndex = {bookmarks, folders, inside, pageById: byId(bookmarks), folderById: byId(folders)};
+}
+const bmFolder = id => bmIndex().folderById.get(id);
+const bmPage = id => bmIndex().pageById.get(id);
+
+/** The id of the folder around a folder, or null on the bar. One whose parent is gone is on the bar. */
+function bmParent(folder) {
+  return folder && folder.parent_id && bmFolder(folder.parent_id) ? folder.parent_id : null;
+}
+
+function bmParentOf(e) {
+  return e.folder ? bmParent(bmFolder(e.id)) : (bmPage(e.id) || {}).folder_id || null;
+}
+
+/** "Coll / Trading Tools" */
+function bmPath(id) {
+  const names = [];
+  for (let f = bmFolder(id); f && names.length < 64; f = bmFolder(bmParent(f))) names.unshift(f.name);
+  return names.join(' / ');
+}
+
+/** Everything on the bar from left to right: the saved order, then what it does not list yet.
+ *  `bar_order()` in cloud_merge.rs is the same. */
 function computeBarEntries() {
-  const folders = state.bookmark_folders || [];
-  const unfiled = (state.bookmarks || []).filter(b => !b.folder_id);
-  const fIds = new Set(folders.map(f => f.id));
-  const bIds = new Set(unfiled.map(b => b.id));
-  const order = state.bar_order || [];
-  const entries = [];
-  const seenF = new Set(), seenB = new Set();
-  for (const ref of order) {
-    if (ref.folder) {
-      if (fIds.has(ref.id) && !seenF.has(ref.id)) { entries.push({id: ref.id, folder: true}); seenF.add(ref.id); }
-    } else {
-      if (bIds.has(ref.id) && !seenB.has(ref.id)) { entries.push({id: ref.id, folder: false}); seenB.add(ref.id); }
-    }
-  }
-  for (const f of folders) if (!seenF.has(f.id)) entries.push({id: f.id, folder: true});
-  for (const b of unfiled) if (!seenB.has(b.id)) entries.push({id: b.id, folder: false});
-  return entries;
+  const entries = [
+    ...(state.bookmark_folders || []).filter(f => !bmParent(f)).map(f => ({id: f.id, folder: true})),
+    ...(state.bookmarks || []).filter(b => !b.folder_id).map(b => ({id: b.id, folder: false})),
+  ];
+  const key = e => (e.folder ? 'f:' : 'b:') + e.id;
+  const onBar = new Set(entries.map(key));
+  const all = (state.bar_order || []).filter(e => onBar.has(key(e))).concat(entries);
+  const seen = new Set();
+  return all.filter(e => !seen.has(key(e)) && seen.add(key(e))).map(e => ({id: e.id, folder: !!e.folder}));
+}
+
+/** What lies right in a folder, or on the bar without one. `folder_order()` in cloud_merge.rs is
+ *  the same. */
+function bmChildren(id) {
+  if (!id) return computeBarEntries();
+  if (id === BM_MORE) return _bmMore;
+  return (bmIndex().inside.get(id) || []).map(e => ({id: e.id, folder: e.folder}));
+}
+
+/** The ids of a folder and every folder in it. */
+function bmFoldersInside(id) {
+  const all = new Set([id]);
+  // A Set takes in what is added while it is walked, and skips what it already has.
+  for (const around of all) for (const e of bmIndex().inside.get(around) || []) if (e.folder) all.add(e.id);
+  return all;
+}
+
+function bmPagesInside(id) {
+  return [...bmFoldersInside(id)].flatMap(folder => bmChildren(folder)).filter(e => !e.folder).map(e => bmPage(e.id));
 }
 
 let _lastBookmarksBarSig = null;
 function renderBookmarksBar(force) {
   const bar = document.getElementById('bookmarks-bar');
   if (!bar) return;
-  if (bookmarkDrag && bookmarkDrag.listId === 'bookmarks-bar' && !bookmarkDropPending) {
+  if (bookmarkDrag && !bookmarkDropPending) {
     bookmarkRenderPending = true;
     return;
   }
-  if ((bookmarkDrag && bookmarkDrag.listId === 'bookmarks-bar') || (bookmarkSettle && bookmarkSettle.listId === 'bookmarks-bar')) {
+  if (bookmarkDrag || bookmarkSettle) {
     bookmarkRenderPending = false;
   }
   const show = document.getElementById('app').classList.contains('show-bookmarks-bar');
-  if (!show) { _lastBookmarksBarSig = null; closeBmOverflowPanel(); return; }
+  if (!show) { _lastBookmarksBarSig = null; closeFolderModal(); return; }
   const folders = state.bookmark_folders || [];
   const allBms = state.bookmarks || [];
   const hasUnfiled = allBms.some(b => !b.folder_id);
@@ -20877,13 +21076,13 @@ function renderBookmarksBar(force) {
     const b = bMap.get(e.id);
     return b ? `b:${b.id}:${b.url}:${b.title}:${b.favicon || ''}:${b.icon_only ? 1 : 0}` : '';
   }).join('|');
-  const settling = !!(bookmarkSettle && bookmarkSettle.listId === 'bookmarks-bar');
+  const settling = !!bookmarkSettle;
   if (!force && !settling && sig === _lastBookmarksBarSig) return;
   _lastBookmarksBarSig = sig;
   const folderSvg = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
   const folderChip = f => {
     const label = f.name.length > 18 ? f.name.slice(0,16)+'...' : f.name;
-    return `<div class="bm-bar-item" draggable="true" data-folder-id="${escAttr(f.id)}" data-label="${escAttr(f.name)}" title="${escAttr(f.name)}" onclick="openFolderModal(${jsArg(f.id)},this,false,true)" onmouseenter="bmFolderHoverSwitch(${jsArg(f.id)},this)" oncontextmenu="bmFolderContextMenu(event,this)">
+    return `<div class="bm-bar-item" draggable="true" data-folder-id="${escAttr(f.id)}" data-label="${escAttr(f.name)}" title="${escAttr(f.name)}" onclick="openFolderModal(${jsArg(f.id)},this)" onmouseenter="bmFolderHoverSwitch(${jsArg(f.id)},this)" oncontextmenu="bmContextMenu(event,this)">
       <span style="display:flex;align-items:center;gap:4px;opacity:0.75">${folderSvg}</span>
       <span class="bm-bar-text">${escHtml(label)}</span>
     </div>`;
@@ -20895,7 +21094,7 @@ function renderBookmarksBar(force) {
     const img = icon ? `<img class="bm-bar-icon" src="${escAttr(icon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hidden')">` : '';
     const fallback = `<span class="bm-bar-fallback ${icon ? 'hidden' : ''}">${escHtml(siteInitial(title))}</span>`;
     const text = b.icon_only ? '' : `<span class="bm-bar-text">${escHtml(title.length > 24 ? title.slice(0,22)+'...' : title)}</span>`;
-    return `<div class="bm-bar-item ${b.icon_only ? 'icon-only' : ''}" draggable="true" data-reorder-id="${escAttr(b.id)}" data-label="${escAttr(title)}" title="${escAttr(tip)}" data-nav-url="${escAttr(b.url)}" onclick="navigateToUrl(${jsArg(b.url)})" oncontextmenu="bmItemContextMenu(event,this)">
+    return `<div class="bm-bar-item ${b.icon_only ? 'icon-only' : ''}" draggable="true" data-reorder-id="${escAttr(b.id)}" data-label="${escAttr(title)}" title="${escAttr(tip)}" data-nav-url="${escAttr(b.url)}" onclick="openBmPage(event,${jsArg(b.url)})" oncontextmenu="bmContextMenu(event,this)">
       ${img}${fallback}${text}
     </div>`;
   };
@@ -20912,24 +21111,48 @@ function renderBookmarksBar(force) {
   // Once for each drawing: a second run would only see what the first one left on the bar.
   cancelAnimationFrame(_bmBarFrame);
   _bmBarFrame = requestAnimationFrame(() => {
-    finishBookmarkSettle('bookmarks-bar');
+    finishBookmarkSettle();
     updateBmBarOverflow();
   });
 }
 
-// Persist a bar reorder. `id`/`isFolder` identify the dragged chip; `beforeId` is the
-// chip to drop ahead of (null = end). A bookmark dragged out of a folder is unfiled
-// first, then the new full order is saved.
+function barStops() {
+  return [...document.querySelectorAll('#bookmarks-bar :is(.bm-bar-item,.bm-bar-overflow-btn)')];
+}
+
+/** One stop for the Tab key, as in any toolbar. The arrows go on from there. */
+document.getElementById('bookmarks-bar').addEventListener('keydown', e => {
+  const stops = barStops(), at = stops.indexOf(document.activeElement);
+  if (at < 0 || e.ctrlKey || e.altKey || e.metaKey) return;
+  const chip = stops[at];
+  const id = chip.dataset.folderId || (chip.dataset.reorderId ? '' : BM_MORE);
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    const next = stops[(at + (e.key === 'ArrowRight' ? 1 : -1) + stops.length) % stops.length];
+    closeFolderModal();
+    next.focus();
+  } else if (e.key === 'Enter' || e.key === ' ' || (e.key === 'ArrowDown' && id)) {
+    chip.click();
+    const first = id && _fmPanels.length && _fmPanels[0].el.querySelector('.fm-item');
+    if (first) first.focus();
+  } else if (e.key === 'F2' && id !== BM_MORE) editBm(bmRowEntry(chip));
+  else if (e.key === 'Delete' && id !== BM_MORE) deleteBm([bmRowEntry(chip)]);
+  else return;
+  e.preventDefault();
+});
+
+/** Drops a chip on the bar, ahead of `beforeId` or after the last one that shows. */
 function reorderBarItem(id, isFolder, beforeId) {
-  const fromFolder = !isFolder && !!dragFolderId;
-  if (fromFolder) send('BookmarkRemoveFromFolder', {bookmark_id: id});
-  let entries = computeBarEntries().filter(e => !(e.id === id && e.folder === isFolder));
-  let idx = entries.length;
-  if (beforeId) { const j = entries.findIndex(e => e.id === beforeId); if (j >= 0) idx = j; }
-  entries.splice(idx, 0, {id, folder: isFolder});
-  state.bar_order = entries;
-  if (!fromFolder) { renderBookmarks(); renderBookmarksBar(); }
-  send('SetBarOrder', {order: entries});
+  const items = bmDragItems();
+  const hidden = _bmMore.find(e => !items.some(item => item.id === e.id));
+  const before = beforeId || (hidden && hidden.id) || null;
+  if (items.length === 1 && !bmParentOf({id, folder: isFolder})) {
+    const entries = computeBarEntries().filter(e => !(e.id === id && e.folder === isFolder));
+    const at = entries.findIndex(e => e.id === before);
+    entries.splice(at < 0 ? entries.length : at, 0, {id, folder: isFolder});
+    state.bar_order = entries;
+    renderBookmarksBar();
+  }
+  moveBm(items, null, before);
 }
 
 // ============================================================
@@ -20939,8 +21162,8 @@ function reorderBarItem(id, isFolder, beforeId) {
 const BM_BAR_MOST = 100;
 let _bmBarRest = [];
 let _bmBarFrame = 0;
-let _bmOverflowData = [];
-let _bmOverflowOpen = false;
+/** What does not fit on the bar. */
+let _bmMore = [];
 
 function updateBmBarOverflow() {
   const bar = document.getElementById('bookmarks-bar');
@@ -20948,10 +21171,13 @@ function updateBmBarOverflow() {
   // Remove any existing overflow button
   const old = bar.querySelector('.bm-bar-overflow-btn');
   if (old) old.remove();
-  _bmOverflowData = [];
-  _bmOverflowOpen = false;
-  closeBmOverflowPanel();
+  _bmMore = [];
+  fitBookmarksBar(bar);
+  barStops().forEach((chip, i) => { chip.tabIndex = i ? -1 : 0; });
+  if (_fmPanels.length) refreshFolderPanels();
+}
 
+function fitBookmarksBar(bar) {
   const items = Array.from(bar.querySelectorAll('.bm-bar-item'));
   if (!items.length) return;
 
@@ -20964,72 +21190,17 @@ function updateBmBarOverflow() {
   const toRemove = items.filter(item => item.offsetLeft + item.offsetWidth > availW).concat(_bmBarRest);
   if (!toRemove.length) return;
 
-  // Capture data before removing from DOM
-  _bmOverflowData = toRemove.map(item => ({
-    url: item.dataset.navUrl || '',
-    folderId: item.dataset.folderId || '',
-    label: item.dataset.label || item.querySelector('.bm-bar-text')?.textContent || '',
-    icon: item.querySelector('.bm-bar-icon')?.src || '',
-    initial: item.querySelector('.bm-bar-fallback')?.textContent || '',
-  }));
+  _bmMore = toRemove.map(bmRowEntry);
   toRemove.forEach(el => el.remove());
 
-  // Inject overflow button
   const btn = document.createElement('button');
   btn.className = 'bm-bar-overflow-btn';
-  btn.title = `${_bmOverflowData.length} more bookmark${_bmOverflowData.length !== 1 ? 's' : ''}`;
-  btn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg><span>${_bmOverflowData.length}</span>`;
+  btn.title = `${_bmMore.length} more bookmark${_bmMore.length !== 1 ? 's' : ''}`;
+  btn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg><span>${_bmMore.length}</span>`;
   btn.style.display = 'flex';
-  btn.onclick = e => { e.stopPropagation(); toggleBmOverflowPanel(btn); };
+  btn.onclick = () => openFolderModal(BM_MORE, btn);
+  btn.onmouseenter = () => bmFolderHoverSwitch(BM_MORE, btn);
   bar.appendChild(btn);
-}
-
-function toggleBmOverflowPanel(btn) {
-  if (_bmOverflowOpen) { closeBmOverflowPanel(); return; }
-  openBmOverflowPanel(btn);
-}
-
-function openBmOverflowPanel(btn) {
-  const panel = document.getElementById('bm-bar-overflow-panel');
-  if (!panel || !_bmOverflowData.length) return;
-  // Render items
-  panel.innerHTML = _bmOverflowData.map(d => {
-    if (d.folderId) {
-      const folderSvg = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-      return `<div class="bm-overflow-item" onclick="const b=document.querySelector('.bm-bar-overflow-btn');closeBmOverflowPanel();openFolderModal(${jsArg(d.folderId)},b)">
-        <span class="bm-overflow-fallback" style="color:var(--accent)">${folderSvg}</span>
-        <span class="bm-overflow-label">${escHtml(d.label)}</span>
-      </div>`;
-    }
-    const img = d.icon ? `<img class="bm-overflow-icon" loading="lazy" src="${escAttr(d.icon)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="bm-overflow-fallback" style="display:none">${escHtml(d.initial)}</span>` : `<span class="bm-overflow-fallback">${escHtml(d.initial)}</span>`;
-    return `<div class="bm-overflow-item" onclick="closeBmOverflowPanel();navigateToUrl(${jsArg(d.url)})">
-      ${img}
-      <span class="bm-overflow-label">${escHtml(d.label)}</span>
-    </div>`;
-  }).join('');
-
-  // Position below the button
-  const r = btn.getBoundingClientRect();
-  panel.style.right = (window.innerWidth - r.right) + 'px';
-  panel.style.left = 'auto';
-  panel.style.top = (r.bottom + 4) + 'px';
-  panel.classList.add('open');
-  btn.classList.add('active');
-  _bmOverflowOpen = true;
-
-  // Expand clip region to cover the panel
-  setChromeOverlayForEl('bookmark-overflow', panel);
-}
-
-function closeBmOverflowPanel() {
-  const panel = document.getElementById('bm-bar-overflow-panel');
-  if (panel) panel.classList.remove('open');
-  const btn = document.querySelector('.bm-bar-overflow-btn');
-  if (btn) btn.classList.remove('active');
-  if (_bmOverflowOpen) {
-    _bmOverflowOpen = false;
-    clearChromeOverlay('bookmark-overflow');
-  }
 }
 
 // ============================================================
@@ -21170,65 +21341,159 @@ function navigateToUrl(url) {
   send('NavigateFromOverlay', {url});
 }
 
-function removeBookmarkByUrl(url) {
-  send('BookmarkRemove', {url});
+/** Clicks as in other browsers: Ctrl for a new tab, Shift for a new window. */
+function openBmPage(e, url) {
+  closeFolderModal();
+  if (e.ctrlKey || e.metaKey) send('OpenInNewTab', {url});
+  else if (e.shiftKey) send('OpenInNewWindow', {url});
+  else navigateToUrl(url);
 }
 
-function bmItemContextMenu(ev, el) {
+const BM_ASK_BEFORE_OPENING = 10;
+function openAllBookmarks(pages, sure) {
+  if (!pages.length) return;
+  if (pages.length > BM_ASK_BEFORE_OPENING && !sure) { openBmDialog({kind: 'open', pages}); return; }
+  closeFolderModal();
+  closeSettings();
+  pages.forEach(b => send('OpenInNewTab', {url: b.url}));
+}
+
+function bmContextMenu(ev, el) {
   ev.preventDefault();
   ev.stopPropagation();
-  const item = el.closest('[data-nav-url]');
-  const url = item?.dataset.navUrl;
-  const bmId = item?.dataset.reorderId;
-  if (!url) return;
-  const bm = bmId ? (state.bookmarks || []).find(b => b.id === bmId) : null;
-  const onBar = !!el.closest('#bookmarks-bar');
-  const items = [
-    { label: 'Open', action: () => navigateToUrl(url) },
-    { label: 'Open in new tab', action: () => {
-      if (el.closest('#folder-modal')) closeFolderModal();
-      send('OpenInNewTab', {url});
-    } },
-    { label: 'Copy URL', action: () => copyToClipboard(url) },
-  ];
-  if (bmId) {
-    items.push({ sep: true });
-    items.push({ label: 'Rename', action: () => openBmEdit(bmId) });
-    if (onBar) {
-      const iconOnly = !!(bm && bm.icon_only);
-      items.push({ label: iconOnly ? 'Show icon and label' : 'Show icon only', action: () => send('BookmarkSetIconOnly', {id: bmId, icon_only: !iconOnly}) });
-    }
-    items.push({ sep: true });
-    (state.bookmark_folders || []).forEach(f => {
-      items.push({ label: 'Move to ' + (f.name || 'folder'), action: () => send('BookmarkMoveToFolder', {bookmark_id: bmId, folder_id: f.id}) });
-    });
-    items.push({ label: 'Move to new folder', action: () => send('BookmarkCreateFolder', {bookmark_id_a: bmId, bookmark_id_b: bmId}) });
+  const entry = bmRowEntry(el), id = entry.id;
+  const inTree = !!el.closest('#bookmarks-list');
+  if (inTree && _bmPicked.size > 1 && _bmPicked.has(id)) {
+    const items = pickedBm(), pages = pickedBmPages();
+    showContextMenu(ev.clientX, ev.clientY, [
+      {label: `Open all (${pages.length})`, disabled: !pages.length, action: () => openAllBookmarks(pages)},
+      {sep: true},
+      {label: 'Move to…', action: () => openBmDialog({kind: 'move', items})},
+      {label: 'New folder with these…', action: () => openBmDialog({kind: 'new', folder: bmParentOf(entry), before: id, items})},
+      {sep: true},
+      {label: `Delete ${items.length} items`, danger: true, action: () => deleteBm(items)},
+    ]);
+    return;
   }
-  items.push({ sep: true });
-  items.push({ label: 'Delete bookmark', danger: true, action: () => bmId ? send('BookmarkRemoveById', {id: bmId}) : send('BookmarkRemove', {url}) });
+  const items = [];
+  if (entry.folder) {
+    const pages = bmChildren(id).filter(e => !e.folder).map(e => bmPage(e.id));
+    items.push(
+      {label: `Open all (${pages.length})`, disabled: !pages.length, action: () => openAllBookmarks(pages)},
+      {sep: true},
+      {label: 'Add this page here', disabled: !/^https?:/.test(activePageUrl()), action: () => addPageToFolder(id)},
+      {label: 'New folder inside…', action: () => openBmDialog({kind: 'new', folder: id})},
+      {label: 'Sort by name', disabled: bmChildren(id).length < 2, action: () => sortBm(id)},
+      {sep: true},
+      {label: 'Rename…', action: () => editBm(entry)},
+    );
+  } else {
+    const bm = bmPage(id);
+    if (!bm) return;
+    items.push(
+      {label: 'Open', action: () => { closeFolderModal(); navigateToUrl(bm.url); }},
+      {label: 'Open in new tab', action: () => { closeFolderModal(); send('OpenInNewTab', {url: bm.url}); }},
+      {label: 'Open in new window', action: () => { closeFolderModal(); send('OpenInNewWindow', {url: bm.url}); }},
+      {label: 'Copy address', action: () => copyToClipboard(bm.url)},
+      {sep: true},
+      {label: 'Edit…', action: () => editBm(entry)},
+    );
+    if (el.closest('#bookmarks-bar')) {
+      items.push({label: bm.icon_only ? 'Show icon and label' : 'Show icon only', action: () => send('BookmarkSetIconOnly', {id, icon_only: !bm.icon_only})});
+    }
+  }
+  items.push({label: 'Move to…', action: () => openBmDialog({kind: 'move', items: [entry]})});
+  if (inTree && !_bmQuery) {
+    const near = bmChildren(bmParentOf(entry)), at = near.findIndex(e => e.id === id);
+    items.push(
+      {label: 'Move up', disabled: at < 1, action: () => shiftBm(entry, -1)},
+      {label: 'Move down', disabled: at === near.length - 1, action: () => shiftBm(entry, 1)},
+    );
+  }
+  if (inTree) items.push({label: 'Select', action: () => { const row = bmRow(id); if (row) pickBm(row); }});
+  if (!inTree) items.push({label: 'New folder…', action: () => openBmDialog({kind: 'new', folder: bmParentOf(entry), before: id})});
+  items.push({sep: true}, {label: 'Delete', danger: true, action: () => deleteBm([entry])});
+  if (!inTree) items.push({sep: true}, {label: 'Manage bookmarks', action: () => {
+    openSettings('bookmarks');
+    if (entry.folder) revealBmFolder(id);
+    else if (bmParentOf(entry)) revealBmFolder(bmParentOf(entry));
+  }});
   showContextMenu(ev.clientX, ev.clientY, items);
 }
 
-function bmFolderContextMenu(ev, el) {
-  ev.preventDefault();
-  ev.stopPropagation();
-  const item = el.closest('[data-folder-id]');
-  const folderId = item?.dataset.folderId;
-  if (!folderId) return;
-  showContextMenu(ev.clientX, ev.clientY, [
-    { label: 'Open folder', action: () => openFolderModal(folderId, item) },
-    { label: 'Rename folder', action: () => renameBookmarkFolder(folderId) },
-    { sep: true },
-    { label: 'Delete folder', danger: true, action: () => deleteFolderById(folderId) },
-  ]);
+function addPageToFolder(folderId) {
+  const tab = activeTab();
+  if (tab) send('BookmarkAddUrl', {url: tab.url, title: tab.title || '', folder_id: folderId});
+}
+
+function bmUndoNotice(message) {
+  window.__neura.mediaNotice(message, 'info', {label: 'Undo', run: () => send('BookmarkUndo')});
+}
+
+function bmMovedNotice(folderId) {
+  bmUndoNotice(`Moved to ${folderId ? `“${(bmFolder(folderId) || {}).name || ''}”` : 'the bookmarks bar'}`);
+}
+
+/** Puts bookmarks and folders into a folder, or on the bar without one. */
+function moveBm(items, folderId, before) {
+  if (!items.length) return;
+  const stays = items.every(e => bmParentOf(e) === (folderId || null));
+  send('BookmarkMoveItems', {items, folder_id: folderId || null, before: before || null});
+  if (!stays) bmMovedNotice(folderId);
+}
+
+/** Moves an entry one place up or down in its folder. */
+function shiftBm(entry, by) {
+  const folder = bmParentOf(entry);
+  const near = bmChildren(folder);
+  const at = near.findIndex(e => e.id === entry.id);
+  const to = at + by;
+  if (at < 0 || to < 0 || to >= near.length) return;
+  const before = near[by < 0 ? to : to + 1];
+  moveBm([entry], folder, before && before.id);
+}
+
+/** Folders first, then bookmarks, both by name. Once, as in other browsers: new ones are not sorted in. */
+function sortBm(folderId) {
+  const name = e => e.folder ? bmFolder(e.id).name : bmPage(e.id).title || bmPage(e.id).url;
+  const order = new Intl.Collator(undefined, {numeric: true, sensitivity: 'base'});
+  const items = bmChildren(folderId).sort((a, b) => b.folder - a.folder || order.compare(name(a), name(b)));
+  moveBm(items, folderId, null);
+  bmUndoNotice('Sorted by name');
+}
+
+function deleteBm(items) {
+  // Another device may have deleted some of them.
+  items = items.filter(e => e.folder ? bmFolder(e.id) : bmPage(e.id));
+  if (!items.length) return;
+  const folders = items.filter(e => e.folder);
+  const pages = new Set(items.filter(e => !e.folder).map(e => e.id));
+  folders.forEach(e => bmPagesInside(e.id).forEach(b => pages.add(b.id)));
+  const count = `${pages.size} bookmark${pages.size === 1 ? '' : 's'}`;
+  let what = pages.size ? `Deleted ${count}` : 'Deleted';
+  if (items.length === 1 && folders.length) {
+    what = `Deleted “${bmFolder(items[0].id).name}”` + (pages.size ? ` with ${count}` : '');
+  } else if (folders.length) {
+    const some = `${folders.length} folder${folders.length === 1 ? '' : 's'}`;
+    what = pages.size ? `Deleted ${some} and ${count}` : `Deleted ${some}`;
+  } else if (items.length === 1) what = 'Bookmark deleted';
+  send('BookmarkRemoveItems', {items});
+  clearBmPicks();
+  bmUndoNotice(what);
+}
+
+function editBm(entry) {
+  openBmDialog({kind: entry.folder ? 'folder' : 'page', id: entry.id});
 }
 
 // ============================================================
 // BOOKMARK FOLDERS
 // ============================================================
-let _activeFolderId = null;
-let _fmOrigName = '';
-let _activeFolderAnchor = null;
+/** Stands for "what does not fit on the bar" where a folder id is expected. */
+const BM_MORE = '~more';
+/** The open popups from the bar inwards: {id, anchor, el, owner}. Each has its own clip. */
+let _fmPanels = [];
+let _fmHoverTimer = 0;
 
 // Logos of the browsers to import from, used only to name them. Sources: assets/licenses/browser-logos.txt.
 // Shown as pictures, because their gradients share ids.
@@ -21385,166 +21650,417 @@ function bookmarksImported(kind, message, added) {
 }
 
 function newBookmarkFolder() {
-  send('BookmarkNewFolder');
+  const row = bmRow(_bmFocus);
+  const inOpen = row && row.dataset.folderId && _bmOpen.has(_bmFocus) ? _bmFocus : row && row.dataset.parent;
+  openBmDialog({kind: 'new', folder: _bmQuery ? null : inOpen || null});
 }
 
-let _bmEditId = null;
-let _folderEditId = null;
-function openBmEdit(bmId) {
-  const bm = (state.bookmarks || []).find(b => b.id === bmId);
-  if (!bm) return;
-  _bmEditId = bmId;
-  _folderEditId = null;
-  const inp = document.getElementById('bm-edit-name');
-  inp.placeholder = 'Bookmark name';
-  inp.value = bm.title || bm.url;
-  document.getElementById('bm-edit-backdrop').classList.add('open');
-  document.getElementById('bm-edit-modal').classList.add('open');
+/** What the dialog is for:
+ *  {kind:'page'|'folder', id}, {kind:'new', folder, before, items}, {kind:'move', items} or
+ *  {kind:'open', pages}. */
+let _bmDialog = null;
+const BM_NEW_FOLDER = '~new';
+function openBmDialog(dialog) {
+  const el = name => document.getElementById('bm-edit-' + name);
+  const show = (name, on) => { el(name).hidden = !on; };
+  const item = dialog.kind === 'page' ? bmPage(dialog.id) : dialog.kind === 'folder' ? bmFolder(dialog.id) : null;
+  if (!item && (dialog.kind === 'page' || dialog.kind === 'folder')) return;
+  _bmDialog = dialog;
+  const asks = dialog.kind === 'open';
+  const moving = item ? [{id: item.id, folder: dialog.kind === 'folder'}] : dialog.items || [];
+  dialog.moving = moving;
+  dialog.from = dialog.kind === 'new' ? dialog.folder || null : moving.length ? bmParentOf(moving[0]) : null;
+  el('title').textContent = {page: 'Edit bookmark', folder: 'Edit folder', new: 'New folder', move: 'Move to', open: 'Open all bookmarks?'}[dialog.kind];
+  el('save').textContent = {new: 'Create', move: 'Move', open: 'Open all'}[dialog.kind] || 'Save';
+  el('text').textContent = asks ? `This opens ${dialog.pages.length} tabs at once and may slow down your computer.` : '';
+  show('text', asks);
+  show('name-row', !asks && dialog.kind !== 'move');
+  show('url-row', dialog.kind === 'page');
+  show('folder-row', !asks);
+  show('error', false);
+  el('name').value = item ? item.name || item.title || item.url : 'New folder';
+  el('url').value = dialog.kind === 'page' ? item.url : '';
+  el('new').value = 'New folder';
+  // A folder cannot go into itself.
+  const closed = new Set(moving.filter(e => e.folder).flatMap(e => [...bmFoldersInside(e.id)]));
+  const options = [new Option('Bookmarks bar', '')];
+  const add = (id, depth) => bmChildren(id).forEach(e => {
+    if (!e.folder || closed.has(e.id) || depth > 64) return;
+    options.push(new Option('\u00a0'.repeat(depth * 4) + bmFolder(e.id).name, e.id));
+    add(e.id, depth + 1);
+  });
+  add(null, 1);
+  if (dialog.kind !== 'new') options.push(new Option('New folder…', BM_NEW_FOLDER));
+  el('folder').replaceChildren(...options);
+  el('folder').value = dialog.from || '';
+  syncBmEditFolder();
+  el('backdrop').classList.add('open');
+  el('modal').classList.add('open');
   setChromeOverlay('bookmark-edit', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
-  setTimeout(() => { inp.focus(); inp.select(); }, 80);
+  setTimeout(() => {
+    if (el('modal').contains(document.activeElement)) return;
+    const first = asks ? el('save') : dialog.kind === 'move' ? el('folder') : el('name');
+    first.focus();
+    if (first.select) first.select();
+  }, 80);
 }
 
-function openFolderEdit(folderId) {
-  const folder = (state.bookmark_folders || []).find(f => f.id === folderId);
-  if (!folder) return;
-  _bmEditId = null;
-  _folderEditId = folderId;
-  const inp = document.getElementById('bm-edit-name');
-  inp.placeholder = 'Folder name';
-  inp.value = folder.name || '';
-  document.getElementById('bm-edit-backdrop').classList.add('open');
-  document.getElementById('bm-edit-modal').classList.add('open');
-  setChromeOverlay('bookmark-edit', {x:0, y:0, width:window.innerWidth, height:window.innerHeight});
-  setTimeout(() => { inp.focus(); inp.select(); }, 80);
+function bmEditKey(e) {
+  if (e.key === 'Enter' && e.target.matches('input')) {
+    e.preventDefault();
+    saveBmEdit();
+  } else if (e.key === 'Tab') {
+    // Goes round inside the window.
+    const stops = [...e.currentTarget.querySelectorAll('input,select,button')].filter(el => el.offsetParent);
+    const at = stops.indexOf(document.activeElement) + (e.shiftKey ? -1 : 1);
+    e.preventDefault();
+    stops[(at + stops.length) % stops.length].focus();
+  }
+}
+
+function syncBmEditFolder() {
+  const making = document.getElementById('bm-edit-folder').value === BM_NEW_FOLDER;
+  const row = document.getElementById('bm-edit-new-row');
+  row.hidden = !making;
+  if (making) document.getElementById('bm-edit-new').select();
 }
 
 function closeBmEdit() {
-  _bmEditId = null;
-  _folderEditId = null;
+  if (!_bmDialog) return;
+  _bmDialog = null;
   document.getElementById('bm-edit-backdrop').classList.remove('open');
   document.getElementById('bm-edit-modal').classList.remove('open');
-  if (_activeFolderId) syncFolderModalClip();
+  syncFolderPanelClips();
   clearChromeOverlay('bookmark-edit');
+  const row = bmRow(_bmFocus);
+  if (row && document.getElementById('settings-overlay').classList.contains('open')) row.focus();
+}
+
+/** The full address of a web page, or null. */
+function bmAddress(text) {
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : 'https://' + text);
+    return /^https?:$/.test(url.protocol) ? url.href : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function saveBmEdit() {
-  const name = document.getElementById('bm-edit-name').value.trim();
-  if (_bmEditId && name) send('BookmarkRename', {id: _bmEditId, title: name});
-  if (_folderEditId && name) send('BookmarkFolderRename', {folder_id: _folderEditId, name});
+  const dialog = _bmDialog;
+  if (!dialog) return;
+  const value = name => document.getElementById('bm-edit-' + name).value.trim();
+  const refuse = (message, name) => {
+    const error = document.getElementById('bm-edit-error');
+    error.textContent = message;
+    error.hidden = false;
+    document.getElementById('bm-edit-' + name).focus();
+  };
+  if (dialog.kind === 'open') {
+    closeBmEdit();
+    openAllBookmarks(dialog.pages, true);
+    return;
+  }
+  const page = dialog.kind === 'page' && bmPage(dialog.id);
+  const edited = dialog.kind === 'folder' && bmFolder(dialog.id);
+  if (dialog.id && !page && !edited) {
+    closeBmEdit();
+    window.__neura.mediaNotice('This was changed or deleted on another device.', 'error');
+    return;
+  }
+  // Everything is checked first, so a mistake saves nothing.
+  const name = value('name'), folder = value('folder');
+  const making = folder === BM_NEW_FOLDER;
+  if (dialog.kind !== 'move' && !name) { refuse('Type a name.', 'name'); return; }
+  if (making && !value('new')) { refuse('Type a name.', 'new'); return; }
+  let url = value('url');
+  if (page && url !== page.url) {
+    url = bmAddress(url);
+    if (!url) { refuse('That is not the address of a web page.', 'url'); return; }
+    if ((state.bookmarks || []).some(b => b.id !== page.id && b.url === url)) { refuse('That page is already bookmarked.', 'url'); return; }
+  }
+  const moves = !making && dialog.moving.some(e => bmParentOf(e) !== (folder || null));
+  // Before the move, which gives the folder another id.
+  if (edited && name !== edited.name) send('BookmarkFolderRename', {folder_id: dialog.id, name});
+  if (dialog.kind === 'new') {
+    const before = folder === (dialog.from || '') ? dialog.before || null : null;
+    send('BookmarkNewFolder', {name, folder_id: folder || null, before, items: dialog.moving});
+    if (folder) _bmOpen.add(folder);
+  } else if (making) {
+    send('BookmarkNewFolder', {name: value('new'), folder_id: dialog.from, items: dialog.moving});
+  } else if (moves && !page) moveBm(dialog.moving, folder, null);
+  if (page && (moves || name !== (page.title || page.url) || url !== page.url)) {
+    send('BookmarkEdit', {id: page.id, title: name, url, folder: moves ? folder : null});
+    if (moves) bmMovedNotice(folder);
+  }
+  clearBmPicks();
   closeBmEdit();
 }
 
-function folderAnchor(folderId, anchor) {
-  if (anchor && anchor.getBoundingClientRect) {
-    const r = anchor.getBoundingClientRect();
-    if (r.width > 0 && r.height > 0) return anchor;
-  }
-  const id = String(folderId || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const nodes = [...document.querySelectorAll(`[data-folder-id="${id}"]`)].filter(el => {
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  });
-  const settingsOpen = document.getElementById('settings-overlay')?.classList.contains('open');
-  if (settingsOpen) {
-    const inSettings = nodes.find(el => el.closest('#bookmarks-list'));
-    if (inSettings) return inSettings;
-  }
-  return nodes.find(el => el.closest('#bookmarks-bar')) || nodes[0] || null;
+function syncFolderPanelClips() {
+  _fmPanels.forEach(p => setChromeOverlayForEl(p.owner, p.el));
 }
 
-function syncFolderModalClip() {
-  const modal = document.getElementById('folder-modal');
-  if (!modal || !modal.classList.contains('open')) return;
-  setChromeOverlayForEl('bookmark-folder', modal);
+/** Opens a folder of the bar below its chip, or closes it when it is open. */
+function openFolderModal(folderId, anchor) {
+  if (_fmPanels.length && _fmPanels[0].id === folderId) { closeFolderModal(); return; }
+  openFolderPanel(0, folderId, anchor);
 }
 
-function placeFolderModal(anchor) {
-  const modal = document.getElementById('folder-modal');
-  if (!modal || !modal.classList.contains('open')) return;
-  modal.style.visibility = 'hidden';
-  modal.style.left = '0px';
-  modal.style.top = '0px';
-  const gap = 6;
-  const r = anchor ? anchor.getBoundingClientRect() : null;
-  const w = modal.offsetWidth || 320;
-  const h = Math.min(modal.offsetHeight || 260, window.innerHeight - 16);
-  let left = r ? r.left : 16;
-  let top = r ? r.bottom + gap : 64;
-  left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - w - 8));
-  if (top + h > window.innerHeight - 8 && r) top = r.top - h - gap;
-  top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - h - 8));
-  modal.style.left = left + 'px';
-  modal.style.top = top + 'px';
-  modal.style.visibility = '';
-}
-
-function openFolderModal(folderId, anchor, rename, toggle) {
-  const folder = (state.bookmark_folders || []).find(f => f.id === folderId);
-  if (!folder) return;
-  const modal = document.getElementById('folder-modal');
-  if (toggle && !rename && _activeFolderId === folderId && modal.classList.contains('open')) {
-    closeFolderModal();
-    return;
-  }
-  _activeFolderId = folderId;
-  _activeFolderAnchor = folderAnchor(folderId, anchor);
-  _fmOrigName = folder.name;
-  renderFolderModalBody(folderId);
-  modal.classList.add('open');
-  placeFolderModal(_activeFolderAnchor);
-  syncFolderModalClip();
-  requestAnimationFrame(() => { placeFolderModal(_activeFolderAnchor); syncFolderModalClip(); });
-  if (rename) setTimeout(() => openFolderEdit(folderId), 40);
-}
-
-function openFolderModalAndRename(folderId, anchor) {
-  openFolderModal(folderId, anchor, true);
-}
-
-// Hover-switch: once a folder modal is open (the user clicked a folder), moving the cursor onto
-// another bar folder chip swaps the open folder to that one. The session ends when the modal
-// closes (e.g. clicking outside). Does nothing if no folder modal is currently open.
+/** While a folder is open, pointing at another one on the bar opens that one instead. */
 function bmFolderHoverSwitch(folderId, el) {
-  if (!_activeFolderId || _activeFolderId === folderId) return;
-  const modal = document.getElementById('folder-modal');
-  if (!modal || !modal.classList.contains('open')) return;
-  openFolderModal(folderId, el, false, false);
+  if (_fmPanels.length && _fmPanels[0].id !== folderId && !dragKind) openFolderPanel(0, folderId, el);
 }
 
-function renameBookmarkFolder(folderId) {
-  openFolderEdit(folderId);
+function openFolderPanel(level, id, anchor) {
+  const old = _fmPanels[level];
+  // The browser needs the dragged row until the drag ends, so that popup is left alone.
+  closeFolderPanels(old && old.el.querySelector('.dragging-url') ? level : level + 1);
+  let panel = _fmPanels[level];
+  if (!panel) {
+    const el = document.createElement('div');
+    el.className = 'folder-panel';
+    el.setAttribute('role', 'menu');
+    el.innerHTML = '<div class="fm-body"></div>';
+    el.addEventListener('mouseover', e => folderPanelHover(e, level));
+    setupBmDrop(el);
+    document.body.appendChild(el);
+    panel = {el, owner: 'bookmark-folder-' + level};
+    GLASS_BLUR_OWNERS.add(panel.owner);
+    _fmPanels.push(panel);
+  }
+  panel.id = id;
+  panel.anchor = anchor;
+  panel.drawn = '';
+  refreshFolderPanels();
+}
+
+function closeFolderPanels(from) {
+  clearTimeout(_fmHoverTimer);
+  _fmPanels.splice(from).forEach(({el, owner}) => {
+    clearChromeOverlay(owner);
+    if (el.querySelector('.dragging-url')) el.style.display = 'none';
+    else el.remove();
+  });
+  markOpenFolders();
 }
 
 function closeFolderModal() {
-  _activeFolderId = null;
-  _activeFolderAnchor = null;
-  document.getElementById('folder-modal').classList.remove('open');
-  clearChromeOverlay('bookmark-folder');
+  if (_fmPanels.length) closeFolderPanels(0);
 }
 
-function renderFolderModalBody(folderId) {
-  const body = document.getElementById('fm-body');
-  if (!body) return;
-  const bms = (state.bookmarks || []).filter(b => b.folder_id === folderId);
-  if (!bms.length) {
-    body.innerHTML = '<div class="fm-empty">No bookmarks in this folder</div>';
-    return;
+/** Draws and places the open popups again. Closes those whose folder is gone or went elsewhere. */
+function refreshFolderPanels() {
+  for (let level = 0; level < _fmPanels.length; level++) {
+    const panel = _fmPanels[level];
+    const around = level ? _fmPanels[level - 1].id : null;
+    const there = panel.id === BM_MORE ? _bmMore.length
+      : bmFolder(panel.id) && (!level || bmChildren(around).some(e => e.id === panel.id));
+    if (!there) { closeFolderPanels(level); break; }
+    const drawn = bmChildren(panel.id).map(e => folderPanelRow(e, panel.id)).join('') || '<div class="fm-empty">This folder is empty</div>';
+    if (panel.drawn !== drawn && !panel.el.querySelector('.dragging-url')) {
+      panel.el.firstElementChild.innerHTML = panel.drawn = drawn;
+      panel.el.dataset.folder = panel.id === BM_MORE ? '' : panel.id;
+    }
+    placeFolderPanel(panel, level);
   }
-  body.innerHTML = bms.map(b => {
-    const icon = bookmarkIconUrl(b.url, b.favicon);
-    const img = icon ? `<img style="width:14px;height:14px;border-radius:3px;flex-shrink:0" src="${escAttr(icon)}" alt="" onerror="this.style.display='none'">` : '';
-    return `<div class="fm-item" draggable="true" data-reorder-id="${escAttr(b.id)}" data-folder-source="${escAttr(folderId)}" data-nav-url="${escAttr(b.url)}" onclick="closeFolderModal();navigateToUrl(${jsArg(b.url)})" oncontextmenu="bmItemContextMenu(event,this)">
-      ${img}
-      <div class="fm-item-info">
-        <div class="fm-item-title">${escHtml(b.title || b.url)}</div>
-        <div class="fm-item-url">${escHtml(b.url)}</div>
-      </div>
-    </div>`;
-  }).join('');
+  markOpenFolders();
+  syncFolderPanelClips();
 }
 
-function deleteFolderById(folderId) {
-  send('BookmarkFolderDelete', {folder_id: folderId});
+function folderPanelRow(e, parent) {
+  const item = e.folder ? bmFolder(e.id) : bmPage(e.id);
+  if (!item) return '';
+  const title = e.folder ? item.name : item.title || item.url;
+  const common = `role="menuitem" tabindex="-1" draggable="true" data-bm-id="${escAttr(e.id)}" data-parent="${escAttr(parent === BM_MORE ? '' : parent)}" data-label="${escAttr(title)}" oncontextmenu="bmContextMenu(event,this)"`;
+  const info = `<div class="fm-item-info"><div class="fm-item-title">${escHtml(title)}</div></div>`;
+  if (e.folder) {
+    return `<div class="fm-item bm-row" ${common} aria-haspopup="true" data-folder-id="${escAttr(e.id)}" onclick="openFolderRow(this)">${BM_FOLDER_SVG}${info}${BM_CHEVRON_SVG}</div>`;
+  }
+  const icon = bookmarkIconUrl(item.url, item.favicon);
+  const img = icon
+    ? `<img width="15" height="15" src="${escAttr(icon)}" alt="" loading="lazy" onerror="bmIconFailed(this)">`
+    : `<span class="bm-list-fallback">${escHtml(siteInitial(title))}</span>`;
+  return `<div class="fm-item bm-row" ${common} title="${escAttr(title + '\n' + item.url)}" data-reorder-id="${escAttr(e.id)}" data-nav-url="${escAttr(item.url)}" onclick="openBmPage(event,${jsArg(item.url)})">${img}${info}</div>`;
+}
+
+function placeFolderPanel(panel, level) {
+  const el = panel.el;
+  if (!panel.anchor || !panel.anchor.isConnected) {
+    const box = level ? _fmPanels[level - 1].el : document.getElementById('bookmarks-bar');
+    panel.anchor = box.querySelector(`[data-folder-id="${CSS.escape(panel.id)}"]`) || box.querySelector('.bm-bar-overflow-btn') || null;
+  }
+  // The bar is being drawn: it stays where it is.
+  if (!panel.anchor) return;
+  const r = panel.anchor.getBoundingClientRect();
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let left = r.left, top = r.bottom + 6;
+  if (level) {
+    const side = _fmPanels[level - 1].el.getBoundingClientRect();
+    left = side.right + 2;
+    if (left + w > window.innerWidth - 8 && side.left - w - 2 >= 8) left = side.left - w - 2;
+    top = r.top - 5;
+  } else if (top + h > window.innerHeight - 8 && r.top - h - 6 >= 8) top = r.top - h - 6;
+  el.style.left = Math.max(8, Math.min(left, window.innerWidth - w - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(top, window.innerHeight - h - 8)) + 'px';
+}
+
+/** Marks the row or chip that each open popup belongs to. */
+function markOpenFolders() {
+  const open = new Set(_fmPanels.map(p => p.id));
+  document.querySelectorAll('.folder-panel [data-folder-id]').forEach(row => {
+    const on = open.has(row.dataset.folderId);
+    row.classList.toggle('open', on);
+    row.setAttribute('aria-expanded', String(on));
+  });
+  const more = document.querySelector('.bm-bar-overflow-btn');
+  if (more) more.classList.toggle('active', open.has(BM_MORE));
+}
+
+function openFolderRow(row) {
+  const level = _fmPanels.findIndex(p => p.el.contains(row));
+  if (level < 0) return;
+  const next = _fmPanels[level + 1];
+  if (!next || next.id !== row.dataset.folderId) openFolderPanel(level + 1, row.dataset.folderId, row);
+}
+
+/** Waits a moment, so that the pointer can cross other rows on its way into the next popup. */
+function folderPanelHover(e, level) {
+  clearTimeout(_fmHoverTimer);
+  const row = e.target.closest('.fm-item');
+  if (!row || dragKind || _ctxOverlayActive) return;
+  _fmHoverTimer = setTimeout(() => {
+    if (!row.isConnected || _ctxOverlayActive) return;
+    if (row.dataset.folderId) openFolderRow(row);
+    else closeFolderPanels(level + 1);
+  }, 200);
+}
+
+document.addEventListener('keydown', e => {
+  if (!_fmPanels.length || _bmDialog || _ctxOverlayActive || e.ctrlKey || e.altKey || e.metaKey || dropTargetEditable(e.target)) return;
+  const focus = document.activeElement;
+  let level = _fmPanels.findIndex(p => p.el.contains(focus));
+  if (level < 0 && focus !== document.body && !focus.closest('#bookmarks-bar')) return;
+  if (level < 0) level = _fmPanels.length - 1;
+  const rows = [..._fmPanels[level].el.querySelectorAll('.fm-item')];
+  const at = rows.indexOf(document.activeElement), row = rows[at];
+  const go = to => rows.length && rows[(to + rows.length) % rows.length].focus();
+  if (e.key === 'ArrowDown') go(at + 1);
+  else if (e.key === 'ArrowUp') go(at < 0 ? -1 : at - 1);
+  else if (e.key === 'Home') go(0);
+  else if (e.key === 'End') go(-1);
+  else if ((e.key === 'ArrowRight' || e.key === 'Enter') && row && row.dataset.folderId) {
+    openFolderRow(row);
+    const first = _fmPanels[level + 1] && _fmPanels[level + 1].el.querySelector('.fm-item');
+    if (first) first.focus();
+  } else if (e.key === 'ArrowLeft' && level) {
+    const anchor = _fmPanels[level].anchor;
+    closeFolderPanels(level);
+    if (anchor) anchor.focus();
+  } else if (e.key === 'Enter' && row) row.click();
+  else if (e.key === 'F2' && row) editBm(bmRowEntry(row));
+  else if (e.key === 'Delete' && row) deleteBm([bmRowEntry(row)]);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+
+// ── Dragging in folder popups and in the tree ────────────────────────────────
+/** What is dragged: the whole selection when the drag began on part of it. */
+function bmDragItems() {
+  if (!bmDragging()) return [];
+  if (dragPicked) return pickedBm();
+  return [{id: dragId, folder: dragKind === 'folder'}];
+}
+
+/** A folder cannot go into itself or into one of its own. */
+function bmMayDrop(folderId) {
+  return !folderId || !bmDragItems().some(e => e.folder && bmFoldersInside(e.id).has(folderId));
+}
+
+/** Where a drop would go: {folder, before}, the row to mark, and `mark`: into, ahead or after. */
+function bmDropAt(e, box) {
+  const row = e.target.closest('.bm-row');
+  const searching = box.id === 'bookmarks-list' && _bmQuery;
+  if (!row) {
+    if (searching) return null;
+    const rows = box.querySelectorAll('.bm-row');
+    return {folder: box.dataset.folder || null, before: null, row: rows[rows.length - 1], mark: 'after'};
+  }
+  const id = row.dataset.bmId, parent = row.dataset.parent || null;
+  const r = row.getBoundingClientRect();
+  const y = (e.clientY - r.top) / r.height;
+  if (row.dataset.folderId && (searching || (y > .25 && y < .75))) return {folder: id, before: null, row, mark: 'into'};
+  if (searching) return null;
+  if (y < .5) return {folder: parent, before: id, row, mark: 'ahead'};
+  if (row.getAttribute('role') === 'treeitem' && row.getAttribute('aria-expanded') === 'true') {
+    const first = bmChildren(id)[0];
+    return {folder: id, before: first ? first.id : null, row, mark: 'after'};
+  }
+  const near = bmChildren(parent);
+  const next = near[near.findIndex(x => x.id === id) + 1];
+  return {folder: parent, before: next ? next.id : null, row, mark: 'after'};
+}
+
+function clearBmDrop() {
+  document.querySelectorAll('.bm-row').forEach(row => row.classList.remove('dz-line', 'dz-line-end', 'bm-folder-target'));
+}
+
+let _bmSpringTimer = 0, _bmSpringRow = null;
+/** Opens a folder when something is held over it, so a drop can go further in. */
+function bmSpring(row) {
+  if (row === _bmSpringRow) return;
+  clearTimeout(_bmSpringTimer);
+  _bmSpringRow = row;
+  if (!row) return;
+  _bmSpringTimer = setTimeout(() => {
+    if (!row.isConnected) return;
+    const id = row.dataset.folderId;
+    if (row.closest('#bookmarks-list')) {
+      if (_bmQuery || _bmOpen.has(id)) return;
+      _bmOpen.add(id);
+      // Not drawn anew: that would take the dragged row away.
+      row.setAttribute('aria-expanded', 'true');
+      row.insertAdjacentHTML('afterend', bmTreeRows(id, +row.getAttribute('aria-level')));
+      row.parentElement._drawn = '';
+    } else if (row.closest('.folder-panel')) openFolderRow(row);
+    else if (!_fmPanels.length || _fmPanels[0].id !== (id || BM_MORE)) openFolderPanel(0, id || BM_MORE, row);
+  }, 550);
+}
+
+function setupBmDrop(box) {
+  box.addEventListener('dragover', e => {
+    if (!bmDragging() && !dropHasLink(e.dataTransfer)) return;
+    e.stopPropagation();
+    clearBmDrop();
+    const at = bmDropAt(e, box);
+    if (!at || !bmMayDrop(at.folder)) { bmSpring(null); return; }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = bmDragging() ? 'move' : 'copy';
+    if (at.row) at.row.classList.add({into: 'bm-folder-target', ahead: 'dz-line', after: 'dz-line-end'}[at.mark]);
+    bmSpring(at.mark === 'into' ? at.row : null);
+  });
+  box.addEventListener('dragleave', e => {
+    if (box.contains(e.relatedTarget)) return;
+    clearBmDrop();
+    bmSpring(null);
+  });
+  box.addEventListener('drop', e => {
+    if (!bmDragging() && !dropHasLink(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearBmDrop();
+    bmSpring(null);
+    const at = bmDropAt(e, box);
+    if (!at || !bmMayDrop(at.folder)) return;
+    if (bmDragging()) {
+      moveBm(bmDragItems(), at.folder, at.before);
+      if (dragPicked) clearBmPicks();
+      return;
+    }
+    const url = extractDropUrl(e.dataTransfer);
+    if (url) send('BookmarkAddUrl', {url, title: dragTitle || '', folder_id: at.folder, before_id: at.before});
+  });
 }
 
 let _bmFolderDropTimer = null;
@@ -21568,19 +22084,15 @@ function _showMergeHint(target, text) {
   hint.classList.add('show');
   const r = target.getBoundingClientRect();
   hint.style.left = (r.left + r.width / 2) + 'px';
-  if (target.closest('#bookmarks-bar')) {
-    hint.style.top = (r.top - 4) + 'px';
-    hint.style.transform = 'translate(-50%,-100%)';
-  } else {
-    hint.style.top = (r.bottom + 8) + 'px';
-    hint.style.transform = 'translateX(-50%)';
-  }
+  hint.style.top = (r.top - 4) + 'px';
+  hint.style.transform = 'translate(-50%,-100%)';
 }
 
 function _clearFolderTarget() {
   document.querySelectorAll('.bm-folder-target,.bm-merge-pending,.bm-merge-armed')
     .forEach(el => el.classList.remove('bm-folder-target','bm-merge-pending','bm-merge-armed'));
   if (_bmFolderDropTimer) { clearTimeout(_bmFolderDropTimer); _bmFolderDropTimer = null; }
+  bmSpring(null);
   _bmMergeTarget = null;
   _bmMergeArmed = false;
   const hint = document.getElementById('bm-merge-hint');
@@ -21594,51 +22106,60 @@ function _setExternalFolderTarget(target) {
   _clearExternalFolderTarget();
   _externalFolderTarget = target;
   target.classList.add('bm-folder-target');
+  bmSpring(target);
   _showMergeHint(target, 'Drop to add to folder');
 }
 function _clearExternalFolderTarget() {
   if (!_externalFolderTarget) return;
   _externalFolderTarget.classList.remove('bm-folder-target');
+  bmSpring(null);
   _externalFolderTarget = null;
   const hint = document.getElementById('bm-merge-hint');
   if (hint) hint.classList.remove('show');
 }
 
-function _clearDzLines(el) {
-  const box = el.closest('#bookmarks-bar,#bookmarks-list');
-  if (box) box.querySelectorAll('.dz-line,.dz-line-end').forEach(e => e.classList.remove('dz-line','dz-line-end'));
+/** Whether the pointer is on the middle half of an entry of the bar. Its ends are for the order. */
+function _bmMiddle(e, target) {
+  const rect = target.getBoundingClientRect();
+  const rel = (e.clientX - rect.left) / rect.width;
+  return rel >= .25 && rel <= .75;
 }
 
 function _bmDragOver(e) {
-  if (dragKind !== 'bookmark') return;
+  const more = e.target.closest('.bm-bar-overflow-btn');
+  if (more && (bmDragging() || dropHasLink(e.dataTransfer))) {
+    if (_bmMergeTarget) _clearFolderTarget();
+    bmSpring(more);
+    return;
+  }
+  if (!bmDragging()) {
+    if (_bmSpringRow && !_bmSpringRow.dataset.folderId) bmSpring(null);
+    return;
+  }
   const target = e.target.closest('[data-folder-id],[data-reorder-id]');
   if (!target) { _clearFolderTarget(); return; }
 
   if (target.dataset.folderId) {
+    if (!_bmMiddle(e, target) || !bmMayDrop(target.dataset.folderId)) { _clearFolderTarget(); return; }
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
-    _clearDzLines(target);
+    resetBookmarkDragPreview();
     if (_bmMergeTarget === target) return;
     _clearFolderTarget();
     _bmMergeTarget = target;
     target.classList.add('bm-folder-target');
     _showMergeHint(target, 'Drop to add to folder');
+    bmSpring(target);
     return;
   }
 
   const id = target.dataset.reorderId;
-  if (!id || id === dragId) { _clearFolderTarget(); return; }
-
-  const onBar = !!target.closest('#bookmarks-bar');
-  const rect = target.getBoundingClientRect();
-  const rel = onBar ? (e.clientX - rect.left) / rect.width : (e.clientY - rect.top) / rect.height;
-  if (rel < 0.25 || rel > 0.75) { _clearFolderTarget(); return; }
+  if (!id || id === dragId || dragKind === 'folder' || !_bmMiddle(e, target)) { _clearFolderTarget(); return; }
 
   e.preventDefault();
   e.stopPropagation();
   e.dataTransfer.dropEffect = 'move';
-  _clearDzLines(target);
   if (_bmMergeTarget === target) return;
 
   _clearFolderTarget();
@@ -21661,14 +22182,14 @@ function _bmDragLeave(e) {
 function _bmDrop(e) {
   const folderTarget = (_bmMergeTarget && _bmMergeTarget.dataset.folderId) ? _bmMergeTarget : null;
   const armedTarget = _bmMergeArmed ? _bmMergeTarget : null;
-  if (!folderTarget && !armedTarget) { _clearFolderTarget(); return; }
+  if (!_bmMergeTarget) { _clearFolderTarget(); return; }
   e.preventDefault();
   e.stopPropagation();
   if (folderTarget && dragId) {
-    send('BookmarkMoveToFolder', {bookmark_id: dragId, folder_id: folderTarget.dataset.folderId});
+    moveBm(bmDragItems(), folderTarget.dataset.folderId, null);
   } else if (armedTarget && dragId) {
-    const targetId = armedTarget.dataset.reorderId;
-    if (targetId && targetId !== dragId) send('BookmarkCreateFolder', {bookmark_id_a: dragId, bookmark_id_b: targetId});
+    const id = armedTarget.dataset.reorderId;
+    if (id && id !== dragId) openBmDialog({kind: 'new', folder: null, before: id, items: [{id, folder: false}, ...bmDragItems()]});
   }
   _clearFolderTarget();
 }
@@ -21944,20 +22465,6 @@ function handleDelegatedListClick(e) {
     e.preventDefault();
     e.stopPropagation();
     send('OpenFile', {path: dlFile.dataset.dlFilePath});
-    return;
-  }
-  const removeBookmark = e.target.closest('[data-remove-bookmark-url]');
-  if (removeBookmark) {
-    e.preventDefault();
-    e.stopPropagation();
-    removeBookmarkByUrl(removeBookmark.dataset.removeBookmarkUrl);
-    return;
-  }
-  const removeBookmarkById = e.target.closest('[data-remove-bookmark-id]');
-  if (removeBookmarkById) {
-    e.preventDefault();
-    e.stopPropagation();
-    send('BookmarkRemoveById', {id: removeBookmarkById.dataset.removeBookmarkId});
     return;
   }
   const unblockAiSite = e.target.closest('[data-unblock-ai-site]');
@@ -22434,7 +22941,7 @@ function _hideCtxMenu() {
     positionWsSwitcher();
     return;
   }
-  if (_activeFolderId) { syncFolderModalClip(); return; }
+  if (_fmPanels.length) { syncFolderPanelClips(); return; }
   const panel = activeSuggestionTarget
     ? document.getElementById(activeSuggestionTarget === 'newtab' ? 'newtab-suggestions' : 'url-suggestions')
     : null;
@@ -22483,12 +22990,22 @@ document.addEventListener('click', handleDelegatedListClick);
 // ============================================================
 // TOAST
 // ============================================================
-function toast(msg, type='info') {
+const TOAST_MS = 3500, TOAST_ACTION_MS = 8000;
+/** `action` is {label, run}: a button in the message, such as Undo. Only the newest one stays. */
+function toast(msg, type='info', action=null) {
   const el = document.createElement('div');
   el.className = `toast ${type}`;
   el.textContent = msg;
-  document.getElementById('toast-container').appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  const container = document.getElementById('toast-container');
+  if (action) {
+    container.querySelectorAll('button').forEach(button => button.parentElement.remove());
+    const button = document.createElement('button');
+    button.textContent = action.label;
+    button.onclick = () => { el.remove(); clearChromeOverlay('media-notice'); action.run(); };
+    el.appendChild(button);
+  }
+  container.appendChild(el);
+  setTimeout(() => el.remove(), action ? TOAST_ACTION_MS : TOAST_MS);
 }
 
 let restartPending = false;
@@ -22805,6 +23322,7 @@ document.addEventListener('keydown', e => {
   else if (ctrl && key === 'k') { e.preventDefault(); openTabSearch(); }
   else if (ctrl && key === 'f') { e.preventDefault(); openFindBar(); }
   else if (ctrl && key === 'h') { e.preventDefault(); openSettings('history'); }
+  else if (ctrl && e.shiftKey && key === 'o') { e.preventDefault(); openSettings('bookmarks'); }
   else if (ctrl && key === 'j') { e.preventDefault(); openSettings('downloads'); }
   else if (ctrl && key === 'd') { e.preventDefault(); toggleBookmark(); }
   else if (ctrl && e.shiftKey && e.key === 'A') { e.preventDefault(); toggleAi(); }
@@ -22820,9 +23338,13 @@ document.addEventListener('keydown', e => {
     else if (pwdFillTabId) hideFillPasswordBanner();
     else if (pwdGenTabId) hideGeneratedPasswordBanner();
     else if (document.getElementById('pwd-save-bar')?.style.display !== 'none') closeSavePasswordPopover();
-    else if (_bmEditId || _folderEditId) closeBmEdit();
-    else if (_bmOverflowOpen) closeBmOverflowPanel();
-    else if (_activeFolderId) closeFolderModal();
+    else if (_bmDialog) closeBmEdit();
+    else if (_fmPanels.length) {
+      const {el, anchor} = _fmPanels[_fmPanels.length - 1];
+      const focused = el.contains(document.activeElement);
+      closeFolderPanels(_fmPanels.length - 1);
+      if (focused && anchor) anchor.focus();
+    }
     else if (tspAiMode) tspExitAiMode();
     else if (spotlightOpen) closeSpotlight();
     else if (findOpen) closeFindBar(true);
@@ -22843,6 +23365,7 @@ document.addEventListener('keydown', e => {
     else if (document.getElementById('update-modal').classList.contains('open')) minimizeUpdateModal();
     else if (bookmarkImportOpen()) closeBookmarkImport();
     else if (historyPicked.size) clearHistoryPicks();
+    else if (_bmPicked.size) clearBmPicks();
     else if (document.getElementById('settings-overlay').classList.contains('open')) closeSettings();
     else if (document.getElementById('tab-search-modal').classList.contains('open')) closeTabSearch();
     else if (document.getElementById('update-toast').classList.contains('visible')) dismissUpdateToast();
@@ -22871,10 +23394,7 @@ window.addEventListener('resize', () => {
     sizeHorizontalTabs();
     scrollHorizontalActiveTab();
     if (appEl && appEl.classList.contains('show-bookmarks-bar')) renderBookmarksBar(true);
-    if (_activeFolderId) {
-      _activeFolderAnchor = folderAnchor(_activeFolderId, _activeFolderAnchor);
-      placeFolderModal(_activeFolderAnchor);
-    }
+    if (_fmPanels.length) refreshFolderPanels();
     // Keep the download panel's chrome clip aligned with its (right-anchored) position.
     const dlp = document.getElementById('download-panel');
     if (dlp && dlp.classList.contains('open')) {
@@ -22928,6 +23448,13 @@ document.addEventListener('auxclick', function(e) {
     return;
   }
 
+  const folder = e.target.closest('.bm-bar-item[data-folder-id],.bm-row[data-folder-id]');
+  if (folder) {
+    e.preventDefault();
+    openAllBookmarks(bmChildren(folder.dataset.folderId).filter(x => !x.folder).map(x => bmPage(x.id)));
+    return;
+  }
+
   // Everything else: walk up the DOM for data-nav-url
   const el = e.target.closest('[data-nav-url]');
   if (el) {
@@ -22976,7 +23503,8 @@ let dragKind = null;   // 'tab' | 'bookmark' | 'url'
 let dragId = null;
 let dragPinned = false;
 let dragTitle = '';
-let dragFolderId = '';
+/** Whether the selection of the bookmark tree is dragged, not only one row. */
+let dragPicked = false;
 function clearAllDropFeedback() {
   document.querySelectorAll('.dz-line,.dz-line-end').forEach((e) => e.classList.remove('dz-line','dz-line-end'));
   document.querySelectorAll('.dz-save').forEach((e) => e.classList.remove('dz-save'));
@@ -22994,9 +23522,10 @@ document.addEventListener('dragstart', function(e) {
   if (e.target.id === 'url-input') return;
   if (e.target.closest('button')) { e.preventDefault(); return; }
   // Folder chip (bar) or folder row (settings list): reorder-only drag (no URL to carry).
-  const folderEl = e.target.closest('.bm-bar-item[data-folder-id],.bm-item[data-folder-id]');
+  const folderEl = e.target.closest('.bm-bar-item[data-folder-id],.bm-row[data-folder-id]');
   if (folderEl) {
-    dragKind = 'folder'; dragId = folderEl.dataset.folderId; dragPinned = false; dragFolderId = '';
+    dragKind = 'folder'; dragId = folderEl.dataset.folderId; dragPinned = false;
+    dragPicked = !!folderEl.closest('#bookmarks-list') && _bmPicked.has(dragId);
     dragTitle = folderEl.dataset.label || '';
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('application/x-ventus-folder', dragId);
@@ -23017,12 +23546,11 @@ document.addEventListener('dragstart', function(e) {
   } else if (el.dataset.reorderId && (el.classList.contains('bm-item') || el.classList.contains('bm-bar-item') || el.classList.contains('fm-item'))) {
     dragKind = 'bookmark'; dragId = el.dataset.reorderId; dragPinned = false;
     const bm = (state.bookmarks || []).find(b => b.id === dragId);
-    dragFolderId = el.dataset.folderSource || (bm && bm.folder_id) || '';
+    dragPicked = !!el.closest('#bookmarks-list') && _bmPicked.has(dragId);
     const lbl = el.querySelector('.bm-item-title,.bm-bar-text,.fm-item-title');
     dragTitle = (lbl && lbl.textContent) || (bm && bm.title) || '';
   } else {
     dragKind = 'url'; dragId = null; dragPinned = false;
-    dragFolderId = '';
     dragTitle = el.id === 'site-info-btn' ? (state.active_title || '') : '';
   }
   e.dataTransfer.effectAllowed = dragKind === 'url' ? 'copy' : 'copyMove';
@@ -23035,10 +23563,18 @@ document.addEventListener('dragstart', function(e) {
   if (dragKind === 'bookmark') startBookmarkDrag(el, e);
   el.classList.add('dragging-url');
 }, false);
-document.addEventListener('dragend', function() {
+function endDrag() {
   clearAllDropFeedback();
-  dragKind = null; dragId = null; dragPinned = false; dragTitle = ''; dragFolderId = '';
-}, false);
+  dragKind = null; dragId = null; dragPinned = false; dragTitle = ''; dragPicked = false;
+  clearBmDrop();
+  bmSpring(null);
+  document.querySelectorAll('.folder-panel').forEach(el => { if (!_fmPanels.some(p => p.el === el)) el.remove(); });
+  renderBookmarks();
+  if (_fmPanels.length) refreshFolderPanels();
+}
+document.addEventListener('dragend', endDrag, false);
+// A drop can redraw the list with the dragged item in it, and then `dragend` never gets here.
+window.addEventListener('drop', () => setTimeout(endDrag), true);
 
 // Generic reorderable / droppable zone. Reorders when the drag source kind matches
 // cfg.reorderKind, otherwise treats the drop as an external URL (new tab / save bookmark).
@@ -23094,7 +23630,7 @@ function setupDropZone(container, cfg) {
     } else if (cfg.externalPositional) {
       e.dataTransfer.dropEffect = 'copy';
       if (cfg.onReorderClear) cfg.onReorderClear();
-      const folderEl = cfg.externalFolders ? e.target.closest('.bm-bar-item[data-folder-id],.bm-item[data-folder-id]') : null;
+      const folderEl = cfg.externalFolders ? e.target.closest('.bm-bar-item[data-folder-id]') : null;
       if (folderEl) {
         _setExternalFolderTarget(folderEl);
       } else {
@@ -23125,7 +23661,7 @@ function setupDropZone(container, cfg) {
   container.addEventListener('drop', function(e) {
     if (e.defaultPrevented) return;
     const reorder = isReorder() && dragId;
-    if (reorder && cfg.folderDrop && _bmMergeTarget) return;
+    if (reorder && _bmMergeTarget) return;
     e.preventDefault();
     e.stopPropagation();
     if (reorder) {
@@ -23200,7 +23736,6 @@ function setupDropZone(container, cfg) {
     dragKind = 'url';
     dragId = null;
     dragPinned = false;
-    dragFolderId = '';
     dragTitle = state.active_title || '';
     e.dataTransfer.effectAllowed = 'copyMove';
     e.dataTransfer.setData('text/uri-list', url);
@@ -23245,10 +23780,10 @@ setupDropZone(document.getElementById('bookmarks-bar'), {
   axis: 'x',
   hideLine: true,
   computeBefore: (e, fallback) => {
-    const before = computeBookmarkBefore(e, 'bookmarks-bar');
+    const before = computeBookmarkBefore(e);
     return before === undefined ? fallback(e) : before;
   },
-  onReorderHover: (_id, beforeId, _before, e) => hoverBookmarkReorder(beforeId, e, 'bookmarks-bar'),
+  onReorderHover: (_id, beforeId, _before, e) => hoverBookmarkReorder(beforeId, e),
   onBeforeReorder: (id, beforeId) => prepareBookmarkReorderCommit(id, beforeId),
   onReorderClear: () => resetBookmarkDragPreview(),
   onReorder: (id, before) => reorderBarItem(id, dragKind === 'folder', before),
@@ -23256,7 +23791,6 @@ setupDropZone(document.getElementById('bookmarks-bar'), {
   externalFolders: true,
   onExternal: (url, beforeId) => send('BookmarkAddUrl', {url, title: dragTitle || '', before_id: beforeId || null}),
   onExternalToFolder: (url, folderId) => send('BookmarkAddUrl', {url, title: dragTitle || '', folder_id: folderId}),
-  folderDrop: true,
 });
 (function() {
   const bmBar = document.getElementById('bookmarks-bar');
@@ -23267,8 +23801,10 @@ setupDropZone(document.getElementById('bookmarks-bar'), {
     e.stopPropagation();
     const newTabOnly = !!(state.settings && state.settings.appearance && state.settings.appearance.bookmarks_bar_new_tab_only);
     showContextMenu(e.clientX, e.clientY, [
-      { label: 'New folder', action: () => send('BookmarkNewFolder') },
       { label: 'Add this page', action: () => send('BookmarkAdd') },
+      { label: 'New folder…', action: () => openBmDialog({kind: 'new', folder: null}) },
+      { label: 'Sort by name', action: () => sortBm(null) },
+      { label: 'Manage bookmarks', action: () => openSettings('bookmarks') },
       { sep: true },
       {
         label: newTabOnly ? 'Always show bookmarks bar' : 'Only show on new tab',
@@ -23278,20 +23814,7 @@ setupDropZone(document.getElementById('bookmarks-bar'), {
     ]);
   });
 })();
-setupDropZone(document.getElementById('bookmarks-list'), {
-  reorderKind: (k) => k === 'bookmark' || k === 'folder', item: '.bm-item[data-reorder-id]', axis: 'y',
-  hideLine: true,
-  computeBefore: (e, fallback) => {
-    const before = computeBookmarkBefore(e, 'bookmarks-list');
-    return before === undefined ? fallback(e) : before;
-  },
-  onReorderHover: (_id, beforeId, _before, e) => hoverBookmarkReorder(beforeId, e, 'bookmarks-list'),
-  onBeforeReorder: (id, beforeId) => prepareBookmarkReorderCommit(id, beforeId),
-  onReorderClear: () => resetBookmarkDragPreview(),
-  onReorder: (id, before) => reorderBarItem(id, dragKind === 'folder', before),
-  onExternal: (url) => send('BookmarkAddUrl', {url, title: dragTitle || ''}),
-  folderDrop: false,
-});
+setupBmDrop(document.getElementById('bookmarks-list'));
 
 // ── Global fallback: drop a URL anywhere in chrome → new tab ────────────────â”€
 // Skips editable elements unless the drag carries text/uri-list (URL drag, not

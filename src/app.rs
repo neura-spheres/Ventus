@@ -204,6 +204,8 @@ pub struct AppState {
     /// Explicit left-to-right order of the bookmark bar (folders + unfiled bookmarks
     /// intermixed). Persisted in the settings table under `bookmark_bar_order`.
     pub bookmark_bar_order: Vec<crate::ui::events::BarOrderRef>,
+    /// The bookmarks before the last move or deletion, until something else changes them.
+    bookmark_undo: Option<repositories::BookmarkTree>,
     pub cached_history: Vec<repositories::HistoryEntry>,
     pub auth: Option<crate::cloud::AuthSession>,
     pub user_profile: Option<crate::cloud::UserProfile>,
@@ -547,6 +549,7 @@ impl AppState {
             cached_bookmarks,
             cached_bookmark_folders,
             bookmark_bar_order,
+            bookmark_undo: None,
             cached_history,
             history_view,
             auth: None,
@@ -737,36 +740,59 @@ impl AppState {
 
     /// Reads the bookmarks, their folders and the order of the bar again.
     pub(crate) fn reload_bookmarks(&mut self) {
-        self.cached_bookmarks = repositories::list_bookmarks(&self.conn).unwrap_or_default();
-        self.cached_bookmark_folders =
-            repositories::list_bookmark_folders(&self.conn).unwrap_or_default();
-        self.bookmark_bar_order = cloud_merge::saved_bar_order(&self.conn).unwrap_or_default();
+        let bookmarks = repositories::list_bookmarks(&self.conn).unwrap_or_default();
+        let folders = repositories::list_bookmark_folders(&self.conn).unwrap_or_default();
+        let order = cloud_merge::saved_bar_order(&self.conn).unwrap_or_default();
+        if bookmarks != self.cached_bookmarks
+            || folders != self.cached_bookmark_folders
+            || order != self.bookmark_bar_order
+        {
+            self.bookmark_undo = None;
+        }
+        self.cached_bookmarks = bookmarks;
+        self.cached_bookmark_folders = folders;
+        self.bookmark_bar_order = order;
     }
 
-    /// Insert a new bar entry (`id`/`is_folder`) ahead of `before_id`, persisting the full bar
-    /// order, even when `bookmark_bar_order` was previously empty or partial.
-    fn insert_bar_entry(&mut self, id: &str, is_folder: bool, before_id: Option<&str>) {
-        use crate::ui::events::BarOrderRef;
-        let mut order = cloud_merge::bar_order(
-            &self.bookmark_bar_order,
-            &self.cached_bookmark_folders,
-            &self.cached_bookmarks,
-        );
-        order.retain(|entry| entry.id != id);
+    /// Reads the bookmarks again and shows them, the star of the open page included.
+    fn show_bookmarks(&mut self, chrome: &WebView) {
+        self.reload_bookmarks();
+        self.push_state_to_chrome(chrome);
+        let bookmarked = self
+            .tab_manager
+            .active_tab()
+            .is_some_and(|tab| self.cached_bookmarks.iter().any(|b| b.url == tab.url));
+        let _ = chrome.evaluate_script(&format!(
+            "window.__neura && window.__neura.setBookmarked({bookmarked})"
+        ));
+    }
 
-        let idx = before_id
-            .and_then(|bid| order.iter().position(|r| r.id == bid))
-            .unwrap_or(order.len());
-        order.insert(
-            idx,
-            BarOrderRef {
-                id: id.to_string(),
-                folder: is_folder,
-            },
-        );
-
-        let _ = cloud_merge::save_bar_order(&self.conn, &order);
-        self.bookmark_bar_order = order;
+    /// Makes one change that Undo can take back, and shows it. `change` returns the folders that
+    /// got a new id, by their old id.
+    fn change_bookmarks(
+        &mut self,
+        chrome: &WebView,
+        change: impl FnOnce(&rusqlite::Connection) -> anyhow::Result<HashMap<String, String>>,
+    ) {
+        let undo = repositories::bookmark_tree(&self.conn).ok();
+        let changed = change(&self.conn);
+        if let Ok(new_ids) = &changed {
+            let _ = chrome.evaluate_script(&format!(
+                "window.__neura && window.__neura.bookmarkFoldersMoved({})",
+                serde_json::to_string(new_ids).unwrap_or_default()
+            ));
+        }
+        // Also after an error, because the window may show the change already.
+        self.show_bookmarks(chrome);
+        match changed {
+            Ok(_) => self.bookmark_undo = undo,
+            Err(e) => {
+                tracing::warn!("Bookmark change failed: {e:#}");
+                let _ = chrome.evaluate_script(
+                    "window.__neura && window.__neura.showError('Your bookmarks could not be changed. Try again.')",
+                );
+            }
+        }
     }
 
     pub fn set_content_cover(&mut self, chrome: &WebView, visible: bool) {
@@ -1970,23 +1996,15 @@ pub fn handle_chrome_command(
                 let url = tab.url.clone();
                 let title = tab.title.clone();
                 let favicon = favicon_for_url(&url, tab.favicon.clone());
-                match repositories::add_bookmark(
-                    &state.conn,
-                    &url,
-                    &title,
-                    favicon.as_deref(),
-                    None,
-                ) {
-                    Ok(_) => {
-                        state.cached_bookmarks =
-                            repositories::list_bookmarks(&state.conn).unwrap_or_default();
-                        let _ = chrome.evaluate_script(
-                            "window.__neura && window.__neura.setBookmarked(true)",
-                        );
-                        let _ = chrome.evaluate_script(
-                            "window.__neura && window.__neura.showSuccess('Bookmark saved')",
-                        );
-                        state.push_state_to_chrome(chrome);
+                let added =
+                    repositories::add_bookmark(&state.conn, &url, &title, favicon.as_deref(), None);
+                match added {
+                    Ok(bookmark) => {
+                        state.show_bookmarks(chrome);
+                        let _ = chrome.evaluate_script(&format!(
+                            "window.__neura && window.__neura.bookmarkSaved({})",
+                            serde_json::to_string(&bookmark.id).unwrap_or_default()
+                        ));
                     }
                     Err(e) => tracing::warn!("Bookmark add failed: {}", e),
                 }
@@ -2022,24 +2040,18 @@ pub fn handle_chrome_command(
                 .and_then(|tab| favicon_for_url(&url, tab.favicon.clone()))
                 .or_else(|| favicon_for_url(&url, None));
             let folder = folder_id.as_deref().filter(|id| !id.trim().is_empty());
-            match repositories::add_bookmark(&state.conn, &url, &title, favicon.as_deref(), folder)
-            {
-                Ok(bookmark) => {
-                    state.cached_bookmarks =
-                        repositories::list_bookmarks(&state.conn).unwrap_or_default();
-                    if folder.is_none() {
-                        state.insert_bar_entry(&bookmark.id, false, before_id.as_deref());
-                    }
-                    if state
-                        .tab_manager
-                        .active_tab()
-                        .map(|t| t.url == url)
-                        .unwrap_or(false)
-                    {
-                        let _ = chrome.evaluate_script(
-                            "window.__neura && window.__neura.setBookmarked(true)",
-                        );
-                    }
+            let conn = &state.conn;
+            let added = repositories::add_bookmark(conn, &url, &title, favicon.as_deref(), folder)
+                .and_then(|bookmark| {
+                    let item = crate::ui::events::BarOrderRef {
+                        id: bookmark.id,
+                        folder: false,
+                    };
+                    repositories::move_bookmark_items(conn, &[item], folder, before_id.as_deref())
+                });
+            match added {
+                Ok(_) => {
+                    state.show_bookmarks(chrome);
                     let toast = if folder.is_some() {
                         "Added to folder"
                     } else {
@@ -2048,138 +2060,105 @@ pub fn handle_chrome_command(
                     let _ = chrome.evaluate_script(&format!(
                         "window.__neura && window.__neura.showSuccess('{toast}')"
                     ));
-                    state.push_state_to_chrome(chrome);
                 }
                 Err(e) => tracing::warn!("Bookmark add (drop) failed: {}", e),
             }
             None
         }
-        ChromeCommand::MoveBookmark { id, before } => {
-            let _ = repositories::move_bookmark(&state.conn, &id, before.as_deref());
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            state.push_state_to_chrome(chrome);
-            None
-        }
-        ChromeCommand::MoveBookmarkFolder { id, before } => {
-            let _ = repositories::move_bookmark_folder(&state.conn, &id, before.as_deref());
-            state.cached_bookmark_folders =
-                repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
-            state.push_state_to_chrome(chrome);
-            None
-        }
-        ChromeCommand::SetBarOrder { order } => {
-            let _ = cloud_merge::save_bar_order(&state.conn, &order);
-            state.bookmark_bar_order = order;
-            state.push_state_to_chrome(chrome);
+        ChromeCommand::BookmarkMoveItems {
+            items,
+            folder_id,
+            before,
+        } => {
+            state.change_bookmarks(chrome, |conn| {
+                let (folder, before) = (folder_id.as_deref(), before.as_deref());
+                repositories::move_bookmark_items(conn, &items, folder, before)
+            });
             None
         }
         ChromeCommand::BookmarkRemove { url } => {
-            let _ = repositories::remove_bookmark_by_url(&state.conn, &url);
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            let _ = chrome.evaluate_script("window.__neura && window.__neura.setBookmarked(false)");
-            state.push_state_to_chrome(chrome);
+            state.change_bookmarks(chrome, |conn| {
+                repositories::remove_bookmark_by_url(conn, &url).map(|()| HashMap::new())
+            });
             None
         }
-        ChromeCommand::BookmarkRemoveById { id } => {
-            let _ = repositories::remove_bookmark(&state.conn, &id);
+        ChromeCommand::BookmarkRemoveItems { items } => {
+            state.change_bookmarks(chrome, |conn| {
+                repositories::remove_bookmark_items(conn, &items).map(|()| HashMap::new())
+            });
+            None
+        }
+        ChromeCommand::BookmarkUndo => {
+            // Another window or the account may have changed them. Then this must not be lost.
             state.reload_bookmarks();
-            if state
-                .tab_manager
-                .active_tab()
-                .map(|t| !state.cached_bookmarks.iter().any(|b| b.url == t.url))
-                .unwrap_or(false)
-            {
-                let _ =
-                    chrome.evaluate_script("window.__neura && window.__neura.setBookmarked(false)");
-            }
-            state.push_state_to_chrome(chrome);
-            None
-        }
-        ChromeCommand::BookmarkRename { id, title } => {
-            let title = title.trim();
-            if !title.is_empty() {
-                let _ = repositories::rename_bookmark(&state.conn, &id, title);
-                state.cached_bookmarks =
-                    repositories::list_bookmarks(&state.conn).unwrap_or_default();
-                state.push_state_to_chrome(chrome);
+            let undone = state
+                .bookmark_undo
+                .take()
+                .is_some_and(|tree| repositories::restore_bookmarks(&state.conn, &tree).is_ok());
+            state.show_bookmarks(chrome);
+            if !undone {
                 let _ = chrome.evaluate_script(
-                    "window.__neura && window.__neura.showSuccess('Bookmark renamed')",
+                    "window.__neura && window.__neura.showError('Your bookmarks have changed since, so this can no longer be undone.')",
                 );
             }
             None
         }
+        ChromeCommand::BookmarkEdit {
+            id,
+            title,
+            url,
+            folder,
+        } => {
+            let known = state.cached_bookmarks.iter().find(|b| b.id == id);
+            let was = known.map(|b| (b.url.clone(), b.title.clone()))?;
+            let title = Some(title.trim()).filter(|title| !title.is_empty() && *title != was.1);
+            let url = Some(url.trim()).filter(|url| *url != was.0);
+            let address = url.and_then(crate::utils::url::web_address);
+            let taken = |url: &String| repositories::is_bookmarked(&state.conn, url);
+            let problem = if url.is_some() && address.is_none() {
+                Some("That is not the address of a web page.")
+            } else if address
+                .as_ref()
+                .is_some_and(|url| taken(url).unwrap_or(false))
+            {
+                Some("That page is already bookmarked.")
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                let _ = chrome.evaluate_script(&format!(
+                    "window.__neura && window.__neura.showError('{problem}')"
+                ));
+                return None;
+            }
+            state.change_bookmarks(chrome, |conn| {
+                let (url, folder) = (address.as_deref(), folder.as_deref());
+                repositories::edit_bookmark(conn, &id, title, url, folder).map(|()| HashMap::new())
+            });
+            None
+        }
         ChromeCommand::BookmarkSetIconOnly { id, icon_only } => {
             let _ = repositories::set_bookmark_icon_only(&state.conn, &id, icon_only);
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            state.push_state_to_chrome(chrome);
-            None
-        }
-        ChromeCommand::BookmarkCreateFolder {
-            bookmark_id_a,
-            bookmark_id_b,
-        } => {
-            match repositories::add_bookmark_folder(&state.conn, "New Folder") {
-                Ok(folder) => {
-                    let _ = repositories::set_bookmark_folder(
-                        &state.conn,
-                        &bookmark_id_a,
-                        Some(&folder.id),
-                    );
-                    let _ = repositories::set_bookmark_folder(
-                        &state.conn,
-                        &bookmark_id_b,
-                        Some(&folder.id),
-                    );
-                    state.reload_bookmarks();
-                    state.push_state_to_chrome(chrome);
-                    let _ = chrome.evaluate_script(
-                        "window.__neura && window.__neura.showSuccess('Folder created')",
-                    );
-                }
-                Err(e) => tracing::warn!("BookmarkCreateFolder failed: {}", e),
-            }
-            None
-        }
-        ChromeCommand::BookmarkMoveToFolder {
-            bookmark_id,
-            folder_id,
-        } => {
-            let _ = repositories::set_bookmark_folder(&state.conn, &bookmark_id, Some(&folder_id));
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            state.push_state_to_chrome(chrome);
-            None
-        }
-        ChromeCommand::BookmarkRemoveFromFolder { bookmark_id } => {
-            let _ = repositories::set_bookmark_folder(&state.conn, &bookmark_id, None);
-            state.cached_bookmarks = repositories::list_bookmarks(&state.conn).unwrap_or_default();
-            state.push_state_to_chrome(chrome);
+            state.show_bookmarks(chrome);
             None
         }
         ChromeCommand::BookmarkFolderRename { folder_id, name } => {
-            let _ = repositories::rename_bookmark_folder(&state.conn, &folder_id, &name);
-            state.cached_bookmark_folders =
-                repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
-            state.push_state_to_chrome(chrome);
+            state.change_bookmarks(chrome, |conn| {
+                repositories::rename_bookmark_folder(conn, &folder_id, &name)
+                    .map(|()| HashMap::new())
+            });
             None
         }
-        ChromeCommand::BookmarkFolderDelete { folder_id } => {
-            let _ = repositories::delete_bookmark_folder(&state.conn, &folder_id);
-            state.reload_bookmarks();
-            state.push_state_to_chrome(chrome);
-            None
-        }
-        ChromeCommand::BookmarkNewFolder => {
-            match repositories::add_bookmark_folder(&state.conn, "New folder") {
-                Ok(_) => {
-                    state.cached_bookmark_folders =
-                        repositories::list_bookmark_folders(&state.conn).unwrap_or_default();
-                    state.push_state_to_chrome(chrome);
-                    let _ = chrome.evaluate_script(
-                        "window.__neura && window.__neura.showSuccess('New folder added')",
-                    );
-                }
-                Err(e) => tracing::warn!("BookmarkNewFolder failed: {}", e),
-            }
+        ChromeCommand::BookmarkNewFolder {
+            name,
+            folder_id,
+            before,
+            items,
+        } => {
+            state.change_bookmarks(chrome, |conn| {
+                let (parent, before) = (folder_id.as_deref(), before.as_deref());
+                repositories::new_bookmark_folder(conn, &name, parent, before, &items)
+            });
             None
         }
         ChromeCommand::HistoryClear => {
@@ -2831,8 +2810,9 @@ pub fn handle_chrome_command(
             token,
             active,
         } => {
-            if !state.settings.downloads.media_download_button
+            if !state.settings.downloads.media_detection
                 || state.tab_manager.active_tab_id.as_ref() != Some(&tab_id)
+                || !state.settings.downloads.media_download_button
                 || token == 0
             {
                 return None;
@@ -2849,7 +2829,7 @@ pub fn handle_chrome_command(
             action,
         } => {
             use crate::ui::events::MediaAction;
-            if !state.settings.downloads.media_download_button
+            if !state.settings.downloads.media_detection
                 || state.tab_manager.active_tab_id.as_ref() != Some(&tab_id)
                 || (token == 0) != (action == MediaAction::List)
                 || (matches!(
@@ -3048,6 +3028,10 @@ pub fn handle_chrome_command(
         }
         ChromeCommand::OpenHistoryPanel => {
             let _ = chrome.evaluate_script("openSettings('history')");
+            None
+        }
+        ChromeCommand::OpenBookmarks => {
+            let _ = chrome.evaluate_script("openSettings('bookmarks')");
             None
         }
         ChromeCommand::OpenDownloadsPanel => {
@@ -5277,8 +5261,9 @@ fn import_bookmarks(
     } else {
         usize::MAX
     };
-    let added = match repositories::import_bookmarks(&state.conn, &found.items, most_bytes) {
-        Ok(Some(added)) => added,
+    let done = repositories::import_bookmarks(&state.conn, &found.items, most_bytes);
+    let (added, tidied) = match done {
+        Ok(Some(done)) => done,
         Ok(None) => {
             tracing::warn!(
                 read = found.items.len(),
@@ -5301,22 +5286,15 @@ fn import_bookmarks(
     };
     tracing::info!(
         added,
+        tidied,
         read = found.items.len(),
         skipped = found.skipped,
         "bookmarks imported"
     );
-    state.reload_bookmarks();
-    state.push_state_to_chrome(chrome);
-    let bookmarked = state
-        .tab_manager
-        .active_tab()
-        .is_some_and(|tab| state.cached_bookmarks.iter().any(|b| b.url == tab.url));
-    let _ = chrome.evaluate_script(&format!(
-        "window.__neura && window.__neura.setBookmarked({bookmarked})"
-    ));
+    state.show_bookmarks(chrome);
     answer(
         "success",
-        &import_message(name, added, &found, syncs),
+        &import_message(name, added, tidied, &found, syncs),
         added,
     );
 }
@@ -5324,11 +5302,13 @@ fn import_bookmarks(
 fn import_message(
     name: &str,
     added: usize,
+    tidied: usize,
     found: &crate::browser::bookmark_import::Found,
     syncs: bool,
 ) -> String {
     let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let mut message = match added {
+        0 if tidied > 0 => format!("Your bookmarks from {name} are now in the right folders."),
         0 => format!("You already have every bookmark from {name}."),
         _ => format!("Imported {} from {name}.", count(added, "bookmark")),
     };
@@ -5339,7 +5319,7 @@ fn import_message(
     if found.skipped > 0 {
         message += &format!(" Left out {} that can't open as a web page.", found.skipped);
     }
-    if syncs && added > 0 {
+    if syncs && added + tidied > 0 {
         message += " Syncing to your account.";
     }
     message
@@ -7807,6 +7787,11 @@ fn handle_save_settings(
                 let path = v.trim().to_string();
                 state.settings.downloads.default_folder = path.clone();
                 let _ = settings_store::set(&state.conn, "download_path", &path);
+            }
+        }
+        "media_detection" => {
+            if let Some(v) = value.as_bool() {
+                state.settings.downloads.media_detection = v;
             }
         }
         "media_download_button" => {

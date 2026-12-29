@@ -6,6 +6,13 @@ This project uses simple version sections. Dates use `YYYY-MM-DD`.
 
 ## Unreleased
 
+- Added bookmark folders inside folders. Importing keeps the folders as they were in the other browser. Before, "Trading Tools" in "Coll" became a folder "Coll / Trading Tools" on the bar. Import the same bookmarks again to put those right. Exporting and account sync keep the folders too.
+- Folders on the bookmarks bar open as menus, and folders in them open next to them when you point at them. Drag anything into, out of or between folders, and hold it over a folder to open that one. Drop on the edge of a folder on the bar to put something next to it. The arrow keys, Enter, F2 and Delete work on the bar too.
+- Right-click a bookmark or folder to open everything in it, sort by name, move, rename, edit the address or add a folder. Deleting a folder now deletes what is in it. "Undo" brings back what you deleted or moved.
+- Bookmarks in Settings is a folder tree with search and selection of several items. It opens with Ctrl+Shift+O.
+- The media download arrow now works on images too, and on videos and audio inside embedded frames. Downloads, Page media lists what the page and its frames have loaded.
+- Ventus picks the right video more often on pages with several players. When it cannot tell, it opens Page media instead of saving the wrong one. Saved media is named after the site and the time.
+- Added "Detect page media" in Settings, General. Turn it off to stop looking for media. "Show media download button" now only hides the arrow. If you had turned the button off, detection stays off as well.
 - Redesigned History in Settings. Filter by date, your own dates, device and site, sort by newest, oldest or most visited, and select several pages to open, copy or remove. The filters open with the button next to the search box and stay after restarts and updates.
 - History now remembers which device a page was opened on. Older visits without a known device show as "Source not recorded" instead of a guess. Devices with the same name stay apart, and names stay after a device has not been used for a while.
 - Fixed history following into another account. When you sign in with a different account, what was visited before stays on this computer and is not uploaded. What the new account deleted elsewhere does not remove it either.

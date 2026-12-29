@@ -49,6 +49,7 @@ The most critical architectural concept. Two kinds of WebViews co-exist as Win32
 | `src/ui/events.rs` | `ChromeCommand` (JS→Rust IPC), `AppEvent` (Rust events) |
 | `src/browser/` | Tabs, workspaces, omnibox, navigation, search engines, downloads, split view, extensions |
 | `src/browser/bookmark_import.rs` | Finds and reads bookmarks of other browsers and exported HTML files; `repositories::import_bookmarks` saves them |
+| `scripts/test-bookmark-folders.py` | Works on nested bookmark folders in a real debug build with a throwaway profile |
 | `src/storage/` | SQLite migrations + repositories, settings, keychain, passwords |
 | `src/ai/` | Providers (OpenAI/OpenRouter, Anthropic, Gemini, Ollama) + browser tools |
 | `src/cloud/` | Account auth, sync, crash/error reports |
@@ -185,7 +186,8 @@ Settings saved via `SaveSettings{key, value}` → `handle_save_settings()` in `a
 6. Clip halos must match the element's actual shadow variable, or the shadow is hard-cut.
 7. Settings reset after updates: a setting that came with the update was saved as `null`, so the next start could not read the copy and used defaults for everything. The account only restores synced settings, so Developer mode, beta, AI apps, privacy and downloads stayed lost. Read the stored copy with `AppSettings::from_stored`, which gives up only the unreadable value.
 8. Glass needs the page behind it: a `filter`, `backdrop-filter` or `opacity` on a parent hides it. Over a website the blur is a picture (`#popup-blur-stage`), so a new glass popup needs an entry in `_popupBlurRects`.
-9. Wry injects `window.ipc` into every page. It must stay `configurable: true` (patched in `vendor/wry-0.38.2/src/webview2/mod.rs`): a non-configurable global turns any page script with a top-level `let/const/class ipc` into a SyntaxError (broke Google Docs). Always call it as `window.ipc`, never bare `ipc`. Test: `node --test scripts/test-ipc-bridge.cjs`.
+9. A bookmark folder's `parent_id` must not change once it is saved: phones and older versions sync the old value back. `move_bookmark_items` remakes the folder with new IDs instead and returns old → new.
+10. Wry injects `window.ipc` into every page. It must stay `configurable: true` (patched in `vendor/wry-0.38.2/src/webview2/mod.rs`): a non-configurable global turns any page script with a top-level `let/const/class ipc` into a SyntaxError (broke Google Docs). Always call it as `window.ipc`, never bare `ipc`. Test: `node --test scripts/test-ipc-bridge.cjs`.
 
 ---
 

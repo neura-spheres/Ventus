@@ -15,13 +15,17 @@ Everything is in Firestore under `users/{uid}/sync/{name}`. Each record has `dat
 
 | Name | Content |
 | --- | --- |
-| `bookmarks` | Bookmarks, folders, their order, and markers for deleted ones |
+| `bookmarks` | Bookmarks, folders and the folders in them, their order, and markers for deleted ones |
 | `history` | The newest 1,000 visits with the device each was made on, at most 600,000 bytes, and the newest 4,000 spans of time that were deleted (Ventus 1.0.48 and older, and the Ventus Mobile versions from before its numbers began again at 1.0.0, up to 1.0.3, keep 500) |
 | `settings` | The app settings. Mobile changes only the theme, search engine and suggestions in it |
 | `tabs` | One entry per device: its name, open tabs (at most 200, never private ones) and newest visits (at most 40) |
 | `passwords` | The locked password list. See below |
 
 Bookmarks and history merge item by item, and the newest edit wins. A deletion leaves a marker for a year, so an old copy on another device can't bring the item back.
+
+A bookmark folder names the folder around it in `parent_id`, which never changes afterwards: Ventus 1.0.49 and older, and Ventus Mobile, would put an old value back. A folder that moves into another one is made again under a new ID with everything in it, and the old ID is marked as deleted. If the folder around it is gone, a folder is on the bookmarks bar.
+
+Two devices that move the same folder before they hear of each other each make a new one. Both stay, one of them empty, and a bookmark that was added to the old folder in the meantime is on the bookmarks bar.
 
 ### Where a visit came from
 

@@ -620,6 +620,7 @@ pub fn clean_doh_url(input: &str) -> Option<String> {
 pub struct DownloadSettings {
     pub default_folder: String,
     pub ask_where_to_save: bool,
+    pub media_detection: bool,
     pub media_download_button: bool,
     pub auto_open: bool,
 }
@@ -629,6 +630,7 @@ impl Default for DownloadSettings {
         Self {
             default_folder: String::new(),
             ask_where_to_save: true,
+            media_detection: true,
             media_download_button: true,
             auto_open: false,
         }
@@ -957,6 +959,12 @@ impl AppSettings {
     pub fn from_stored(stored: &serde_json::Value) -> Self {
         let mut readable = serde_json::to_value(Self::default()).unwrap_or_default();
         keep_readable(&mut readable, "", stored);
+        // Until the separate detection setting existed the button was also the master switch.
+        if stored["downloads"].get("media_detection").is_none()
+            && stored["downloads"]["media_download_button"] == false
+        {
+            readable["downloads"]["media_detection"] = false.into();
+        }
         Self::deserialize(&readable).unwrap_or_default()
     }
 
@@ -1114,6 +1122,12 @@ mod tests {
         assert_eq!(settings.downloads.default_folder, "");
         assert!(settings.downloads.ask_where_to_save);
         assert!(settings.downloads.media_download_button);
+        assert!(settings.downloads.media_detection);
+        let mut old = serde_json::json!({"downloads":{"media_download_button":false}});
+        assert!(!AppSettings::from_stored(&old).downloads.media_detection);
+        old["downloads"]["media_detection"] = true.into();
+        let hidden = AppSettings::from_stored(&old).downloads;
+        assert!(hidden.media_detection && !hidden.media_download_button);
         assert!(settings.search.suggestions_enabled);
         assert!(settings.privacy.https_only);
         assert!(settings.privacy.block_third_party_cookies);

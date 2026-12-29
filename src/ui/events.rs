@@ -16,7 +16,7 @@ pub struct SpotlightTurn {
 
 /// One entry in the bookmark-bar order. `folder` distinguishes a folder id from a
 /// bookmark id (both are UUIDs, so the flag is what tells them apart).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BarOrderRef {
     pub id: String,
     #[serde(default)]
@@ -92,6 +92,10 @@ pub struct MediaHover {
     pub width: f64,
     pub height: f64,
     pub audio: bool,
+    #[serde(default)]
+    pub image: bool,
+    #[serde(default)]
+    pub local: bool,
     #[serde(default = "default_true")]
     pub audio_above: bool,
     pub stream: bool,
@@ -273,56 +277,50 @@ pub enum ChromeCommand {
         #[serde(default)]
         folder_id: Option<String>,
     },
-    /// Reorder a bookmark. `before` is the id of the bookmark to insert ahead of, or None for end.
-    MoveBookmark {
-        id: String,
+    /// Put bookmarks and folders into a folder, or on the bar without one, ahead of `before` or at
+    /// the end. In the folder they are already in, this only changes the order.
+    BookmarkMoveItems {
+        items: Vec<BarOrderRef>,
+        #[serde(default)]
+        folder_id: Option<String>,
         #[serde(default)]
         before: Option<String>,
-    },
-    MoveBookmarkFolder {
-        id: String,
-        #[serde(default)]
-        before: Option<String>,
-    },
-    /// Persist the full left-to-right order of the bookmark bar (folders + unfiled
-    /// bookmarks intermixed). Source of truth for the bar layout only; the per-table
-    /// `position` columns used by the sidebar list and folder modal are untouched.
-    SetBarOrder {
-        order: Vec<BarOrderRef>,
     },
     BookmarkRemove {
         url: String,
     },
-    BookmarkRemoveById {
-        id: String,
+    /// Delete bookmarks, and folders with everything in them.
+    BookmarkRemoveItems {
+        items: Vec<BarOrderRef>,
     },
-    BookmarkRename {
+    /// Take back the last move or deletion.
+    BookmarkUndo,
+    /// `folder` is where it goes: "" is the bar, and without one it stays.
+    BookmarkEdit {
         id: String,
         title: String,
+        url: String,
+        #[serde(default)]
+        folder: Option<String>,
     },
     BookmarkSetIconOnly {
         id: String,
         icon_only: bool,
     },
-    BookmarkCreateFolder {
-        bookmark_id_a: String,
-        bookmark_id_b: String,
-    },
-    BookmarkMoveToFolder {
-        bookmark_id: String,
-        folder_id: String,
-    },
-    BookmarkRemoveFromFolder {
-        bookmark_id: String,
-    },
     BookmarkFolderRename {
         folder_id: String,
         name: String,
     },
-    BookmarkFolderDelete {
-        folder_id: String,
+    /// Make a folder in `folder_id`, or on the bar without one, and put `items` in it.
+    BookmarkNewFolder {
+        name: String,
+        #[serde(default)]
+        folder_id: Option<String>,
+        #[serde(default)]
+        before: Option<String>,
+        #[serde(default)]
+        items: Vec<BarOrderRef>,
     },
-    BookmarkNewFolder,
     /// List the browsers on this computer that have bookmarks.
     BookmarkImportSources,
     /// Import from a profile folder that `BookmarkImportSources` listed. Without one, ask for an
@@ -582,6 +580,7 @@ pub enum ChromeCommand {
     BeginSpotlight,
     EndSpotlight,
     OpenHistoryPanel,
+    OpenBookmarks,
     OpenDownloadsPanel,
     SpotlightAiQuery {
         text: String,
@@ -760,19 +759,14 @@ impl ChromeCommand {
             ChromeCommand::SaveSpotlightChat { .. } => Some("save_spotlight_chat"),
             ChromeCommand::BookmarkAdd => Some("bookmark_add"),
             ChromeCommand::BookmarkAddUrl { .. } => Some("bookmark_add_url"),
-            ChromeCommand::MoveBookmark { .. } => Some("move_bookmark"),
-            ChromeCommand::MoveBookmarkFolder { .. } => Some("move_bookmark_folder"),
-            ChromeCommand::SetBarOrder { .. } => Some("set_bar_order"),
+            ChromeCommand::BookmarkMoveItems { .. } => Some("bookmark_move_items"),
             ChromeCommand::BookmarkRemove { .. } => Some("bookmark_remove"),
-            ChromeCommand::BookmarkRemoveById { .. } => Some("bookmark_remove_by_id"),
-            ChromeCommand::BookmarkRename { .. } => Some("bookmark_rename"),
+            ChromeCommand::BookmarkRemoveItems { .. } => Some("bookmark_remove_items"),
+            ChromeCommand::BookmarkUndo => Some("bookmark_undo"),
+            ChromeCommand::BookmarkEdit { .. } => Some("bookmark_edit"),
             ChromeCommand::BookmarkSetIconOnly { .. } => Some("bookmark_icon_only"),
-            ChromeCommand::BookmarkCreateFolder { .. } => Some("bookmark_create_folder"),
-            ChromeCommand::BookmarkMoveToFolder { .. } => Some("bookmark_move_to_folder"),
-            ChromeCommand::BookmarkRemoveFromFolder { .. } => Some("bookmark_remove_from_folder"),
             ChromeCommand::BookmarkFolderRename { .. } => Some("bookmark_folder_rename"),
-            ChromeCommand::BookmarkFolderDelete { .. } => Some("bookmark_folder_delete"),
-            ChromeCommand::BookmarkNewFolder => Some("bookmark_new_folder"),
+            ChromeCommand::BookmarkNewFolder { .. } => Some("bookmark_new_folder"),
             ChromeCommand::BookmarkImportSources => Some("bookmark_import_sources"),
             ChromeCommand::BookmarkImport { .. } => Some("bookmark_import"),
             ChromeCommand::BookmarkExport => Some("bookmark_export"),
@@ -857,6 +851,7 @@ impl ChromeCommand {
             ChromeCommand::BeginSpotlight => Some("begin_spotlight"),
             ChromeCommand::EndSpotlight => Some("end_spotlight"),
             ChromeCommand::OpenHistoryPanel => Some("open_history_panel"),
+            ChromeCommand::OpenBookmarks => Some("open_bookmarks"),
             ChromeCommand::OpenDownloadsPanel => Some("open_downloads_panel"),
             ChromeCommand::SpotlightAiQuery { .. } => Some("spotlight_ai_query"),
             ChromeCommand::TabAudioState { .. } => Some("tab_audio_state"),
@@ -935,6 +930,8 @@ pub enum AppEvent {
         hover: Option<MediaHover>,
     },
     MediaSource {
+        browser: bool,
+        stem: String,
         tab_id: String,
         page: String,
         url: String,

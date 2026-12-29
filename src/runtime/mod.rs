@@ -69,6 +69,7 @@ const SC_NEXT_TAB: usize = 32;
 const SC_PREV_TAB: usize = 33;
 const SC_INSPECT: usize = 34;
 const SC_HARD_RELOAD: usize = 35;
+const SC_BOOKMARKS: usize = 36;
 const LOAD_STALL_AFTER: u64 = 6;
 const BLACK_PROBE_AFTER: u64 = 3;
 const COVER_MAX_MS: u64 = 1000;
@@ -542,7 +543,8 @@ pub fn run() {
 
     let mut state = AppState::new(conn, settings, &data_dir, device_id, session_id);
     state.glass_active = startup_glass_active;
-    MEDIA_ENABLED.store(
+    MEDIA_ENABLED.store(state.settings.downloads.media_detection, Ordering::Release);
+    MEDIA_BUTTON.store(
         state.settings.downloads.media_download_button,
         Ordering::Release,
     );

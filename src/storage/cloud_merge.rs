@@ -141,6 +141,8 @@ impl Bookmarks {
         }
         self.deleted.retain(|_, at| *at > now - KEEP_DELETIONS_MS);
 
+        // Nobody takes over a new parent, so a folder keeps the one it was made with.
+        // `move_bookmark_items` says how it still moves.
         for theirs in other.folders {
             match self.folders.iter_mut().find(|f| f.id == theirs.id) {
                 Some(mine) => {
@@ -272,16 +274,48 @@ pub fn apply_bookmarks(conn: &Connection, cloud: &str) -> Result<()> {
     Ok(tx.commit()?)
 }
 
+/// What lies right in one folder, from top to bottom. `bmChildren()` in chrome.html shows the same.
+pub fn folder_order(
+    folder: &str,
+    folders: &[BookmarkFolder],
+    bookmarks: &[Bookmark],
+) -> Vec<BarOrderRef> {
+    let inner = folders
+        .iter()
+        .filter(|f| f.parent_id.as_deref() == Some(folder));
+    let pages = bookmarks
+        .iter()
+        .filter(|b| b.folder_id.as_deref() == Some(folder));
+    let mut inside: Vec<(i32, bool, &String)> = inner
+        .map(|f| (f.position, true, &f.id))
+        .chain(pages.map(|b| (b.position, false, &b.id)))
+        .collect();
+    inside.sort_by_key(|(position, is_folder, _)| (*position, !is_folder));
+    let refs = inside.into_iter().map(|(_, folder, id)| BarOrderRef {
+        id: id.clone(),
+        folder,
+    });
+    refs.collect()
+}
+
 /// Everything on the bookmarks bar from left to right: the saved order, then what it does not list
-/// yet. `computeBarEntries()` in chrome.html shows the same.
+/// yet. A folder whose parent is gone is here too. `computeBarEntries()` in chrome.html shows the
+/// same.
 pub fn bar_order(
     saved: &[BarOrderRef],
     folders: &[BookmarkFolder],
     bookmarks: &[Bookmark],
 ) -> Vec<BarOrderRef> {
     let loose = bookmarks.iter().filter(|b| b.folder_id.is_none());
+    let ids: HashSet<&str> = folders.iter().map(|f| f.id.as_str()).collect();
+    let inside = |f: &&BookmarkFolder| {
+        f.parent_id
+            .as_ref()
+            .is_some_and(|p| ids.contains(p.as_str()))
+    };
     let on_bar: Vec<(&str, bool)> = folders
         .iter()
+        .filter(|f| !inside(f))
         .map(|f| (f.id.as_str(), true))
         .chain(loose.map(|b| (b.id.as_str(), false)))
         .collect();
@@ -1075,7 +1109,7 @@ mod tests {
         b.sync(&mut c);
         // Both change something, and B uploads without having seen A's change.
         rename_bookmark(&a.0, &one, "Renamed").unwrap();
-        let folder = add_bookmark_folder(&a.0, "Work").unwrap().id;
+        let folder = add_bookmark_folder(&a.0, "Work", None).unwrap().id;
         set_bookmark_folder(&a.0, &one, Some(&folder)).unwrap();
         save_bar_order(&a.0, &[entry(&two, false), entry(&folder, true)]).unwrap();
         a.upload(&mut c);
@@ -1103,9 +1137,11 @@ mod tests {
 
     use crate::browser::bookmark_import::Item;
 
+    /// `folder` is a path such as "Food > Recipes".
     fn found(folder: Option<&str>, title: &str, url: &str) -> Item {
+        let path = folder.into_iter().flat_map(|path| path.split(" > "));
         Item {
-            folder: folder.map(String::from),
+            folder: path.map(String::from).collect(),
             title: title.into(),
             url: url.into(),
         }
@@ -1119,7 +1155,7 @@ mod tests {
         a.sync(&mut c);
         b.sync(&mut c);
         remove_bookmark(&a.0, &removed).unwrap();
-        let folder = add_bookmark_folder(&a.0, "Work").unwrap().id;
+        let folder = add_bookmark_folder(&a.0, "Work", None).unwrap().id;
         a.sync(&mut c);
 
         let items = [
@@ -1131,10 +1167,16 @@ mod tests {
             found(None, "Back", "https://back.test/"),
             found(None, "Twice", "https://pie.test/"),
         ];
-        assert_eq!(import_bookmarks(&a.0, &items, usize::MAX).unwrap(), Some(5));
+        assert_eq!(
+            import_bookmarks(&a.0, &items, usize::MAX).unwrap(),
+            Some((5, 0))
+        );
         // A second import of the same browser changes nothing, not even the time of the order.
         let before = bookmarks_json(&a.0).unwrap();
-        assert_eq!(import_bookmarks(&a.0, &items, usize::MAX).unwrap(), Some(0));
+        assert_eq!(
+            import_bookmarks(&a.0, &items, usize::MAX).unwrap(),
+            Some((0, 0))
+        );
         assert_eq!(bookmarks_json(&a.0).unwrap(), before);
 
         a.upload(&mut c);
@@ -1183,6 +1225,212 @@ mod tests {
         assert_eq!(merge_bookmarks(&bookmarks_json(&b.0).unwrap(), &c.0), None);
     }
 
+    /// Everything on the bar and inside it, such as "Food(Pie Recipes(Cake)) Mine".
+    fn tree(device: &Device) -> String {
+        fn show(entries: &[BarOrderRef], folders: &[BookmarkFolder], all: &[Bookmark]) -> String {
+            let names = entries.iter().map(|e| {
+                if !e.folder {
+                    return all.iter().find(|b| b.id == e.id).unwrap().title.clone();
+                }
+                let name = &folders.iter().find(|f| f.id == e.id).unwrap().name;
+                let inside = folder_order(&e.id, folders, all);
+                format!("{name}({})", show(&inside, folders, all))
+            });
+            names.collect::<Vec<_>>().join(" ")
+        }
+        let folders = list_bookmark_folders(&device.0).unwrap();
+        let all = list_bookmarks(&device.0).unwrap();
+        let saved = saved_bar_order(&device.0).unwrap();
+        show(&bar_order(&saved, &folders, &all), &folders, &all)
+    }
+
+    fn folder_named(device: &Device, name: &str) -> BarOrderRef {
+        let folders = list_bookmark_folders(&device.0).unwrap();
+        entry(&folders.iter().find(|f| f.name == name).unwrap().id, true)
+    }
+
+    fn page_named(device: &Device, title: &str) -> BarOrderRef {
+        let all = list_bookmarks(&device.0).unwrap();
+        entry(&all.iter().find(|b| b.title == title).unwrap().id, false)
+    }
+
+    fn nested() -> Vec<Item> {
+        vec![
+            found(None, "First", "https://first.test/"),
+            found(Some("Coll > Movie > Asian"), "Film", "https://film.test/"),
+            found(Some("Coll > Movie"), "Cinema", "https://cinema.test/"),
+            found(Some("Coll"), "Loose", "https://loose.test/"),
+            found(Some("Coll > Tools"), "Hammer", "https://hammer.test/"),
+            found(Some("Movie"), "Other", "https://other.test/"),
+            found(None, "Last", "https://last.test/"),
+        ]
+    }
+    const NESTED: &str =
+        "First Coll(Movie(Asian(Film) Cinema) Loose Tools(Hammer)) Movie(Other) Last";
+
+    #[test]
+    fn folders_inside_folders_are_imported_and_synced() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let import = |d: &Device| import_bookmarks(&d.0, &nested(), usize::MAX).unwrap();
+        assert_eq!(import(&a), Some((7, 0)));
+        assert_eq!(tree(&a), NESTED);
+        assert_eq!(import(&a), Some((0, 0)));
+        // The other device imports the same browser before they sync.
+        import(&b);
+        a.sync(&mut c);
+        b.sync(&mut c);
+        a.sync(&mut c);
+        for device in [&a, &b] {
+            assert_eq!(tree(device), NESTED);
+            assert_eq!(
+                merge_bookmarks(&bookmarks_json(&device.0).unwrap(), &c.0),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn importing_again_puts_the_flat_folders_of_an_older_ventus_right() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        let old: Vec<_> = nested()
+            .into_iter()
+            .map(|mut item| {
+                if !item.folder.is_empty() {
+                    item.folder = vec![item.folder.join(" / ")];
+                }
+                item
+            })
+            .collect();
+        import_bookmarks(&a.0, &old, usize::MAX).unwrap();
+        assert!(tree(&a).starts_with("First Coll / Movie / Asian(Film) Coll / Movie(Cinema)"));
+        // One that the person made has the same kind of name, and stays.
+        add_bookmark_folder(&a.0, "This / That", None).unwrap();
+        a.sync(&mut c);
+        b.sync(&mut c);
+        let again = import_bookmarks(&a.0, &nested(), usize::MAX).unwrap();
+        assert_eq!(again, Some((0, 3)));
+        a.upload(&mut c);
+        b.sync(&mut c);
+        for device in [&a, &b] {
+            assert_eq!(
+                tree(device),
+                "First Coll(Loose Movie(Asian(Film) Cinema) Tools(Hammer)) Movie(Other) Last This / That()"
+            );
+        }
+    }
+
+    #[test]
+    fn moves_deletes_and_undo_reach_the_other_devices() {
+        let (a, b, mut c) = (Device::new(), Device::new(), cloud());
+        import_bookmarks(&a.0, &nested(), usize::MAX).unwrap();
+        a.sync(&mut c);
+        b.sync(&mut c);
+        let both = |c: &mut (String, String), expected: &str| {
+            assert_eq!(tree(&a), expected);
+            // B has not seen the change and uploads its own copy first.
+            b.upload(c);
+            for device in [&a, &b, &a, &b] {
+                device.sync(c);
+                assert_eq!(tree(device), expected);
+            }
+            wait();
+        };
+        let start = bookmark_tree(&a.0).unwrap();
+        wait();
+
+        // A folder with folders inside goes onto the bar, ahead of a bookmark.
+        let coll = folder_named(&a, "Coll");
+        let asian = folder_named(&a, "Asian");
+        let last = page_named(&a, "Last");
+        let new_ids = move_bookmark_items(&a.0, &[asian.clone()], None, Some(&last.id)).unwrap();
+        assert!(new_ids.contains_key(&asian.id));
+        both(
+            &mut c,
+            "First Coll(Movie(Cinema) Loose Tools(Hammer)) Movie(Other) Asian(Film) Last",
+        );
+        // Several at once into a folder. What lies in a chosen folder goes along with it.
+        let items = [
+            page_named(&a, "First"),
+            coll.clone(),
+            folder_named(&a, "Tools"),
+            page_named(&a, "Loose"),
+        ];
+        let asian = folder_named(&a, "Asian");
+        let film = page_named(&a, "Film");
+        move_bookmark_items(&a.0, &items, Some(&asian.id), Some(&film.id)).unwrap();
+        both(
+            &mut c,
+            "Movie(Other) Asian(First Coll(Movie(Cinema) Loose Tools(Hammer)) Film) Last",
+        );
+        // In the same folder only the order changes, so the folder keeps its id.
+        let coll = folder_named(&a, "Coll");
+        let same = move_bookmark_items(&a.0, &[coll.clone()], Some(&asian.id), None).unwrap();
+        assert!(same.is_empty());
+        both(
+            &mut c,
+            "Movie(Other) Asian(First Film Coll(Movie(Cinema) Loose Tools(Hammer))) Last",
+        );
+        // Ahead of itself, into itself, into its own folder, or into one that is gone: nothing.
+        let tools = folder_named(&a, "Tools");
+        let before = bookmarks_json(&a.0).unwrap();
+        for target in [&asian.id, &coll.id, &tools.id, &"gone".to_string()] {
+            move_bookmark_items(&a.0, &[asian.clone()], Some(target), None).unwrap();
+        }
+        assert_eq!(bookmarks_json(&a.0).unwrap(), before);
+
+        let whole = bookmark_tree(&a.0).unwrap();
+        remove_bookmark_items(&a.0, &[coll, page_named(&a, "Last")]).unwrap();
+        both(&mut c, "Movie(Other) Asian(First Film)");
+        restore_bookmarks(&a.0, &whole).unwrap();
+        both(
+            &mut c,
+            "Movie(Other) Asian(First Film Coll(Movie(Cinema) Loose Tools(Hammer))) Last",
+        );
+        restore_bookmarks(&a.0, &start).unwrap();
+        both(&mut c, NESTED);
+
+        // Another address for a bookmark on the bar, which keeps its place.
+        let first = page_named(&a, "First").id;
+        edit_bookmark(&a.0, &first, None, Some("https://new.test/"), None).unwrap();
+        both(&mut c, NESTED);
+        let pages = list_bookmarks(&b.0).unwrap();
+        assert!(pages.iter().any(|b| b.url == "https://new.test/"));
+        assert!(!pages.iter().any(|b| b.url == "https://first.test/"));
+
+        // Name, address and folder in one change, and one undo takes it all back.
+        let before = bookmark_tree(&a.0).unwrap();
+        let (last, coll) = (page_named(&a, "Last").id, folder_named(&a, "Coll").id);
+        let url = Some("https://end.test/");
+        edit_bookmark(&a.0, &last, Some("End"), url, Some(&coll)).unwrap();
+        both(
+            &mut c,
+            "First Coll(Movie(Asian(Film) Cinema) Loose Tools(Hammer) End) Movie(Other)",
+        );
+        restore_bookmarks(&a.0, &before).unwrap();
+        both(&mut c, NESTED);
+
+        // A new folder ahead of a bookmark, with a folder from further in and a bookmark in it.
+        let items = [folder_named(&a, "Asian"), page_named(&a, "Loose")];
+        let last = page_named(&a, "Last").id;
+        let new_ids = new_bookmark_folder(&a.0, "New", None, Some(&last), &items).unwrap();
+        assert!(new_ids.contains_key(&items[0].id));
+        both(
+            &mut c,
+            "First Coll(Movie(Cinema) Tools(Hammer)) Movie(Other) New(Asian(Film) Loose) Last",
+        );
+    }
+
+    #[test]
+    fn a_folder_whose_parent_is_gone_is_on_the_bar() {
+        let a = Device::new();
+        let parent = add_bookmark_folder(&a.0, "Work", None).unwrap().id;
+        add_bookmark_folder(&a.0, "Home", Some(&parent)).unwrap();
+        assert_eq!(tree(&a), "Work(Home())");
+        a.0.execute("DELETE FROM bookmark_folders WHERE id = ?1", [&parent])
+            .unwrap();
+        assert_eq!(tree(&a), "Home()");
+    }
+
     #[test]
     fn thousands_of_bookmarks_fit_into_the_account() {
         let device = Device::new();
@@ -1200,7 +1448,7 @@ mod tests {
         let before = bookmarks_json(&device.0).unwrap();
         assert_eq!(import(100_000), None);
         assert_eq!(bookmarks_json(&device.0).unwrap(), before);
-        assert_eq!(import(MOST_BOOKMARK_BYTES), Some(3000));
+        assert_eq!(import(MOST_BOOKMARK_BYTES), Some((3000, 0)));
     }
 
     #[test]
@@ -1232,12 +1480,12 @@ mod tests {
             let folders = list_bookmark_folders(&a.0).unwrap();
             folders.into_iter().find(|f| f.name == name).unwrap().id
         };
-        delete_bookmark_folder(&a.0, &id("Food")).unwrap();
+        remove_bookmark_items(&a.0, &[entry(&id("Food"), true)]).unwrap();
         rename_bookmark_folder(&a.0, &id("Work"), "Job hunt").unwrap();
         for url in ["https://pie.test/", "https://job.test/"] {
             remove_bookmark_by_url(&a.0, url).unwrap();
         }
-        assert_eq!(import(&a), Some(2));
+        assert_eq!(import(&a), Some((2, 0)));
         a.upload(&mut c);
         b.sync(&mut c);
         for device in [&a, &b] {
@@ -1254,23 +1502,26 @@ mod tests {
         let (a, b, mut c) = (Device::new(), Device::new(), cloud());
         let one = a.add("https://one.test/");
         a.add("https://two.test/");
-        let folder = add_bookmark_folder(&a.0, "Work").unwrap().id;
+        let folder = add_bookmark_folder(&a.0, "Work", None).unwrap().id;
         set_bookmark_folder(&a.0, &one, Some(&folder)).unwrap();
         a.sync(&mut c);
         b.sync(&mut c);
         wait();
-        delete_bookmark_folder(&a.0, &folder).unwrap();
+        remove_bookmark_items(&a.0, &[entry(&folder, true)]).unwrap();
         remove_bookmark_by_url(&a.0, "https://two.test/").unwrap();
         a.upload(&mut c);
         assert!(
             !c.0.contains("two.test"),
             "the marker must not name the page"
         );
-        // B still has everything, uploads first, and only then looks.
+        // B still has everything, puts another page into the folder, uploads first, and only then
+        // looks. That page was not there when the folder was deleted, so it stays, on the bar.
+        let three = b.add("https://three.test/");
+        set_bookmark_folder(&b.0, &three, Some(&folder)).unwrap();
         b.upload(&mut c);
         for device in [&a, &b, &a] {
             device.sync(&mut c);
-            assert_eq!(device.titles(), [("https://one.test/".into(), None)]);
+            assert_eq!(device.titles(), [("https://three.test/".into(), None)]);
             assert!(list_bookmark_folders(&device.0).unwrap().is_empty());
         }
         // Bookmarked again: that is newer than the marker.
@@ -1496,7 +1747,8 @@ mod tests {
                 .collect()
         };
         assert_eq!(order(&b), ["https://two.test/", "https://one.test/"]);
-        move_bookmark(&a.0, &one, Some(&list_bookmarks(&a.0).unwrap()[0].id)).unwrap();
+        let first = list_bookmarks(&a.0).unwrap()[0].id.clone();
+        move_bookmark_items(&a.0, &[entry(&one, false)], None, Some(&first)).unwrap();
         a.upload(&mut c);
         b.sync(&mut c);
         assert_eq!(order(&b), ["https://one.test/", "https://two.test/"]);

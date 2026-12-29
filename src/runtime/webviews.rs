@@ -145,7 +145,7 @@ fn build_content_webview_once(
     let proxy_load = proxy.clone();
     let tab_id_ipc = tab_id.to_string();
     let media_key = uuid::Uuid::new_v4().to_string();
-    let media_key_ipc = media_key.clone();
+    let media_key_ipc = uuid::Uuid::new_v4().to_string();
     let pwd_key = uuid::Uuid::new_v4().to_string();
     let pwd_key_ipc = pwd_key.clone();
     let pip_key = uuid::Uuid::new_v4().to_string();
@@ -167,6 +167,12 @@ fn build_content_webview_once(
             &pip_key,
         ));
     #[cfg(windows)]
+    let builder = if !tab_id.starts_with("__app__:") {
+        builder.with_initialization_script(&media_frame_script(&media_key, &media_key_ipc))
+    } else {
+        builder
+    };
+    #[cfg(windows)]
     let builder = builder
         .with_browser_accelerator_keys(false)
         .with_theme(theme)
@@ -187,7 +193,7 @@ fn build_content_webview_once(
             }
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(body) {
                 if value["cmd"] == "media_hover" {
-                    if !MEDIA_ENABLED.load(Ordering::Acquire)
+                    if !MEDIA_ENABLED.load(Ordering::Acquire) || !MEDIA_BUTTON.load(Ordering::Acquire)
                         || body.len() > 512
                         || value["key"].as_str() != Some(media_key_ipc.as_str())
                     {
@@ -724,7 +730,7 @@ fn build_content_webview_once(
             MEDIA_IPC_KEYS.with(|m| {
                 m.borrow_mut().insert(tab_id.to_string(), media_key.clone());
             });
-            attach_media_document_handler(&wv, media_key);
+            attach_media_document_handler(&wv, media_key, tab_id.to_owned());
         }
         if !incognito {
             attach_csp_translate_check(&wv, proxy.clone());

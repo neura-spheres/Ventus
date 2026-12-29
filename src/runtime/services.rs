@@ -54,19 +54,14 @@ fn cloud_sync_kinds(event: &AppEvent) -> cloud::engine::Kinds<bool> {
         AppEvent::Chrome(cmd) => match cmd {
             ChromeCommand::BookmarkAdd
             | ChromeCommand::BookmarkAddUrl { .. }
-            | ChromeCommand::MoveBookmark { .. }
-            | ChromeCommand::MoveBookmarkFolder { .. }
-            | ChromeCommand::SetBarOrder { .. }
+            | ChromeCommand::BookmarkMoveItems { .. }
             | ChromeCommand::BookmarkRemove { .. }
-            | ChromeCommand::BookmarkRemoveById { .. }
-            | ChromeCommand::BookmarkRename { .. }
+            | ChromeCommand::BookmarkRemoveItems { .. }
+            | ChromeCommand::BookmarkUndo
+            | ChromeCommand::BookmarkEdit { .. }
             | ChromeCommand::BookmarkSetIconOnly { .. }
-            | ChromeCommand::BookmarkNewFolder
-            | ChromeCommand::BookmarkCreateFolder { .. }
-            | ChromeCommand::BookmarkMoveToFolder { .. }
-            | ChromeCommand::BookmarkRemoveFromFolder { .. }
-            | ChromeCommand::BookmarkFolderRename { .. }
-            | ChromeCommand::BookmarkFolderDelete { .. } => [true, false, false, false, false],
+            | ChromeCommand::BookmarkNewFolder { .. }
+            | ChromeCommand::BookmarkFolderRename { .. } => [true, false, false, false, false],
             ChromeCommand::HistoryClear
             | ChromeCommand::DeleteMatchingHistory { .. } => [false, true, false, false, true],
             ChromeCommand::SaveSettings { .. } => [false, false, true, false, true],
@@ -583,19 +578,14 @@ mod cloud_sync_tests {
         for cmd in [
             serde_json::json!({"cmd": "bookmark_add"}),
             serde_json::json!({"cmd": "bookmark_add_url", "url": "https://a.test"}),
-            serde_json::json!({"cmd": "move_bookmark", "id": "a"}),
-            serde_json::json!({"cmd": "move_bookmark_folder", "id": "a"}),
-            serde_json::json!({"cmd": "set_bar_order", "order": []}),
+            serde_json::json!({"cmd": "bookmark_move_items", "items": [{"id": "a"}]}),
             serde_json::json!({"cmd": "bookmark_remove", "url": "https://a.test"}),
-            serde_json::json!({"cmd": "bookmark_remove_by_id", "id": "a"}),
-            serde_json::json!({"cmd": "bookmark_rename", "id": "a", "title": "A"}),
+            serde_json::json!({"cmd": "bookmark_remove_items", "items": [{"id": "f", "folder": true}]}),
+            serde_json::json!({"cmd": "bookmark_undo"}),
+            serde_json::json!({"cmd": "bookmark_edit", "id": "a", "title": "A", "url": "https://a.test"}),
             serde_json::json!({"cmd": "bookmark_set_icon_only", "id": "a", "icon_only": true}),
-            serde_json::json!({"cmd": "bookmark_create_folder", "bookmark_id_a": "a", "bookmark_id_b": "b"}),
-            serde_json::json!({"cmd": "bookmark_move_to_folder", "bookmark_id": "a", "folder_id": "f"}),
-            serde_json::json!({"cmd": "bookmark_remove_from_folder", "bookmark_id": "a"}),
             serde_json::json!({"cmd": "bookmark_folder_rename", "folder_id": "f", "name": "F"}),
-            serde_json::json!({"cmd": "bookmark_folder_delete", "folder_id": "f"}),
-            serde_json::json!({"cmd": "bookmark_new_folder"}),
+            serde_json::json!({"cmd": "bookmark_new_folder", "name": "F"}),
         ] {
             assert_eq!(kinds(cmd.clone()), [true, false, false, false, false], "{cmd}");
         }

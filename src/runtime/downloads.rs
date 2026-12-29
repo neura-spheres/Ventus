@@ -13,6 +13,7 @@ struct PendingDownload {
     args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
     owner: String,
+    media: bool,
     url: String,
     name: String,
     mime: String,
@@ -25,6 +26,15 @@ struct PendingDownload {
 
 #[cfg(windows)]
 impl PendingDownload {
+    fn history_url(&self) -> String {
+        if self.media {
+            if let Ok(url)=url::Url::parse(&self.url) {
+                return browser::accel_download::media_history_url(url);
+            }
+        }
+        self.url.clone()
+    }
+
     fn cancel(&self) {
         unsafe {
             let _ = self
@@ -177,6 +187,8 @@ fn close_popup(popups: &mut HashMap<u64, PopupWindow>, id: u64) {
 fn drop_content_view(views: &mut HashMap<String, WebView>, id: &str) {
     set_pip_owner(id, None, false);
     clear_pending_context_menu_for_tab(id);
+    MEDIA_NATIVE.with(|m| { m.borrow_mut().remove(id); });
+    MEDIA_ASSETS.with(|m| { m.borrow_mut().remove(id); });
     MEDIA_IPC_KEYS.with(|m| {
         m.borrow_mut().remove(id);
     });
@@ -248,7 +260,20 @@ fn attach_download_handler(
                 .unwrap_or("download")
                 .to_string();
             let mime = read_pwstr(|p| op.MimeType(p));
-            let name = ensure_extension_for_mime(&raw_name, &mime);
+            let intent = MEDIA_NATIVE.with(|m| m.borrow_mut().get_mut(&owner)?.take(&url));
+            let media = intent.is_some();
+            let name = if let Some(NativeMediaIntent {stem,token,..}) = intent {
+                // Never turn a risky filename or unexpected HTML response into
+                // a media file just because a player referenced the URL.
+                let Some(ext) = browser::accel_download::media_extension(&mime) else {
+                    args.SetCancel(true)?;
+                    let _ = proxy.send_event(AppEvent::MediaStopped(token, Some("The host did not return a supported media file.")));
+                    return Ok(());
+                };
+                format!("{stem}.{ext}")
+            } else {
+                ensure_extension_for_mime(&raw_name, &mime)
+            };
             let already_prompted = take_native_save_as_download(&owner, &url);
             let chosen_target = (already_prompted && !result_path_str.is_empty())
                 .then(|| std::path::PathBuf::from(&result_path_str));
@@ -271,6 +296,7 @@ fn attach_download_handler(
                         trust: trust.clone(),
                         deferral,
                         owner: owner.clone(),
+                        media,
                         url: url.clone(),
                         name,
                         mime,
@@ -313,7 +339,10 @@ fn prepare_download(
                 p.mime.clone(),
                 p.chosen_target.clone(),
                 p.referer.clone(),
-                p.total,
+                // Stay in the browser session for a player-initiated transfer.
+                // A second, anonymous range probe could retrieve a different
+                // representation and send the top document's full referrer.
+                if p.media { None } else { p.total },
             )
         })
     }) else {
@@ -391,7 +420,7 @@ fn start_download(
     tracing::info!(target: "ventus::dl", id = %id, total = probe.total, "accelerated download started");
     let _ = proxy.send_event(AppEvent::DownloadStarted {
         id: Some(id.clone()),
-        url: pending.url.clone(),
+        url: pending.history_url(),
         filename: target
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -417,68 +446,7 @@ fn start_download(
     ));
 }
 
-const MEDIA_SCRIPT: &str = include_str!("../ui/media-download.js");
-static MEDIA_ENABLED: AtomicBool = AtomicBool::new(false);
-thread_local! {
-    static MEDIA_IPC_KEYS: std::cell::RefCell<HashMap<String, String>> =
-        std::cell::RefCell::new(HashMap::new());
-}
-
-fn media_script_for(key: &str) -> String {
-    format!(
-        "{{const __ventusMediaKey={};{MEDIA_SCRIPT}}}",
-        serde_json::json!(key)
-    )
-}
-
-// A document-ready callback lets existing WebViews follow settings on future
-// navigations without injecting even a bootstrap script into disabled pages.
-#[cfg(windows)]
-fn attach_media_document_handler(view: &WebView, key: String) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
-    use wv2core::Interface;
-    let Ok(core) = (unsafe { view.controller().CoreWebView2() }) else {
-        return;
-    };
-    let Ok(webview) = core.cast::<ICoreWebView2_2>() else {
-        return;
-    };
-    let script = media_script_for(&key);
-    let handler = webview2_com::DOMContentLoadedEventHandler::create(Box::new(move |sender, _| {
-        if MEDIA_ENABLED.load(Ordering::Acquire) {
-            if let Some(core) = sender {
-                let _ = run_in_core(&core, &script, false, |_| {});
-            }
-        }
-        Ok(())
-    }));
-    unsafe {
-        let _ = webview.add_DOMContentLoaded(&handler, &mut Default::default());
-    }
-}
-
-fn sync_media_setting(
-    enabled: bool,
-    views: &HashMap<String, WebView>,
-    probe: &mut Option<tokio::task::JoinHandle<()>>,
-) {
-    if MEDIA_ENABLED.load(Ordering::Acquire) == enabled {
-        return;
-    }
-    MEDIA_ENABLED.store(enabled, Ordering::Release);
-    if let Some(job) = probe.take() {
-        job.abort();
-    }
-    for (tab_id, view) in views {
-        if enabled {
-            if let Some(key) = MEDIA_IPC_KEYS.with(|m| m.borrow().get(tab_id).cloned()) {
-                eval_page(view, &media_script_for(&key));
-            }
-        } else {
-            eval_page(view, "window.__ventusDownloadMedia?.dispose?.()");
-        }
-    }
-}
+include!("media_detection.rs");
 
 // Never look up executables in a page-provided directory, the CWD or PATH.
 fn idm_path() -> Option<&'static std::path::Path> {
@@ -496,6 +464,8 @@ fn start_media_download(
     state: &AppState,
     incognito: bool,
     source: url::Url,
+    stem: String,
+    origin: Option<String>,
     action: MediaAction,
     stream: bool,
     allow_local: bool,
@@ -552,7 +522,7 @@ fn start_media_download(
     rt.spawn(async move {
         enum MediaTransfer {
             Stream(browser::media_stream::Input),
-            Direct(reqwest::Response),
+            Direct(browser::accel_download::MediaResponse),
         }
         let opened = if stream {
             let height = if let MediaAction::Height(h) = action {
@@ -568,14 +538,15 @@ fn start_media_download(
                 })
         } else {
             // Cross-origin <a download> navigates instead. Stream a public media response
-            // without passing the page's credentials, cookies or referrer to another site.
-            browser::accel_download::open_media(source.clone(), allow_local, &browser_user_agent())
+            // without cookies or credentials. Retry only with an observed origin.
+            browser::accel_download::open_media_with_origin(source.clone(), allow_local, &browser_user_agent(), origin)
                 .await
                 .map(|(response, name)| (MediaTransfer::Direct(response), name))
                 .ok_or("The host did not return a downloadable media file.")
         };
         let error = match opened {
             Ok((transfer, name)) => {
+                let name = media_filename(&stem, &name);
                 let overwrite = prefs.ask;
                 if prefs.ask {
                     let _ = proxy.send_event(AppEvent::MediaPrompting(token));
@@ -913,7 +884,7 @@ fn begin_native_download(
         tracing::info!(target: "ventus::dl", id = %id, owner = %pending.owner, filename = %filename, total = total.unwrap_or(0), "download started");
         let _ = proxy.send_event(AppEvent::DownloadStarted {
             id: Some(id),
-            url: pending.url.clone(),
+            url: pending.history_url(),
             filename,
             path: path_str,
             total,

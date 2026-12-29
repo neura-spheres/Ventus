@@ -3,6 +3,7 @@ pub mod bookmark_import;
 pub mod cookie_manager;
 pub mod downloads;
 pub mod extensions;
+pub mod media_registry;
 pub mod media_stream;
 pub mod navigation;
 pub mod omnibox;

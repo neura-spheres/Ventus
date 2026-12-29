@@ -234,9 +234,10 @@ mod tests {
     #[test]
     fn bookmark_folder_icons_toggle_the_modal() {
         let html = chrome_html();
-        assert!(html.contains("openFolderModal(${jsArg(f.id)},this,false,true)"));
-        assert!(html.contains("if (toggle && !rename && _activeFolderId === folderId"));
-        assert!(html.contains("closeFolderModal();\n    return;"));
+        assert!(html.contains("openFolderModal(${jsArg(f.id)},this)"));
+        assert!(html.contains(
+            "if (_fmPanels.length && _fmPanels[0].id === folderId) { closeFolderModal(); return; }"
+        ));
     }
 
     #[test]
@@ -259,9 +260,7 @@ mod tests {
     #[test]
     fn folder_bookmark_new_tab_closes_the_folder() {
         let html = chrome_html();
-        assert!(html.contains(
-            "if (el.closest('#folder-modal')) closeFolderModal();\n      send('OpenInNewTab', {url});"
-        ));
+        assert!(html.contains("closeFolderModal(); send('OpenInNewTab', {url: bm.url});"));
     }
 
     #[test]

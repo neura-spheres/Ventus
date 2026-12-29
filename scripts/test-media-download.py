@@ -1,7 +1,8 @@
-"""Debug WebView2 smoke test. Requires Playwright, yt-dlp, ffmpeg and rustc. Uses only loopback media."""
+"""Debug WebView2 media tests. Public pages are opt-in. Requires Playwright, yt-dlp, ffmpeg and rustc."""
 
 import base64
 import json
+import re
 import os
 import shutil
 import socket
@@ -36,6 +37,14 @@ class Handler(BaseHTTPRequestHandler):
                 <video controls width="420" height="210" src="/sample.webm?x=1&y=2"></video>
                 <audio controls src="{self.server.cdn}/tone.wav?token=temporary"></audio>
                 <audio controls controlslist="nodownload" src="/restricted.wav"></audio>""".encode()
+        elif path == "/embed":
+            mime = "text/html"
+            data = f'<style>body{{margin:0}}</style><iframe width=450 height=235 src="{self.server.nested}/inner"></iframe>'.encode()
+        elif path == "/inner":
+            mime = "text/html"
+            data = b'<style>body{margin:0}</style><video width=420 height=210 src="/no-extension" controls></video>'
+        elif path == "/no-extension":
+            mime, data = "video/webm", self.server.other
         elif path == "/post":
             mime = "text/html"
             data = b'<title>Public fixture</title><video controls src="/public.webm"></video>'
@@ -54,6 +63,8 @@ class Handler(BaseHTTPRequestHandler):
             mime, data = "audio/wav", self.server.audio
         self.send_response(200)
         self.send_header("Content-Type", mime)
+        if path == "/no-extension":
+            self.send_header("Content-Disposition", 'inline; filename="unrelated.webm"')
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -61,7 +72,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def ffprobe(path, *args):
     return json.loads(
-        subprocess.check_output(["ffprobe", "-v", "error", *args, "-of", "json", str(path)])
+        subprocess.check_output(
+            ["ffprobe", "-v", "error", *args, "-of", "json", str(path)]
+        )
     )
 
 
@@ -93,21 +106,36 @@ def exercise(chrome, root, origin, server, receiver):
         player.hover()
         button.wait_for()
         box = button.bounding_box()
-        assert box["width"] == box["height"] == 28
+        assert abs(box["width"] - 28) < 0.1 and abs(box["height"] - 28) < 0.1, box
         assert button.evaluate("b=>getComputedStyle(b).borderRadius") == "14px"
+
+    def completed(suffix, timeout=15000):
+        path = chrome.wait_for_function(
+            """([ext,seen])=>state.downloads.find(d=>d.status==='complete' &&
+                d.filename.endsWith(ext) && !seen.includes(d.local_path))?.local_path""",
+            arg=[suffix, list(saved_paths)],
+            timeout=timeout,
+        ).json_value()
+        saved_paths.add(path)
+        assert re.fullmatch(
+            r"127\.0\.0\.1_\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?: \(\d+\))?"
+            + re.escape(suffix),
+            Path(path).name,
+        ), path
+        return Path(path)
+
+    saved_paths = set()
 
     def save(player, name, data):
         hover(player)
         button.click()
-        chrome.wait_for_function(
-            "n=>state.downloads.some(d=>d.filename===n && d.status==='complete')",
-            arg=name,
-        )
-        assert (root / name).read_bytes() == data
+        path = completed(Path(name).suffix)
+        assert path.read_bytes() == data
         preparing.wait_for(state="hidden")
         assert content.url == origin
         chrome.evaluate("closeDownloadPanel()")
         print(name, "saved intact", flush=True)
+        return path
 
     content.mouse.move(10, 10)
     content.evaluate("""() => {
@@ -354,8 +382,9 @@ def exercise(chrome, root, origin, server, receiver):
     preparing.wait_for(timeout=1500)
     assert preparing.inner_text() == "Preparing download…"
     assert (
+        # The current reduced-motion theme retains progress indicators.
         preparing.evaluate("el=>getComputedStyle(el,'::before').animationName")
-        == "none"
+        == "spin"
     )
     assert (
         chrome.locator("#download-panel").evaluate(
@@ -371,24 +400,23 @@ def exercise(chrome, root, origin, server, receiver):
     content.mouse.move(10, 10)
     chrome.wait_for_timeout(150)
     content.evaluate("window.releaseMedia()")
-    chrome.wait_for_function(
-        "state.downloads.some(d=>d.filename==='sample.webm' && d.status==='complete')"
-    )
+    sample = completed(".webm")
     preparing.wait_for(state="hidden")
-    assert (root / "sample.webm").read_bytes() == server.video
+    assert sample.read_bytes() == server.video
+    assert chrome.evaluate("state.downloads[0].url") == origin + "sample.webm"
     chrome.evaluate("closeDownloadPanel()")
     chrome.emulate_media(reduced_motion="no-preference")
     print("Immediate feedback, delayed handoff and error state passed", flush=True)
-    save(audio, "tone.wav", server.audio)
+    tone = save(audio, "tone.wav", server.audio)
     assert (
-        chrome.evaluate("state.downloads.find(d=>d.filename==='tone.wav').url")
+        chrome.evaluate("state.downloads.find(d=>d.filename.endsWith('.wav')).url")
         == server.cdn + "/tone.wav"
     )
-    assert "temporary" not in (root / "tone.wav:Zone.Identifier").read_text()
+    assert "temporary" not in Path(str(tone) + ":Zone.Identifier").read_text()
     with sqlite3.connect(root / "neura.db") as db:
         assert (
             db.execute(
-                "SELECT url FROM downloads WHERE filename='tone.wav'"
+                "SELECT url FROM downloads WHERE filename=?", (tone.name,)
             ).fetchone()[0]
             == server.cdn + "/tone.wav"
         )
@@ -410,6 +438,12 @@ def exercise(chrome, root, origin, server, receiver):
         await img.decode();
         await (await fetch('/unlinked.wav?secret=test')).arrayBuffer();
     }""")
+    compact = content.evaluate("window.__ventusDownloadMedia(0,'list')")
+    assert any(
+        r.get("name") == "unlinked.wav" and r["url"].startswith("sha256:")
+        for r in compact
+    )
+    assert "secret=test" not in json.dumps(compact)
     for name, data in [("tile.png", server.image), ("unlinked.wav", server.audio)]:
         chrome.evaluate("openDownloadPanel(false)")
         chrome.locator("#dl-media-btn").click()
@@ -422,11 +456,8 @@ def exercise(chrome, root, origin, server, receiver):
             and "restricted.wav" not in choices.inner_text()
         )
         choice.click()
-        chrome.wait_for_function(
-            "n=>state.downloads.some(d=>d.filename===n && d.status==='complete')",
-            arg=name,
-        )
-        assert (root / name).read_bytes() == data
+        path = completed(Path(name).suffix)
+        assert path.read_bytes() == data
         chrome.evaluate("closeDownloadPanel()")
     print("DOM image and network-only audio saved intact", flush=True)
     cdp = content.context.new_cdp_session(content)
@@ -447,31 +478,77 @@ def exercise(chrome, root, origin, server, receiver):
 
     def listeners():
         return sum(
-            e["scriptId"] == script
+            e["scriptId"] == script and e["type"] != "message"
             for target in ["window", "document"]
             for e in cdp.send(
                 "DOMDebugger.getEventListeners", {"objectId": obj(target)}
             )["listeners"]
         )
 
+    for visible in (False, True):
+        chrome.evaluate("openSettings('general')")
+        chrome.locator("#toggle-media-download-button").click()
+        chrome.wait_for_function(
+            "v=>state.settings.downloads.media_download_button===v", arg=visible
+        )
+        chrome.evaluate("closeSettings()")
+        content.mouse.move(10, 10)
+        video.hover()
+        chrome.wait_for_timeout(300)
+        assert button.is_visible() == visible
+        assert not chrome.locator("#dl-media-btn").evaluate("b=>b.hidden")
+        if not visible:
+            image = content.locator("img").first
+            image.evaluate(
+                "img=>img.style.cssText='position:fixed;top:60px;left:520px;width:220px;height:120px'"
+            )
+            image.hover()
+            chrome.wait_for_timeout(200)
+            assert button.is_hidden()
+            image.evaluate("img=>img.removeAttribute('style')")
+            chrome.evaluate("openDownloadPanel(false)")
+            chrome.locator("#dl-media-btn").click()
+            chrome.locator("#media-choices button", has_text="sample.webm").wait_for()
+            chrome.evaluate("closeDownloadPanel()")
+    print("Hidden button leaves Page media usable", flush=True)
     initial = listeners()
     assert initial > 0
     for enabled in (False, True):
         chrome.evaluate("openSettings('general')")
-        chrome.locator("#toggle-media-download-button").click()
+        chrome.locator("#toggle-media-detection").click()
         chrome.wait_for_function(
-            "v=>state.settings.downloads.media_download_button===v", arg=enabled
+            "v=>state.settings.downloads.media_detection===v", arg=enabled
         )
         chrome.evaluate("closeSettings()")
         content.wait_for_function("v=>!!window.__ventusDownloadMedia===v", arg=enabled)
         assert chrome.locator("#dl-media-btn").evaluate("b=>b.hidden") != enabled
         if not enabled:
             assert listeners() == 0
+            # Creation of child windows used to walk the DOM with detection off.
+            content.evaluate("""async () => {
+                window.frameScans=0;
+                const query=document.querySelectorAll.bind(document);
+                document.querySelectorAll=s=>{
+                    if (s==='iframe,frame' || s==='*') frameScans++;
+                    return query(s);
+                };
+                await Promise.all(Array.from({length:8},()=>new Promise(resolve=>{
+                    const f=document.createElement('iframe');
+                    f.hidden=true;
+                    f.srcdoc='<p>fixture</p>';
+                    f.onload=resolve;
+                    document.body.append(f);
+                })));
+            }""")
             content.evaluate("lookups.hits = lookups.resources = 0")
             content.mouse.move(10, 10)
             content.mouse.move(310, 100, steps=24)
             chrome.wait_for_timeout(150)
             assert content.evaluate("lookups") == {"hits": 0, "resources": 0}
+            assert content.evaluate("frameScans") == 0
+            print(
+                "Disabled detector made zero frame scans for eight iframes", flush=True
+            )
             print(
                 f"Disabled on live tab: {initial} detector listeners reduced to zero",
                 flush=True,
@@ -483,7 +560,7 @@ def exercise(chrome, root, origin, server, receiver):
             saved = db.execute(
                 "SELECT value FROM settings WHERE key='app_settings'"
             ).fetchone()[0]
-            assert json.loads(saved)["downloads"]["media_download_button"] == enabled
+            assert json.loads(saved)["downloads"]["media_detection"] == enabled
         content.mouse.move(10, 10)
         video.hover()
         chrome.wait_for_timeout(450)
@@ -525,7 +602,7 @@ def exercise(chrome, root, origin, server, receiver):
         arg=origin + "post",
         timeout=45000,
     )
-    assert (root / "video.webm").read_bytes() == server.video
+    assert completed(".webm").read_bytes() == server.video
     preparing.wait_for(state="hidden")
     chrome.evaluate("closeDownloadPanel()")
     print("Scrolling feed, overlaid controls and public stream passed", flush=True)
@@ -556,12 +633,9 @@ def exercise(chrome, root, origin, server, receiver):
     ).inner_text()
     options.get_by_text("180p", exact=True).click()
     preparing.wait_for(timeout=1500)
-    chrome.wait_for_function(
-        "state.downloads.some(d=>d.filename==='video.mp4' && d.status==='complete')",
-        timeout=45000,
-    )
+    selected = completed(".mp4", 45000)
     preparing.wait_for(state="hidden")
-    probe = ffprobe(root / "video.mp4", "-show_format", "-show_streams")
+    probe = ffprobe(selected, "-show_format", "-show_streams")
     assert (
         "mp4" in probe["format"]["format_name"]
         and float(probe["format"]["duration"]) >= 1.9
@@ -585,7 +659,8 @@ def exercise(chrome, root, origin, server, receiver):
         "state.downloads.find(d=>d.url.endsWith('/alternate.m3u8')).local_path"
     )
     assert {
-        s["codec_name"] for s in ffprobe(path, "-show_entries", "stream=codec_name")["streams"]
+        s["codec_name"]
+        for s in ffprobe(path, "-show_entries", "stream=codec_name")["streams"]
     } == {"h264", "mp3"}
     chrome.evaluate("closeDownloadPanel()")
     print("Automatic stream from Page media retained MP3 audio", flush=True)
@@ -606,7 +681,556 @@ def exercise(chrome, root, origin, server, receiver):
         "state.downloads.find(d=>d.url.startsWith('blob:')).local_path"
     )
     assert Path(path).read_bytes() == server.video
+    saved_paths.add(path)
     print("File-backed blob saved intact", flush=True)
+    chrome.evaluate("closeDownloadPanel()")
+    content.evaluate(
+        """async url=>{
+        document.body.innerHTML='<video width=200 height=100 src="/sample.webm"></video>' +
+            '<iframe id="outer" style="display:block" width=470 height=260></iframe>';
+        document.querySelector('#outer').src=url;
+        await (await fetch('/no-extension?sign=network')).arrayBuffer();
+        performance.clearResourceTimings();
+    }""",
+        server.cdn.replace("127.0.0.1", "localhost") + "/embed",
+    )
+    inner = content.frame_locator("#outer").frame_locator("iframe").locator("video")
+    inner.wait_for()
+    assert inner.evaluate("v=>v.ownerDocument.defaultView!==window.top")
+    hover(inner)
+    outer = content.locator("#outer")
+    nested_frame = content.frame_locator("#outer").locator("iframe")
+    # Locator.bounding_box on nested OOPIFs omits iframe borders. Add
+    # each content-box origin explicitly in the page's CSS coordinates.
+    offsets = [
+        el.evaluate("""el=>{const r=el.getBoundingClientRect();
+        return [r.x+el.clientLeft,r.y+el.clientTop]}""")
+        for el in (outer, nested_frame)
+    ]
+    rect = inner.evaluate("v=>v.getBoundingClientRect().toJSON()")
+    check_corner(
+        rect["right"] + sum(x for x, y in offsets),
+        rect["top"] + sum(y for x, y in offsets),
+    )
+    button.click()
+    nested = completed(".webm")
+    assert nested.read_bytes() == server.other and nested.read_bytes() != server.video
+    print("Nested cross-origin iframe saved the correct competing video", flush=True)
+    chrome.evaluate("closeDownloadPanel()")
+    content.mouse.move(10, 10)
+    inner.evaluate("""async v=>{
+        const img=document.createElement('img');
+        v.width=225;
+        img.width=200; img.height=180; img.src='/tile.png';
+        v.after(img);
+        await img.decode();
+    }""")
+    hover(content.frame_locator("#outer").frame_locator("iframe").locator("img"))
+    assert button.get_attribute("aria-label") == "Download image"
+    button.click()
+    assert completed(".png").read_bytes() == server.image
+    chrome.evaluate("closeDownloadPanel()")
+    print("Nested cross-origin image saved intact", flush=True)
+    chrome.evaluate("openDownloadPanel(false)")
+    chrome.locator("#dl-media-btn").click()
+    rows = chrome.locator("#media-choices button", has_text="no-extension")
+    rows.first.wait_for()
+    assert rows.count() == 2, chrome.locator("#media-choices").inner_text()
+    assert "sign=" not in chrome.locator("#media-choices").inner_text()
+    rows.last.click()
+    assert completed(".webm").read_bytes() == server.other
+    print(
+        "Extensionless network response survived cleared resource timings", flush=True
+    )
+
+    chrome.evaluate("closeDownloadPanel()")
+    before = chrome.evaluate("state.downloads.length")
+    content.evaluate("""async () => {
+        document.body.innerHTML='<video controls width=420 height=210></video><video width=100></video>';
+        document.querySelector('video').src=URL.createObjectURL(new MediaSource());
+        await Promise.all(['/alternate.m3u8','/quality.m3u8'].map(url=>fetch(url).then(r=>r.text())));
+    }""")
+    hover(content.locator("video").first)
+    button.click()
+    chrome.locator("#media-choices button", has_text="quality.m3u8").wait_for()
+    chrome.locator("#media-choices button", has_text="alternate.m3u8").wait_for()
+    assert chrome.evaluate("state.downloads.length") == before
+    print("Ambiguous streams open Page media without starting a transfer", flush=True)
+    chrome.evaluate("closeDownloadPanel()")
+    content.goto(origin + "post")
+    content.wait_for_function("!!window.__ventusDownloadMedia")
+    chrome.evaluate("openDownloadPanel(false)")
+    chrome.locator("#dl-media-btn").click()
+    chrome.locator("#media-choices button", has_text="public.webm").wait_for()
+    assert "quality.m3u8" not in chrome.locator("#media-choices").inner_text()
+    assert "no-extension" not in chrome.locator("#media-choices").inner_text()
+    print("Navigation cleared the previous media list", flush=True)
+    chrome.evaluate("closeDownloadPanel()")
+    # A watch page often uses hidden audio for UI cues and keeps an empty
+    # video element ready for previews. Neither is another stream.
+    content.evaluate("""() => {
+        document.body.style.margin='50px';
+        document.body.innerHTML = '<video width=420 height=210 controls></video>' +
+            '<audio src="/tone.wav"></audio>'.repeat(4) + '<video hidden></video>';
+        document.querySelector('video').src=URL.createObjectURL(new MediaSource());
+    }""")
+    hover(content.locator("video").first)
+    button.click()
+    assert completed(".webm", 45000).read_bytes() == server.video
+    assert chrome.locator("#media-choices").is_hidden()
+    print("One-click stream ignored four sound effects and a preview slot", flush=True)
+    chrome.evaluate("closeDownloadPanel()")
+    # A standalone post and its replies can all be articles. Some sites use
+    # a generated element ID and a plain-text link back to the current post.
+    content.evaluate("""() => {
+        const item=document.createElement('article');
+        item.innerHTML='<a id="_r_2v_" href="/post">1:56 AM · Sep 30, 2022</a>';
+        document.body.append(item,document.createElement('article'));
+        item.prepend(document.querySelector('video'));
+        item.querySelector('video').src=URL.createObjectURL(new MediaSource());
+    }""")
+    hover(content.locator("article video"))
+    token = chrome.evaluate("mediaCandidate.token")
+    result = content.evaluate("t=>window.__ventusDownloadMedia(t,'save')", token)
+    assert result == {"stream": origin + "post"}, result
+    content.evaluate("""()=>{
+        const video = document.querySelector('article video');
+        document.body.prepend(video);
+        video.src=URL.createObjectURL(new MediaSource());
+        document.querySelectorAll('article').forEach(a=>a.remove());
+    }""")
+    content.evaluate("""async () => {
+        document.head.insertAdjacentHTML('beforeend','<meta property="og:type" content="video.other">');
+        await Promise.all(['/alternate.m3u8','/quality.m3u8'].map(url=>fetch(url).then(r=>r.text())));
+    }""")
+    hover(content.locator("video").first)
+    button.click()
+    assert completed(".webm", 45000).read_bytes() == server.video
+    assert chrome.locator("#media-choices").is_hidden()
+    chrome.evaluate("closeDownloadPanel()")
+    # An actual second player on a watch page must still prevent a guess.
+    content.evaluate("""() => {
+        const second = document.querySelector('video[hidden]');
+        second.src = URL.createObjectURL(new MediaSource());
+        second.width = 240;
+        second.hidden = false;
+    }""")
+    hover(content.locator("video").first)
+    button.click()
+    chrome.locator("#media-choices button", has_text="alternate.m3u8").wait_for()
+    print(
+        "Watch page resolved multiple playlists but rejected competing players",
+        flush=True,
+    )
+    chrome.evaluate("closeDownloadPanel()")
+    # A responsive image must save currentSrc, not the fallback or parent link.
+    content.evaluate("""async () => {
+        document.body.style.margin="50px";
+        document.body.innerHTML='<a href="#opened"><picture><source srcset="/tile.png?chosen">'+
+          '<img width=320 height=180 src="/missing"></picture></a>';
+        await document.querySelector("img").decode();
+    }""")
+    photo = content.locator("img")
+    hover(photo)
+    assert button.get_attribute("aria-label") == "Download image"
+    button.click()
+    assert completed(".png").read_bytes() == server.image
+    chrome.evaluate("closeDownloadPanel()")
+    photo.click()
+    assert content.url.endswith("#opened")
+    for kind in ("blob", "data"):
+        photo.evaluate(
+            """async (img, kind)=>{
+            img.previousElementSibling?.remove();
+            const blob=await (await fetch('/tile.png')).blob();
+            if (kind==='blob') img.src=URL.createObjectURL(blob);
+            else img.src=await new Promise(resolve=>{
+                const reader=new FileReader();
+                reader.onload=()=>resolve(reader.result);
+                reader.readAsDataURL(blob);
+            });
+            await img.decode();
+        }""",
+            kind,
+        )
+        hover(photo)
+        assert button.get_attribute("data-idm") == "false"
+        button.click()
+        assert completed(".png").read_bytes() == server.image
+        chrome.evaluate("closeDownloadPanel()")
+    print(
+        "Responsive, Blob and data images saved intact, link remained clickable",
+        flush=True,
+    )
+
+    content.evaluate("""() => {
+        document.body.innerHTML='<div role="img" style="width:320px;height:180px;background:url(/tile.png)"></div>';
+    }""")
+    hover(content.locator('[role="img"]'))
+    button.click()
+    assert completed(".png").read_bytes() == server.image
+    chrome.evaluate("closeDownloadPanel()")
+    print("CSS image tile saved intact", flush=True)
+
+    # Route the public origin to fixtures so this test never contacts TikTok.
+    post = "https://www.tiktok.com/@fixture/video/123456789"
+    content.route(
+        post,
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body="<title>Post</title><script>window.playerFetch=fetch</script>",
+        ),
+    )
+
+    def local_mp4(route):
+        marker = b"A" if "selected" in route.request.url else b"B"
+        route.fulfill(
+            content_type="video/mp4",
+            headers={"Access-Control-Allow-Origin": "*"},
+            body=b"0000ftyp" + marker * 4992,
+        )
+
+    content.route("https://media.example/*.mp4", local_mp4)
+    content.goto(post)
+    content.wait_for_function("!!window.__ventusDownloadMedia")
+    # A feed can render the playing video underneath a separate presentation
+    # layer. Simulate a second preloaded MP4 arriving after the selected one.
+    content.evaluate("""() => {
+        document.body.style.margin='50px';
+        document.body.innerHTML='<article><section data-player-item-id="123456789" '+
+          'style="position:relative;width:420px;height:210px">'+
+          '<video width=420 height=210 style="opacity:0"></video>'+
+          '<div id="surface" style="position:absolute;inset:0"></div></section></article><article></article>';
+        const v=document.querySelector('video');
+        v.src=URL.createObjectURL(new MediaSource());
+        Object.defineProperties(v,{readyState:{value:4},duration:{value:12.4}});
+        const name='https://media.example/selected.mp4';
+        const video={duration:12,downloadAddr:name,bitrateInfo:[{PlayAddr:{UrlList:[name],DataSize:"5000"}}]};
+        const data=document.createElement('script');
+        data.type='application/json';
+        data.id='__UNIVERSAL_DATA_FOR_REHYDRATION__';
+        data.textContent=JSON.stringify({__DEFAULT_SCOPE__:{'webapp.video-detail':{
+            itemInfo:{itemStruct:{id:'123456789',video}}}}});
+        document.head.append(data);
+        return Promise.all([name,'https://media.example/preview.mp4'].map(async url=>{
+            const response=await window.playerFetch(url);
+            return (await response.blob()).size;
+        }));
+    }""")
+    hover(content.locator("#surface"))
+    token = chrome.evaluate("mediaCandidate.token")
+    assert (
+        content.evaluate(
+            """async t=>{
+        const {browser}=await window.__ventusDownloadMedia(t,'save');
+        return (await (await fetch(browser)).text()).slice(8);
+    }""",
+            token,
+        )
+        == "A" * 4992
+    )
+    content.evaluate(
+        "document.querySelector('section').dataset.playerItemId='987654321'"
+    )
+    assert content.evaluate("t=>window.__ventusDownloadMedia(t,'save')", token) is None
+    # This synthetic save called the detector directly. Mirror the native
+    # click handler's dismissal before hovering over the next rendition.
+    chrome.evaluate("hideMediaDownload()")
+    content.evaluate("""()=>{
+        document.querySelector('section').dataset.playerItemId='123456789';
+        Object.defineProperty(document.querySelector('video'),'currentSrc',{
+            value:'https://media.example/selected.mp4'
+        });
+    }""")
+    hover(content.locator("#surface"))
+    token = chrome.evaluate("mediaCandidate.token")
+    result = content.evaluate("t=>window.__ventusDownloadMedia(t,'save')", token)
+    assert result["browser"].startswith("blob:https://www.tiktok.com/")
+    print(
+        "Matched stream and direct playback and rejected a recycled feed card",
+        flush=True,
+    )
+
+
+def public_sites(chrome, root):
+    """Opt-in live checks. Compare saved files with the exact source of each player."""
+    import hashlib
+    from urllib.parse import urlparse
+
+    chrome.set_default_timeout(15000)
+    chrome.wait_for_function("window.__neura && state.settings?.downloads")
+    for page_url, target in [
+        (
+            "https://www.w3schools.com/html/tryit.asp?filename=tryhtml5_video_bear",
+            "movie.mp4",
+        ),
+        (
+            "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/video",
+            "flower.",
+        ),
+        (
+            "https://www.w3schools.com/html/tryit.asp?filename=tryhtml_images_trulli",
+            "pic_trulli.jpg",
+        ),
+    ]:
+        image = target.endswith(".jpg")
+        host = urlparse(page_url).hostname
+        chrome.evaluate("url=>send('Navigate',{url})", page_url)
+        player = None
+        for i in range(120):
+            chrome.wait_for_timeout(250)
+            content = next(
+                (p for p in chrome.context.pages if urlparse(p.url).hostname == host),
+                None,
+            )
+            if content:
+                for frame in content.frames:
+                    try:
+                        for v in frame.locator(
+                            'img[src*="trulli"]' if image else "video"
+                        ).all():
+                            if target in v.evaluate("v=>v.currentSrc", timeout=1200):
+                                player = v
+                                break
+                    except Exception:
+                        continue
+                    if player:
+                        break
+            if player:
+                break
+        assert player, [
+            (p.url.split("?")[0][:100], p.title()) for p in chrome.context.pages
+        ]
+        if not image:
+            assert frame != content.main_frame
+        print(
+            "Live image" if image else "Live iframe",
+            host,
+            frame.url.split("?")[0][:80],
+            flush=True,
+        )
+        player.scroll_into_view_if_needed()
+        if image:
+            player.evaluate("v=>v.decode()")
+        else:
+            player.evaluate("v=>{v.muted=true; v.play().catch(()=>{});}")
+        chrome.wait_for_timeout(900)
+        player.hover(timeout=8000)
+        button = chrome.locator("#media-download")
+        try:
+            button.wait_for(timeout=4000)
+        except Exception:
+            print(
+                "Player",
+                player.bounding_box(),
+                player.evaluate(
+                    "v=>[v.currentSrc.split('?')[0],v.readyState,v.error?.code,v.controlsList?.value]"
+                ),
+                flush=True,
+            )
+            chrome.evaluate("openDownloadPanel(false)")
+            chrome.locator("#dl-media-btn").click()
+            chrome.wait_for_timeout(1000)
+            print(chrome.locator("#media-choices").inner_text()[:500])
+            raise
+        src = player.evaluate("v=>v.currentSrc")
+        box = player.bounding_box()
+        marker = button.bounding_box()
+        assert box["x"] <= marker["x"] <= box["x"] + box["width"], (box, marker)
+        previous = chrome.evaluate("state.downloads.map(d=>d.id)")
+        button.click()
+        try:
+            path = chrome.wait_for_function(
+                "old=>state.downloads.find(d=>!old.includes(d.id)&&d.status==='complete')?.local_path",
+                arg=previous,
+                timeout=30000,
+            ).json_value()
+        except Exception:
+            print(
+                chrome.locator("#media-preparing").text_content(),
+                chrome.evaluate("state.downloads.map(d=>[d.filename,d.status])"),
+            )
+            raise
+        path = Path(path)
+        assert path.name.startswith(host.removeprefix("www.") + "_"), path
+        assert src == player.evaluate("v=>v.currentSrc")
+        expected = player.evaluate("""async v=>{
+            const r=await fetch(v.currentSrc);
+            if (r.status!==200) throw Error('HTTP '+r.status);
+            const digest=await crypto.subtle.digest('SHA-256',await r.arrayBuffer());
+            return [...new Uint8Array(digest)].map(c=>c.toString(16).padStart(2,'0')).join('');
+        }""")
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == expected
+        stream = ffprobe(path, "-select_streams", "v:0", "-show_streams")["streams"][0]
+        assert [stream["width"], stream["height"]] == player.evaluate(
+            "v=>[v.videoWidth||v.naturalWidth,v.videoHeight||v.naturalHeight]"
+        )
+        print(
+            "Verified",
+            path.name,
+            path.stat().st_size,
+            stream["codec_name"],
+            stream["width"],
+            stream["height"],
+            expected,
+            flush=True,
+        )
+        chrome.evaluate("closeDownloadPanel()")
+
+
+def verify_tiktok_file(path, probe, duration, playback, file_hash):
+    """Match the original MP4 byte for byte, then actually decode its audio."""
+    import hashlib
+
+    assert playback is not None, "No matching playback response"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if file_hash and re.fullmatch("[0-9a-fA-F]{32}", file_hash):
+        assert (
+            hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+            == file_hash.lower()
+        ), "Wrong post file hash"
+    else:
+        assert digest == hashlib.sha256(playback.body()).hexdigest(), (
+            "Saved a different MP4"
+        )
+    audio = next(s for s in probe["streams"] if s["codec_type"] == "audio")
+    assert abs(float(audio["duration"]) - duration) < 1
+    audio_log = subprocess.run(
+        [
+            "ffmpeg",
+            "-nostdin",
+            "-hide_banner",
+            "-xerror",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-af",
+            "volumedetect",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    ).stderr
+    peak = re.search(rb"max_volume: (-?[\d.]+) dB", audio_log)
+    assert peak and float(peak[1]) > -70, "Silent or undecodable audio"
+    print(
+        "Matched playback, saved SHA-256", digest, "peak dB", float(peak[1]), flush=True
+    )
+
+
+def public_player(chrome, url):
+    """Exercise the actual overlay on a single public VOD page in a fresh profile."""
+    from urllib.parse import urlparse
+
+    host = urlparse(url).hostname
+    assert url.startswith("https://") and host
+    tiktok = host == "www.tiktok.com" and "/video/" in urlparse(url).path
+    responses = {}
+
+    def observe(response):
+        if response.status == 200 and response.headers.get(
+            "content-type", ""
+        ).startswith("video/mp4"):
+            responses[response.url] = response
+
+    if tiktok:
+        chrome.context.on("response", observe)
+    chrome.set_default_timeout(25000)
+    chrome.wait_for_function("window.__neura && state.settings?.downloads")
+    chrome.evaluate("url=>send('Navigate',{url})", url)
+    for _ in range(150):
+        chrome.wait_for_timeout(200)
+        content = next(
+            (p for p in chrome.context.pages if urlparse(p.url).hostname == host), None
+        )
+        if content:
+            break
+    assert content, "Page unavailable"
+    player = content.locator("video:visible").first
+    if tiktok:
+        post = urlparse(url).path.rstrip("/").split("/")[-1]
+        assert post.isdecimal()
+        player = content.locator(f'[data-player-item-id="{post}"] video').first
+    player.wait_for(timeout=35000)
+    player.evaluate("v=>{v.muted=true; v.play().catch(()=>{});}")
+    content.wait_for_function(
+        "v=>v.readyState>=1 && Number.isFinite(v.duration) && v.duration>0",
+        arg=player.element_handle(),
+    )
+    chrome.wait_for_timeout(1500)
+    # Dismiss the optional sign-up prompt if it covers the public reel.
+    if host == "www.instagram.com":
+        close = content.locator(
+            '[role=dialog] [aria-label="Close"],[role=dialog] [aria-label="Tutup"]'
+        ).first
+        if close.is_visible():
+            close.click()
+    duration = player.evaluate("v=>v.duration")
+    if tiktok:
+        candidates = player.evaluate("""v=>{
+            const data=JSON.parse(document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__').textContent);
+            const item=data.__DEFAULT_SCOPE__['webapp.video-detail'].itemInfo.itemStruct;
+            if (item.id!==v.closest('[data-player-item-id]').dataset.playerItemId) return [];
+            return Object.fromEntries(item.video.bitrateInfo.flatMap(b=>b.PlayAddr.UrlList.map(url=>[url,b.PlayAddr.FileHash])));
+        }""")
+        originals = [responses[u] for u in candidates if u in responses]
+        assert originals, "Post did not load an identifiable MP4"
+    print(
+        host,
+        "player source",
+        player.evaluate("v=>v.currentSrc.split(':')[0]"),
+        "duration",
+        duration,
+        "elements",
+        content.locator("video,audio").count(),
+        flush=True,
+    )
+    assert duration and 0 < duration < 600
+    player.hover(position={"x": 60, "y": 80}, force=True)
+    button = chrome.locator("#media-download")
+    button.wait_for(timeout=8500)
+    button.click()
+    chrome.wait_for_function(
+        """()=>!document.querySelector('#media-choices').hidden ||
+        document.querySelector('#media-preparing.failed') ||
+        state.downloads.some(d=>['complete','failed','cancelled'].includes(d.status))""",
+        timeout=420000,
+    )
+    assert chrome.locator("#media-choices").is_hidden(), "Opened Page media"
+    data = chrome.evaluate("state.downloads.map(d=>[d.status,d.local_path])")
+    assert len(data) == 1 and data[0][0] == "complete", data
+    path = Path(data[0][1])
+    assert path.name.startswith(host.removeprefix("www.") + "_")
+    probe = ffprobe(path, "-show_streams", "-show_format")
+    saved_duration = float(probe["format"]["duration"])
+    tracks = [
+        (s["codec_type"], s["codec_name"], s.get("height")) for s in probe["streams"]
+    ]
+    print("Saved", path.name, path.stat().st_size, saved_duration, tracks, flush=True)
+    assert any(t[0] == "video" for t in tracks)
+    assert abs(duration - saved_duration) < 1, "Saved a different duration"
+    if tiktok:
+        assert chrome.evaluate("state.downloads[0].url.startsWith('blob:')"), (
+            "Re-requested the video"
+        )
+        original = next(
+            (
+                r
+                for r in originals
+                if int(r.headers.get("content-length", 0)) == path.stat().st_size
+            ),
+            None,
+        )
+        verify_tiktok_file(
+            path,
+            probe,
+            duration,
+            original,
+            candidates[original.url] if original else None,
+        )
 
 
 def run(root, server, pw):
@@ -664,6 +1288,10 @@ def run(root, server, pw):
         browser.new_browser_cdp_session().send(
             "Browser.setDownloadBehavior", {"behavior": "default"}
         )
+        if url := os.environ.get("VENTUS_TEST_PLAYER_URL"):
+            return public_player(chrome, url)
+        if os.environ.get("VENTUS_TEST_PUBLIC_MEDIA") == "1":
+            return public_sites(chrome, root)
         exercise(
             chrome,
             root,
@@ -671,6 +1299,14 @@ def run(root, server, pw):
             server,
             folder / "args.txt",
         )
+    except Exception:
+        if "chrome" in locals() and not chrome.is_closed():
+            print("Views", [(p.url[:85], p.title()[:60]) for p in chrome.context.pages])
+            print(
+                chrome.evaluate("""()=>[typeof window.__neura, document.querySelector('#media-preparing')?.textContent,
+                window.__neura && state.downloads.map(d=>[d.filename,d.status])]""")
+            )
+        raise
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -759,6 +1395,23 @@ if __name__ == "__main__":
                 ],
                 check=True,
             )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=red:s=320x160",
+                "-t",
+                "1",
+                str(root / "second.webm"),
+            ],
+            check=True,
+        )
+        server.other = (root / "second.webm").read_bytes()
+        cdn.nested = f"http://127.0.0.1:{server.server_port}"
         server.video = (root / "sample.webm").read_bytes()
         server.audio = cdn.audio = (root / "tone.wav").read_bytes()
         (root / "sample.webm").unlink()

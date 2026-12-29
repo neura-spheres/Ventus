@@ -283,26 +283,34 @@ pub async fn run(
 
 // Use a recognized response type for the extension. Neither the page nor
 // Content-Disposition gets to choose a path or executable suffix.
+pub fn media_extension(mime: &str) -> Option<&'static str> {
+    Some(
+        match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+            "video/mp4" | "video/x-m4v" => "mp4",
+            "video/webm" | "audio/webm" => "webm",
+            "video/ogg" | "audio/ogg" => "ogg",
+            "video/quicktime" => "mov",
+            "video/x-matroska" => "mkv",
+            "audio/mp4" | "audio/x-m4a" => "m4a",
+            "audio/mpeg" => "mp3",
+            "audio/aac" => "aac",
+            "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+            "audio/flac" | "audio/x-flac" => "flac",
+            "audio/opus" => "opus",
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/gif" => "gif",
+            "image/avif" => "avif",
+            "image/webp" => "webp",
+            "image/bmp" => "bmp",
+            "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
+            _ => return None,
+        },
+    )
+}
+
 fn media_filename(url: &url::Url, mime: &str) -> Option<String> {
-    let ext = match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
-        "video/mp4" | "video/x-m4v" => "mp4",
-        "video/webm" | "audio/webm" => "webm",
-        "video/ogg" | "audio/ogg" => "ogg",
-        "video/quicktime" => "mov",
-        "video/x-matroska" => "mkv",
-        "audio/mp4" | "audio/x-m4a" => "m4a",
-        "audio/mpeg" => "mp3",
-        "audio/aac" => "aac",
-        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
-        "audio/flac" | "audio/x-flac" => "flac",
-        "audio/opus" => "opus",
-        "image/jpeg" => "jpg",
-        "image/png" => "png",
-        "image/gif" => "gif",
-        "image/avif" => "avif",
-        "image/webp" => "webp",
-        _ => return None,
-    };
+    let ext = media_extension(mime)?;
     let file = url.path_segments()?.next_back()?;
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let stem: String = stem
@@ -324,56 +332,173 @@ fn media_filename(url: &url::Url, mime: &str) -> Option<String> {
     Some(format!("{name}.{ext}"))
 }
 
-pub async fn open_media(
-    url: url::Url,
+pub struct MediaResponse {
+    response: reqwest::Response,
+    request: reqwest::RequestBuilder,
+    total: Option<u64>,
+    offset: u64,
+    end: Option<u64>,
+    validator: Option<reqwest::header::HeaderValue>,
+}
+
+impl MediaResponse {
+    async fn next(&mut self) -> anyhow::Result<Option<bytes::Bytes>> {
+        loop {
+            if let Some(bytes) = self.response.chunk().await? {
+                self.offset += bytes.len() as u64;
+                anyhow::ensure!(
+                    self.end.is_none_or(|end| self.offset <= end),
+                    "invalid media range"
+                );
+                return Ok(Some(bytes));
+            }
+            anyhow::ensure!(
+                self.end.is_none_or(|end| self.offset == end),
+                "short media range"
+            );
+            let Some(total) = self.total.filter(|n| *n > self.offset) else {
+                return Ok(None);
+            };
+            let validator = self
+                .validator
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("no range validator"))?;
+            let next = self
+                .request
+                .try_clone()
+                .ok_or_else(|| anyhow::anyhow!("cannot repeat media request"))?
+                .header("Range", format!("bytes={}-", self.offset))
+                .header("If-Range", validator.clone())
+                .send()
+                .await?;
+            let (start, end, size) =
+                content_range(&next).ok_or_else(|| anyhow::anyhow!("missing range"))?;
+            anyhow::ensure!(
+                next.status() == 206
+                    && !is_encoded(&next)
+                    && start == self.offset
+                    && size == total
+                    && end >= start
+                    && end < total
+                    && range_validator(&next) == Some(validator),
+                "media changed"
+            );
+            self.end = Some(end + 1);
+            self.response = next;
+        }
+    }
+}
+
+fn range_validator(response: &reqwest::Response) -> Option<&reqwest::header::HeaderValue> {
+    response
+        .headers()
+        .get("etag")
+        .filter(|v| v.as_bytes().starts_with(b"\""))
+        .or_else(|| response.headers().get("last-modified"))
+}
+
+pub async fn open_media_with_origin(
+    mut url: url::Url,
     allow_local: bool,
     ua: &str,
-) -> Option<(reqwest::Response, String)> {
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(READ_TIMEOUT);
-    if !allow_local {
+    origin: Option<String>,
+) -> Option<(MediaResponse, String)> {
+    let first_host = url.host_str()?.to_owned();
+    for _ in 0..6 {
+        // Re-check and pin every hop. Never forward cookies, authentication or a
+        // previous URL's signed query as the referrer on a redirect.
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(READ_TIMEOUT);
         let host = url.host_str()?;
-        let port = url.port_or_known_default()?;
-        let addrs: Vec<_> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
-        if addrs.is_empty()
-            || addrs
-                .iter()
-                .any(|a| super::media_stream::is_local_ip(a.ip()))
-        {
+        if !allow_local || host != first_host {
+            if super::media_stream::is_local_url(&url) {
+                return None;
+            }
+            let port = url.port_or_known_default()?;
+            let addrs: Vec<_> = tokio::net::lookup_host((host, port)).await.ok()?.collect();
+            if addrs.is_empty()
+                || addrs
+                    .iter()
+                    .any(|a| super::media_stream::is_local_ip(a.ip()))
+            {
+                return None;
+            }
+            builder = builder.resolve_to_addrs(host, &addrs);
+        }
+        let mut request = builder
+            .build()
+            .ok()?
+            .get(url.clone())
+            .header("User-Agent", ua)
+            .header("Accept-Encoding", "identity");
+        let mut response = request.try_clone()?.send().await.ok()?;
+        if matches!(response.status().as_u16(), 403 | 401) && url.scheme() == "https" {
+            if let Some(site) = origin.as_ref() {
+                request = request.header("Referer", format!("{site}/"));
+                response = request.try_clone()?.send().await.ok()?;
+            }
+        }
+        if matches!(response.status().as_u16(), 400 | 416) {
+            response = request
+                .try_clone()?
+                .header("Range", "bytes=0-")
+                .send()
+                .await
+                .ok()?;
+        }
+        if response.status().is_redirection() {
+            let next = url
+                .join(response.headers().get("location")?.to_str().ok()?)
+                .ok()?;
+            if redirect_blocked(std::slice::from_ref(&url), &next)
+                || !next.username().is_empty()
+                || next.password().is_some()
+            {
+                return None;
+            }
+            url = next;
+            continue;
+        }
+        if is_encoded(&response) || response.content_length() == Some(0) {
             return None;
         }
-        // Pin the validated socket addresses so reqwest cannot rebind to a local IP.
-        builder = builder.resolve_to_addrs(host, &addrs);
+        let validator = range_validator(&response).cloned();
+        let (total, end) = match response.status().as_u16() {
+            200 if !response.headers().contains_key("content-range") => {
+                (response.content_length(), response.content_length())
+            }
+            206 => {
+                let (start, end, total) = content_range(&response)?;
+                if start != 0 || end >= total || (end + 1 < total && validator.is_none()) {
+                    return None;
+                }
+                (Some(total), Some(end + 1))
+            }
+            _ => return None,
+        };
+        let mime = response.headers().get("content-type")?.to_str().ok()?;
+        let name = media_filename(response.url(), mime)?;
+        return Some((
+            MediaResponse {
+                response,
+                request,
+                total,
+                offset: 0,
+                end,
+                validator,
+            },
+            name,
+        ));
     }
-    let response = builder
-        .build()
-        .ok()?
-        .get(url)
-        .header("User-Agent", ua)
-        .header("Accept-Encoding", "identity")
-        .send()
-        .await
-        .ok()?;
-    if response.status() != reqwest::StatusCode::OK
-        || is_encoded(&response)
-        || response.content_length() == Some(0)
-    {
-        return None;
-    }
-    let mime = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)?
-        .to_str()
-        .ok()?;
-    let name = media_filename(response.url(), mime)?;
-    Some((response, name))
+    None
 }
 
 // Credentials and signed queries are needed for the transfer, not for download history or
 // the Windows Zone.Identifier stream written by finish().
-pub(super) fn media_history_url(mut url: url::Url) -> String {
+pub(crate) fn media_history_url(mut url: url::Url) -> String {
     let _ = url.set_username("");
     let _ = url.set_password(None);
     url.set_query(None);
@@ -382,7 +507,7 @@ pub(super) fn media_history_url(mut url: url::Url) -> String {
 }
 
 pub(super) enum ChunkSource<'a> {
-    Response(&'a mut reqwest::Response),
+    Response(&'a mut MediaResponse),
     Pipe(&'a mut tokio::process::ChildStdout, Vec<u8>),
 }
 
@@ -390,7 +515,7 @@ impl ChunkSource<'_> {
     async fn next(&mut self) -> anyhow::Result<Option<bytes::Bytes>> {
         use tokio::io::AsyncReadExt;
         match self {
-            Self::Response(resp) => Ok(resp.chunk().await?),
+            Self::Response(resp) => resp.next().await,
             Self::Pipe(pipe, buf) => {
                 let count = pipe.read(buf).await?;
                 Ok((count > 0).then(|| bytes::Bytes::copy_from_slice(&buf[..count])))
@@ -449,9 +574,25 @@ where
             if let Some(limit) = stall {
                 anyhow::ensure!(last_activity.elapsed() < limit, "stream stalled");
             }
-            let chunk = tokio::select! {
-                _ = tokio::time::sleep(CONTROL_POLL) => continue,
-                chunk = chunks.next() => chunk?,
+            let chunk = {
+                let next = chunks.next();
+                tokio::pin!(next);
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(CONTROL_POLL) => {
+                            if ctl.cancel.load(Ordering::Relaxed) { return Ok(Outcome::Canceled); }
+                            while ctl.paused.load(Ordering::Relaxed) {
+                                if ctl.cancel.load(Ordering::Relaxed) { return Ok(Outcome::Canceled); }
+                                tokio::time::sleep(CONTROL_POLL).await;
+                                last_activity = Instant::now();
+                            }
+                            if let Some(limit) = stall {
+                                anyhow::ensure!(last_activity.elapsed() < limit, "stream stalled");
+                            }
+                        },
+                        chunk = &mut next => break chunk?,
+                    }
+                }
             };
             if let Some(bytes) = chunk {
                 file.write_all(&bytes).await?;
@@ -483,7 +624,7 @@ where
 }
 
 pub async fn run_media(
-    mut response: reqwest::Response,
+    mut response: MediaResponse,
     target: PathBuf,
     overwrite: bool,
     id: String,
@@ -491,8 +632,8 @@ pub async fn run_media(
     proxy: EventLoopProxy<AppEvent>,
 ) {
     let part = super::downloads::part_path(&target, &id);
-    let total = response.content_length();
-    let source = media_history_url(response.url().clone());
+    let total = response.total;
+    let source = media_history_url(response.response.url().clone());
     let outcome = stream_to_part(
         &part,
         &source,
@@ -934,11 +1075,69 @@ mod tests {
                     .await;
             }
         });
-        assert!(open_media(url.clone(), false, "ua").await.is_none());
-        let (_, name) = open_media(url, true, "ua")
+        assert!(open_media_with_origin(url.clone(), false, "ua", None)
+            .await
+            .is_none());
+        let (_, name) = open_media_with_origin(url, true, "ua", None)
             .await
             .expect("same-host local allowed");
         assert_eq!(name, "clip.mp4");
+    }
+
+    #[tokio::test]
+    async fn media_follows_redirect_and_checks_every_range() {
+        for changed in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = url::Url::parse(&format!(
+                "http://{}/redirect",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap();
+            let server = tokio::spawn(async move {
+                for i in 0..3 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut buf = [0; 2048];
+                    let n = socket.read(&mut buf).await.unwrap();
+                    let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    let message = if i == 0 {
+                        "HTTP/1.1 302 Found\r\nLocation: /video\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                    } else {
+                        assert!(request.starts_with("get /video "));
+                        if i == 2 {
+                            assert!(request.contains("range: bytes=4-"));
+                            assert!(request.contains("if-range: \"original\""));
+                        }
+                        let (range, data) = if i == 1 {
+                            ("0-3", "ABCD")
+                        } else {
+                            ("4-7", "EFGH")
+                        };
+                        let tag = if i == 2 && changed { "new" } else { "original" };
+                        format!("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nETag: \"{tag}\"\r\nContent-Length: 4\r\nContent-Range: bytes {range}/8\r\nConnection: close\r\n\r\n{data}")
+                    };
+                    socket.write_all(message.as_bytes()).await.unwrap();
+                }
+            });
+            let (mut body, _) = open_media_with_origin(url, true, "ua", None).await.unwrap();
+            assert_eq!(body.total, Some(8));
+            let mut bytes = vec![];
+            let result = loop {
+                match body.next().await {
+                    Ok(Some(data)) => bytes.extend_from_slice(&data),
+                    end => break end,
+                }
+            };
+            assert_eq!(result.is_err(), changed);
+            assert_eq!(
+                bytes,
+                if changed {
+                    &b"ABCD"[..]
+                } else {
+                    &b"ABCDEFGH"[..]
+                }
+            );
+            server.await.unwrap();
+        }
     }
 
     #[derive(Clone, Copy, PartialEq)]

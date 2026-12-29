@@ -1,9 +1,7 @@
 //! Finds and reads the bookmarks of other browsers, and reads and writes the HTML file that they all
 //! import and export.
 //! Their files are only ever read. Saving is up to `repositories::import_bookmarks`.
-//!
-//! Ventus has folders but none inside others, so "Recipes" in "Food" becomes "Food / Recipes".
-use crate::storage::cloud_merge::bar_order;
+use crate::storage::cloud_merge::{bar_order, folder_order};
 use crate::storage::repositories::{Bookmark, BookmarkFolder};
 use crate::ui::events::BarOrderRef;
 use crate::utils::url::clean_tracking_url;
@@ -17,6 +15,8 @@ use std::sync::LazyLock;
 
 const OTHER: &str = "Other bookmarks";
 const LONGEST_NAME: usize = 200;
+/// Folders further inside are left out, and what they hold goes into the last one.
+const DEEPEST: usize = 32;
 const LONGEST_URL: usize = 8000;
 const LARGEST_FILE: u64 = 100 * 1024 * 1024;
 /// Chrome keeps the bookmarks of a signed-in account in the second one.
@@ -69,8 +69,8 @@ pub struct Source {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
-    /// None: on the bookmarks bar itself.
-    pub folder: Option<String>,
+    /// The folders around it, from the outside in. Empty: on the bookmarks bar itself.
+    pub folder: Vec<String>,
     /// Empty when the other browser shows only the icon.
     pub title: String,
     pub url: String,
@@ -99,37 +99,41 @@ impl Found {
 /// Where the entries of one folder go.
 #[derive(Debug, Clone, Default)]
 struct Place {
-    /// The Ventus folder for bookmarks that lie right here.
-    loose: Option<String>,
-    /// What the names of the folders in here start with.
-    prefix: Option<String>,
+    /// The folders around bookmarks that lie right here.
+    loose: Vec<String>,
+    /// The folders around the folders in here.
+    prefix: Vec<String>,
 }
 
 impl Place {
-    /// Outside the bookmarks bar: loose bookmarks get a folder, and folders keep their own name.
+    /// Outside the bookmarks bar: loose bookmarks get a folder, and folders go on the bar.
     fn shelf(name: &str) -> Self {
         Self {
-            loose: Some(name.into()),
-            prefix: None,
+            loose: vec![name.into()],
+            prefix: Vec::new(),
         }
     }
 
     fn enter(&self, name: &str) -> Self {
-        let name = tidy(name);
-        let name = if name.is_empty() {
-            "Unnamed folder"
-        } else {
-            &name
-        };
-        let path = match &self.prefix {
-            Some(prefix) => tidy(&format!("{prefix} / {name}")),
-            None => name.to_string(),
-        };
+        let mut name = tidy(name);
+        if name.is_empty() {
+            name = "Unnamed folder".into();
+        }
+        let mut path = self.prefix.clone();
+        if path.len() < DEEPEST {
+            path.push(name);
+        }
         Self {
-            loose: Some(path.clone()),
-            prefix: Some(path),
+            loose: path.clone(),
+            prefix: path,
         }
     }
+}
+
+/// What Ventus called a folder inside another before it had such folders: "Food / Recipes".
+pub fn flat_name(path: &[String]) -> String {
+    let join = |all: String, name: &String| tidy(&format!("{all} / {name}"));
+    path[1..].iter().fold(path[0].clone(), join)
 }
 
 /// The address of a web page as its tab shows it, or the bookmark star would not know the page.
@@ -437,32 +441,41 @@ pub fn to_html(
          <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n    \
          <DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks bar</H3>\n    <DL><p>\n",
     );
-    let line = |b: &Bookmark, indent: &str| {
-        format!(
-            "{indent}<DT><A HREF=\"{}\" ADD_DATE=\"{}\">{}</A>\n",
-            encode(&b.url),
-            b.created_at / 1000,
-            encode(&b.title)
-        )
-    };
-    for entry in bar_order(order, folders, bookmarks) {
-        if !entry.folder {
-            let found = bookmarks.iter().find(|b| b.id == entry.id);
-            html.extend(found.map(|b| line(b, "        ")));
-        } else if let Some(folder) = folders.iter().find(|f| f.id == entry.id) {
-            html += &format!(
-                "        <DT><H3 ADD_DATE=\"{}\">{}</H3>\n        <DL><p>\n",
+    let bar = bar_order(order, folders, bookmarks);
+    write_entries(&mut html, &bar, 2, folders, bookmarks);
+    html + "    </DL><p>\n</DL><p>\n"
+}
+
+fn write_entries(
+    html: &mut String,
+    entries: &[BarOrderRef],
+    depth: usize,
+    folders: &[BookmarkFolder],
+    bookmarks: &[Bookmark],
+) {
+    let indent = "    ".repeat(depth);
+    for entry in entries {
+        if entry.folder {
+            let Some(folder) = folders.iter().find(|f| f.id == entry.id) else {
+                continue;
+            };
+            *html += &format!(
+                "{indent}<DT><H3 ADD_DATE=\"{}\">{}</H3>\n{indent}<DL><p>\n",
                 folder.created_at / 1000,
                 encode(&folder.name)
             );
-            let inside = bookmarks
-                .iter()
-                .filter(|b| b.folder_id.as_ref() == Some(&folder.id));
-            html.extend(inside.map(|b| line(b, "            ")));
-            html += "        </DL><p>\n";
+            let inside = folder_order(&folder.id, folders, bookmarks);
+            write_entries(html, &inside, depth + 1, folders, bookmarks);
+            *html += &format!("{indent}</DL><p>\n");
+        } else if let Some(b) = bookmarks.iter().find(|b| b.id == entry.id) {
+            *html += &format!(
+                "{indent}<DT><A HREF=\"{}\" ADD_DATE=\"{}\">{}</A>\n",
+                encode(&b.url),
+                b.created_at / 1000,
+                encode(&b.title)
+            );
         }
     }
-    html + "    </DL><p>\n</DL><p>\n"
 }
 
 /// One line, because a line break in a name would hide the bookmark from line by line readers.
@@ -518,16 +531,16 @@ fn decode(text: &str) -> String {
 mod tests {
     use super::*;
 
-    fn listed(found: &Found) -> Vec<(&str, &str, &str)> {
+    fn listed(found: &Found) -> Vec<(String, &str, &str)> {
         let items = found.items.iter();
         items
-            .map(|i| {
-                (
-                    i.folder.as_deref().unwrap_or("-"),
-                    i.title.as_str(),
-                    i.url.as_str(),
-                )
-            })
+            .map(|i| (i.folder.join(" > "), i.title.as_str(), i.url.as_str()))
+            .collect()
+    }
+
+    fn rows<'a>(rows: &[(&str, &'a str, &'a str)]) -> Vec<(String, &'a str, &'a str)> {
+        let rows = rows.iter();
+        rows.map(|(folder, title, url)| (folder.replace('-', ""), *title, *url))
             .collect()
     }
 
@@ -579,16 +592,16 @@ mod tests {
         read_chromium(file, &mut found).unwrap();
         assert_eq!(
             listed(&found),
-            [
+            rows(&[
                 ("-", "", "https://icon.test/"),
                 ("Food", "Eat", "https://eat.test/"),
-                ("Food / Recipes", "Pie", "http://pie.test/a?b=1"),
+                ("Food > Recipes", "Pie", "http://pie.test/a?b=1"),
                 ("-", "Last", "https://last.test/"),
                 ("Other bookmarks", "Loose", "https://loose.test/"),
                 ("Work", "Job", "https://job.test/"),
                 ("Mobile bookmarks", "Phone", "https://phone.test/"),
                 ("Speed Dial", "Dial", "https://dial.test/"),
-            ]
+            ])
         );
         assert_eq!(found.skipped, 2);
         assert!(read_chromium("not json", &mut Found::default()).is_err());
@@ -681,12 +694,12 @@ mod tests {
         let found = read(&found[0].path).unwrap();
         assert_eq!(
             listed(&found),
-            [
+            rows(&[
                 ("-", "Bar", "https://bar.test/"),
                 ("-", "Second", "https://second.test/"),
-                ("Dev / Docs", "", "https://deep.test/"),
+                ("Dev > Docs", "", "https://deep.test/"),
                 ("Other bookmarks", "Loose", "https://loose.test/"),
-            ]
+            ])
         );
         assert_eq!(found.skipped, 0);
     }
@@ -721,18 +734,18 @@ mod tests {
         let found = read_html(chrome);
         assert_eq!(
             listed(&found),
-            [
+            rows(&[
                 (
                     "-",
                     "Tom & Jerry's <b> café 5 > 4",
                     "https://a.test/?x=1&y=2"
                 ),
-                ("Food / Recipes", "Pie", "https://pie.test/"),
+                ("Food > Recipes", "Pie", "https://pie.test/"),
                 ("Food", "Eat", "https://eat.test/"),
                 ("-", "Last", "https://last.test/"),
                 ("Other bookmarks", "Loose", "https://loose.test/"),
                 ("Work", "Job", "https://job.test/"),
-            ]
+            ])
         );
         assert_eq!(found.skipped, 1);
 
@@ -742,11 +755,11 @@ mod tests {
         );
         assert_eq!(
             listed(&found),
-            [
+            rows(&[
                 ("Other bookmarks", "X", "https://x.test/"),
                 ("Other bookmarks", "AT&T", "https://y.test/"),
                 ("Other bookmarks", "Z", "https://z.test/"),
-            ]
+            ])
         );
     }
 
@@ -759,6 +772,14 @@ mod tests {
         assert!(missing
             .to_string()
             .starts_with("The bookmarks can't be read."));
+    }
+
+    #[test]
+    fn what_a_folder_was_called_before_folders_had_folders() {
+        let path = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let deep = path(&["Coll", "Trading Tools", "Broker", "VPS"]);
+        let name = flat_name(&deep);
+        assert_eq!(name, "Coll / Trading Tools / Broker / VPS");
     }
 
     #[test]
@@ -782,8 +803,14 @@ mod tests {
             icon_only: false,
             edited_at: 0,
         };
-        let folders = [folder("f", "R&D <\"new\">"), folder("e", "Empty")];
-        let bookmarks = [
+        let mut folders = [
+            folder("f", "R&D <\"new\">"),
+            folder("e", "Empty"),
+            folder("d", "Deep"),
+        ];
+        folders[2].parent_id = Some("f".into());
+        folders[2].position = 1;
+        let mut bookmarks = [
             bookmark(
                 "a",
                 "https://a.test/?x=1&copy=2&q=\"é\"",
@@ -791,7 +818,10 @@ mod tests {
                 None,
             ),
             bookmark("b", "https://b.test/", "", Some("f")),
+            bookmark("c", "https://after.test/", "After", Some("f")),
+            bookmark("i", "https://in.test/", "In", Some("d")),
         ];
+        bookmarks[2].position = 2;
         let first = BarOrderRef {
             id: "f".into(),
             folder: true,
@@ -802,8 +832,8 @@ mod tests {
             html.find("R&amp;D") < html.find("a.test"),
             "keeps the order of the bar"
         );
-        let item = |folder: Option<&str>, title: &str, url: &str| Item {
-            folder: folder.map(String::from),
+        let item = |folder: &[&str], title: &str, url: &str| Item {
+            folder: folder.iter().map(|name| name.to_string()).collect(),
             title: title.into(),
             url: url.into(),
         };
@@ -812,9 +842,11 @@ mod tests {
         assert_eq!(
             read.items,
             [
-                item(Some("R&D <\"new\">"), "", "https://b.test/"),
+                item(&["R&D <\"new\">"], "", "https://b.test/"),
+                item(&["R&D <\"new\">", "Deep"], "In", "https://in.test/"),
+                item(&["R&D <\"new\">"], "After", "https://after.test/"),
                 item(
-                    None,
+                    &[],
                     "Tom &amp; \"Jerry\" <b>é日本",
                     "https://a.test/?x=1&copy=2&q=%22%C3%A9%22"
                 ),

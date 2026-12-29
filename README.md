@@ -13,6 +13,7 @@ The project is early but usable. The goal is a clean, fast, practical browser th
 - Address bar search with built-in search shortcuts
 - New tab experience with feed and quick-link shortcuts
 - Bookmarks, history, and downloads stored locally
+- Bookmark folders inside folders, with drag and drop, search and undo
 - Bookmark import from other browsers or an HTML file, and export to a file they can import
 - Download panel with open and show-in-folder actions
 - AI sidebar with OpenAI, OpenRouter, Anthropic, and Ollama provider support
@@ -24,21 +25,25 @@ The project is early but usable. The goal is a clean, fast, practical browser th
 
 ## Media downloads
 
-Hover over a video or audio player and click the round arrow to save the file through Ventus. The arrow disappears when the pointer leaves the player and button. The usual download location, save prompt and progress panel apply. Turn the button on or off in **Settings → General → Show media download button**.
+Hover over an image, video or audio player and click the round arrow to save the file through Ventus. The arrow appears when there is room for it and disappears when the pointer leaves. For responsive images, Ventus saves the image selected by the browser. It also recognizes simple gallery tiles with a single CSS background image. Clicking the rest of a linked image still opens the link. The usual download location, save prompt and progress panel apply. Ventus suggests the top-level site's hostname and the local download time, such as `example.org_2026-12-29_09-12-03.mp4`. You can change this in the save dialog.
 
 - Right-click a streaming player’s arrow and choose **Choose quality…** to check available resolutions. A normal click prefers an MP4 with H.264 video and AAC audio when available. FFmpeg combines separate tracks without re-encoding. Direct downloads keep their original format, including WebM.
-- Open **Downloads → Page media** to find video, audio, images and streaming playlists. Ventus checks the main document and recent browser resource entries only when you open the list. It may miss resources in embedded frames, expired entries or assets with no recognizable type.
-- Turning the setting off removes the detector from open tabs, hides Page media and cancels pending quality lookups. Transfers you already started continue in Downloads.
+- Open **Downloads → Page media** to find video, audio, images and streaming playlists. Ventus combines player and resource information from the page and its frames with a bounded, in-memory list of media responses seen by WebView2. The list groups repeated range requests, omits common stream fragments and shows up to 100 results. Play the video first if the site loads media on demand.
+- In **Settings → General**, turn off **Show media download button** to hide the floating control while keeping Page media available. Turn off **Detect page media** to stop detection, clear the in-memory list and cancel pending quality lookups. Transfers you already started continue in Downloads.
 
 If Internet Download Manager is installed in either standard Windows Program Files directory, right-click the arrow and choose **Send URL to Internet Download Manager**. This passes the media URL, including its query string, to the installed app using [IDM's command line](https://www.internetdownloadmanager.com/support/command_line.html). IDM manages that download separately. Ventus sends no cookies and hides this option in private workspaces.
 
-Ventus detects HTML media elements in the main document, including players with a separate controls layer. It can save direct files and readable file-backed blobs. Direct files on a different origin must return a supported media type without redirects or sign-in.
+Ventus detects HTML media elements in the main document and embedded frames, including players with separate controls. It can save direct files and readable file-backed blobs. Some sandboxed players, closed shadow roots and private URLs may be unavailable. Public file transfers validate redirects, media types and partial responses. They do not send browser cookies or authorization headers.
 
 Ventus Setup includes private Windows x64 copies of [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/). They install and update with Ventus, without changing the system PATH. They only run when you request a public stream or check available resolutions. A standalone developer build without the `media-tools` directory can use tools on PATH.
 
-Ventus uses the selected post's permalink when available, or the video page or manifest URL. It does not export browser cookies to the tools. A visible button does not guarantee that a host provides a public download. Private, encrypted and live streams are unsupported.
+On a public TikTok post with a download address, Ventus can reuse a complete MP4 already sent to the player. With the arrow enabled, Ventus keeps one matching playback file of up to 64 MiB in the page. It checks the post ID, URL, length and player duration to avoid saving another preloaded post.
 
-To verify on Windows, run `cargo build` then `python scripts/test-media-download.py` with Python Playwright, yt-dlp, FFmpeg, FFprobe and Rust installed. The test uses a temporary profile, loopback servers and a recording executable in place of IDM.
+Ventus uses the selected post's permalink when available, or the video page or manifest URL. Sound effects and empty preview slots do not interrupt a video download. When multiple streams could belong to the selected player, Ventus opens **Page media** to avoid saving the wrong video. It does not export browser cookies to the tools. A visible button does not guarantee that a host provides a public download. Private, encrypted and live streams are unsupported.
+
+To verify on Windows, run `cargo build` then `python scripts/test-media-download.py` with Python Playwright, yt-dlp, FFmpeg, FFprobe and Rust installed. The test uses a temporary profile, loopback servers and a recording executable in place of IDM. For the optional public iframe and image checks, set `$env:VENTUS_TEST_PUBLIC_MEDIA='1'` in PowerShell before running the same script. It visits the W3Schools bear and MDN flower demos and a W3Schools image page, then compares each saved file with its source. To test one public video instead, set `$env:VENTUS_TEST_PLAYER_URL` to its URL. For TikTok posts the test also compares the file with the player response and decodes the audio. Unset both variables to run the local suite again.
+
+To test a public video page, set `$env:VENTUS_TEST_PLAYER_URL` to its HTTPS URL and run the same script. Choose a page with one visible video under ten minutes long. The test clicks the arrow, checks for a completed download and compares the saved video's duration with the player. Remove the environment variable afterward.
 
 ## Developer Tools
 
