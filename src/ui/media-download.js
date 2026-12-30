@@ -76,9 +76,6 @@ function install(report, showButton) {
       if (!media.complete || !media.naturalWidth || !media.naturalHeight) return;
       raw = media.currentSrc || media.src;
     } else if (image) {
-      // Single-image tiles are common on galleries. Skip gradients, multiple
-      // layers and decorative backgrounds behind other page content.
-      if (media.childElementCount && media.getAttribute('role') !== 'img') return;
       raw = getComputedStyle(media).backgroundImage.match(/^url\("([^"]+)"\)$/)?.[1];
       if (!raw) return;
     } else raw = media.currentSrc || media.src;
@@ -96,6 +93,37 @@ function install(report, showButton) {
     // isn't a file. Only a public page link can be used to resolve that stream.
     if (!stream && media.controlsList?.contains('nodownload')) return;
     return {url, stream, manifest, key:raw || media.srcObject};
+  }
+
+  // Tells a picture that somebody posted or published from thumbnails and from the graphics a site
+  // is made of, such as icons, avatars, logos and game pieces. Measured on 21 sites: those are small
+  // and mostly square (up to 154 px), while pictures can be low but then are wide (236x118). So the
+  // area counts, as it shows on the page: a small tile can crop a large picture. A tiny file drawn
+  // large is a placeholder, and one drawn again and again at one size belongs to the site. Hidden
+  // copies and thumbnails of a picture have other sizes.
+  function isPicture(media, src, {width, height}) {
+    if (Math.min(width, height) < 100 || width * height < 160 * 160) return false;
+    if (/\.svgz?$/i.test(src.url?.pathname)) return false;
+    if (!(media instanceof HTMLImageElement)) return true;
+    if (Math.min(media.naturalWidth, media.naturalHeight) < 64) return false;
+    return [...document.images].filter(img => img.currentSrc === media.currentSrc &&
+      img.offsetWidth === media.offsetWidth && img.offsetHeight === media.offsetHeight).length <= 3;
+  }
+
+  // Some apps draw a photo as a background and lay the same image over it, transparent.
+  function drawnBehind(media) {
+    const parent = media instanceof HTMLImageElement && media.currentSrc && media.parentElement;
+    return parent && parent.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      [...parent.children].some(el => getComputedStyle(el).backgroundImage.includes(media.currentSrc));
+  }
+
+  // A viewer can lie over the page without being fixed. What it covers is still in the hit stack.
+  function painted(el, media, box) {
+    const style = getComputedStyle(el);
+    const [, alpha = 1] = style.backgroundColor.match(/^rgba\(.*, ([\d.]+)\)$/) || [];
+    const r = el.getBoundingClientRect();
+    return alpha * style.opacity > 0.9 && el.checkVisibility({opacityProperty:true}) && !containsAcross(el, media) &&
+      r.left <= box.left && r.right >= box.right && r.top <= box.top && r.bottom >= box.bottom;
   }
 
   function playerItem(media) {
@@ -160,6 +188,7 @@ function install(report, showButton) {
     let left = Math.max(0, box.left), right = Math.min(innerWidth, box.right);
     let top = Math.max(0, box.top), bottom = Math.min(innerHeight, box.bottom);
     let clippedTop = top > box.top + 0.5;
+    const shown = {width:box.width, height:box.height};
     // The chrome WebView isn't clipped by the page's scrolling containers.
     for (let el = parentAcross(media); el && el !== document.body; el = parentAcross(el)) {
       const style = getComputedStyle(el);
@@ -172,12 +201,14 @@ function install(report, showButton) {
         const start = r.top + el.clientTop * scale;
         if (start > top) { top = start; clippedTop = true; }
         bottom = Math.min(bottom, start + el.clientHeight * scale);
+        shown.height = Math.min(shown.height, el.clientHeight * scale);
       }
       if (style.overflowX !== 'visible') {
         const scale = r.width / (el.offsetWidth || r.width || 1);
         const start = r.left + el.clientLeft * scale;
         left = Math.max(left, start);
         right = Math.min(right, start + el.clientWidth * scale);
+        shown.width = Math.min(shown.width, el.clientWidth * scale);
       }
     }
     const audio = media.localName === 'audio';
@@ -191,7 +222,7 @@ function install(report, showButton) {
       if (!cover) {
         const audio_above = !audio || (!clippedTop && top >= 30 &&
           !coveringLayer(document.elementFromPoint(right - 24, top - 14), media));
-        return {bounds:{right, width, top, height, audio, audio_above}, visibleBox:{left, right, top, bottom}};
+        return {bounds:{right, width, top, height, audio, audio_above}, shown, visibleBox:{left, right, top, bottom}};
       }
       if (cover.bottom <= y) { top = Math.max(top, cover.bottom); clippedTop = true; }
       else if (cover.left > x) right = Math.min(right, cover.left);
@@ -224,12 +255,13 @@ function install(report, showButton) {
         if (hits.size) break;
       }
     }
-    if (!hits.size && stack[0]?.matches('div,span,figure,a,[role="img"]')) hits.add(stack[0]);
+    // Backgrounds decorate the page, unless the page itself calls one an image.
+    if (!hits.size && stack[0]?.matches('[role="img"]')) hits.add(stack[0]);
     // A poster or cover image can be layered over the actual player.
     const ordered = hits.size < 2 ? hits : [...hits].sort((a,b) =>
       (b instanceof HTMLMediaElement) - (a instanceof HTMLMediaElement));
     for (const media of ordered) {
-      if (media.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) === false) {
+      if (media.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) === false && !drawnBehind(media)) {
         // Some players render a separate surface over an opacity-zero video.
         // Only accept it inside the visible card for this exact post.
         const card = playerItem(media);
@@ -243,7 +275,10 @@ function install(report, showButton) {
       const box = media.getBoundingClientRect();
       const clips = [];
       const visible = visiblePlayer(media, box, stack[0], x, y, clips);
-      if (visible) return {media, src, box, visibleBox:visible.visibleBox, clips, bounds:{...visible.bounds, image:!!src.image, local:!!src.inline || src.url?.protocol === 'blob:', stream:src.stream}};
+      if (!visible) continue;
+      if (src.image && (!isPicture(media, src, visible.shown) ||
+          stack.slice(0, Math.max(0, stack.indexOf(media))).some(el => painted(el, media, visible.visibleBox)))) continue;
+      return {media, src, box, visibleBox:visible.visibleBox, clips, bounds:{...visible.bounds, image:!!src.image, local:!!src.inline || src.url?.protocol === 'blob:', stream:src.stream}};
     }
   }
 

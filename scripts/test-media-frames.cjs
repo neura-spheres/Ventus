@@ -68,6 +68,33 @@ test('an image-heavy frame cannot evict the first selectable video in another fr
   assert.equal(await h.call(9,'save'),9);
 });
 
+test('the arrow is for pictures and not for site graphics', () => {
+  const code = fs.readFileSync(path.join(__dirname,'../src/ui/media-download.js'),'utf8');
+  const body = code.match(/  function isPicture[\s\S]*?\n  }\n/)[0];
+  class HTMLImageElement { constructor(currentSrc,[w,h],[offsetWidth,offsetHeight]) { Object.assign(this,{currentSrc,naturalWidth:w,naturalHeight:h,offsetWidth,offsetHeight}); } }
+  const document = {images:[]};
+  const isPicture = new Function('HTMLImageElement','document',body+'return isPicture')(HTMLImageElement,document);
+  const check = (file,natural,shown,times=1,copies=[]) => {
+    const url = new URL(file,'https://site.test/');
+    const img = new HTMLImageElement(url.href,natural,shown);
+    document.images = [...Array(times).fill(img), ...copies.map(size => new HTMLImageElement(url.href,natural,size))];
+    return isPicture(img,{url},{width:shown[0],height:shown[1]});
+  };
+  assert(check('post.jpg',[1080,1350],[468,585]));
+  assert(check('product.jpg',[126,218],[126,218]));
+  assert(check('wide-pin.jpg',[472,236],[236,118]));
+  assert(check('news.jpg',[349,196],[221,124]));
+  assert(check('open.jpg',[1200,1200],[600,600],2,[[84,84],[84,84],[0,0],[0,0]]), 'photo with thumbnails and hidden copies');
+  assert(check('carousel.jpg',[640,360],[300,169],3));
+  assert(!check('king.png',[150,150],[95,95]), 'game piece');
+  assert(!check('pawn.png',[150,150],[200,200],8), 'game piece on a large board');
+  assert(!check('strip.jpg',[600,900],[84,84]), 'thumbnail');
+  assert(!check('large-strip.jpg',[600,900],[150,150]), 'large thumbnail');
+  assert(!check('wide-logo.png',[424,66],[424,66]), 'logo');
+  assert(!check('art.svg',[800,800],[1400,1400]), 'drawing');
+  assert(!check('blur.jpg',[20,30],[318,477]), 'placeholder');
+});
+
 test('replaced frames cannot receive old selections', async () => {
   const h = harness();
   h.call('settings',true,true);

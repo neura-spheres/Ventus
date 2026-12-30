@@ -1,6 +1,5 @@
 """Debug WebView2 media tests. Public pages are opt-in. Requires Playwright, yt-dlp, ffmpeg and rustc."""
 
-import base64
 import json
 import re
 import os
@@ -872,6 +871,43 @@ def exercise(chrome, root, origin, server, receiver):
     chrome.evaluate("closeDownloadPanel()")
     print("CSS image tile saved intact", flush=True)
 
+    # The graphics of a site get no arrow: game pieces, icons, placeholders and backgrounds.
+    content.evaluate("""async () => {
+        document.body.innerHTML='<div class=piece style="width:95px;height:95px;background:url(/tile.png) 0/100%"></div>'+
+          '<div style="width:320px;height:180px;background:url(/tile.png)"></div>'+
+          '<img width=95 height=95 src="/tile.png?icon">'+
+          '<div style="width:84px;height:84px;overflow:hidden"><img width=180 height=140 src="/tile.png?thumbnail"></div>'+
+          '<img width=200 height=150 src="/tile.png?pawn">'.repeat(8)+
+          '<img width=150 height=150 src="/tile.png?large-thumbnail">'+
+          '<img id=photo width=236 height=118 src="/tile.png?photo">';
+        await Promise.all([...document.images].map(img=>img.decode()));
+    }""")
+    for graphic in content.locator("div, img:not(#photo)").all():
+        content.mouse.move(2, 2)
+        graphic.hover()
+        chrome.wait_for_timeout(400)
+        assert button.is_hidden(), graphic.evaluate("el=>el.outerHTML")
+    hover(content.locator("#photo"))
+    # A viewer over the page: its thumbnails and the photo behind it get no arrow, its photo does,
+    # also with many copies and when it is drawn as a background under a transparent image.
+    content.evaluate("""async () => {
+        document.body.innerHTML='<img style="position:absolute;left:100px;top:330px;width:300px;height:150px" src="/tile.png?behind">'+
+          '<div style="position:absolute;inset:0;background:#111"><div id=open style="position:relative;width:480px;height:270px;margin:40px 60px">'+
+          '<div style="position:absolute;inset:0;background:url(/tile.png?open) 0/cover"></div>'+
+          '<img style="position:absolute;inset:0;width:100%;height:100%;opacity:0" src="/tile.png?open">'+
+          '<div style="position:absolute;inset:0;background:#fff;opacity:0.1"></div></div>'+
+          '<div id=strip style="position:absolute;top:350px;left:80px">'+
+          '<img style="width:84px;height:84px;margin:4px" src="/tile.png?open">'.repeat(4)+'</div></div>';
+        await Promise.all([...document.images].map(img=>img.decode()));
+    }""")
+    for x, y in [(130, 400), (176, 400), (250, 460)]:
+        content.mouse.move(2, 600)
+        content.mouse.move(x, y)
+        chrome.wait_for_timeout(400)
+        assert button.is_hidden(), (x, y)
+    hover(content.locator("#open"))
+    print("Site graphics have no arrow and a photo next to them does", flush=True)
+
     # Route the public origin to fixtures so this test never contacts TikTok.
     post = "https://www.tiktok.com/@fixture/video/123456789"
     content.route(
@@ -1257,7 +1293,8 @@ def run(root, server, pw):
     env = dict(
         os.environ,
         VENTUS_DATA_DIR=str(root),
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port}",
+        # Without the second one, a window that others cover stops drawing.
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port} --disable-backgrounding-occluded-windows",
     )
     env["ProgramFiles(x86)"] = str(root)
     env["ProgramFiles"] = str(root)
@@ -1373,12 +1410,10 @@ if __name__ == "__main__":
             if f.suffix in (".ts", ".m3u8")
         }
         cdn.stream = {}
-        server.image = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-        )
         for source, name in [
             ("color=c=blue:s=320x160", "sample.webm"),
             ("sine=frequency=440", "tone.wav"),
+            ("color=c=green:s=320x180:r=1:d=1", "tile.png"),
         ]:
             subprocess.run(
                 [
@@ -1411,6 +1446,8 @@ if __name__ == "__main__":
             check=True,
         )
         server.other = (root / "second.webm").read_bytes()
+        server.image = (root / "tile.png").read_bytes()
+        (root / "tile.png").unlink()
         cdn.nested = f"http://127.0.0.1:{server.server_port}"
         server.video = (root / "sample.webm").read_bytes()
         server.audio = cdn.audio = (root / "tone.wav").read_bytes()
