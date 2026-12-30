@@ -1192,8 +1192,8 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .tab-item.tab-muted .tab-audio-btn{opacity:1}
 .tab-item.tab-muted .tab-audio-btn{color:var(--text-dim)}
 .tab-audio-btn:hover{background:var(--accent-dim)}
-.tab-item.sleeping .tab-info{opacity:0.55}
-.tab-item.sleeping .tab-favicon{opacity:0.45;filter:grayscale(1)}
+.tab-item.sleeping:not(.active) .tab-info{opacity:0.55}
+.tab-item.sleeping:not(.active) .tab-favicon{opacity:0.45;filter:grayscale(1)}
 
 @media (max-width: 900px) {
   #toolbar{gap:2px;padding:0 4px}

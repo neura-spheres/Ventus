@@ -352,6 +352,8 @@ mod tests {
             r#"data-mode="maximum""#,
             r#"id="perf-keep-site-input""#,
             r#"id="perf-keep-sites-list""#,
+            ".tab-item.sleeping:not(.active) .tab-info",
+            ".tab-item.sleeping:not(.active) .tab-favicon",
         ] {
             assert!(
                 html.contains(expected),

@@ -1694,6 +1694,7 @@
                             &mut cookies_restored,
                         );
                         content_views.insert(tab_id.clone(), wv);
+                        finish_content_view_insert(&mut state, &chrome, &tab_id, &mut pending_wake_build);
                         begin_native_load(&mut state, &chrome, &tab_id);
                         #[cfg(windows)]
                         track_content_hwnd(hwnd, &tab_id, &mut content_hwnds);
@@ -3540,6 +3541,12 @@
                                                     &mut cookies_restored,
                                                 );
                                                 content_views.insert(active_id.clone(), wv);
+                                                finish_content_view_insert(
+                                                    &mut state,
+                                                    &chrome,
+                                                    &active_id,
+                                                    &mut pending_wake_build,
+                                                );
                                                 #[cfg(windows)]
                                                 track_content_hwnd(
                                                     hwnd,
@@ -3772,20 +3779,22 @@
                             }
                         }
                         TabAction::ContentNavigate(url) => {
-                            if let Some(id) = &state.tab_manager.active_tab_id {
+                            if let Some(id) = state.tab_manager.active_tab_id.clone() {
                                 #[cfg(windows)]
                                 {
-                                    dismiss_tab_permissions(id, &chrome);
+                                    dismiss_tab_permissions(&id, &chrome);
                                     dismiss_tab_native_dialogs(
-                                        id,
+                                        &id,
                                         &chrome,
                                         url.starts_with("neura://"),
                                         true,
                                     );
                                 }
-                                close_gate.on_tab_navigated(id, &state, &window, &chrome, &proxy_main);
+                                close_gate.on_tab_navigated(&id, &state, &window, &chrome, &proxy_main);
                                 if url.starts_with("neura://") {
-                                    let id = id.clone();
+                                    if pending_wake_build.as_ref().is_some_and(|(pid, _)| pid == &id) {
+                                        pending_wake_build = None;
+                                    }
                                     if let Some(mc) = media_controls.as_mut() {
                                         let req = mc.clear_tab(&id);
                                         spawn_smtc_artwork(&rt, &proxy_main, state.settings.privacy.https_only, req);
@@ -3800,11 +3809,11 @@
                                         &layout_config,
                                         &window,
                                     );
-                                } else if let Some(wv) = content_views.get(id) {
+                                } else if let Some(wv) = content_views.get(&id) {
                                     wake_content_webview(wv);
                                     load_url_or_gate_ubol(
                                         &content_views,
-                                        id,
+                                        &id,
                                         &url,
                                         &state,
                                         &mut normal_ubol,
@@ -3820,7 +3829,7 @@
                                         &mut load_watch_next,
                                     );
                                 } else {
-                                    let is_incog = state.tab_manager.tab_is_incognito(id);
+                                    let is_incog = state.tab_manager.tab_is_incognito(&id);
                                     let ctx = if is_incog {
                                         incognito_web_context.as_mut().unwrap()
                                     } else {
@@ -3828,7 +3837,7 @@
                                     };
                                     match build_content_webview(
                                         &window,
-                                        id,
+                                        &id,
                                         &url,
                                         layout.content,
                                         proxy_main.clone(),
@@ -3849,8 +3858,14 @@
                                                 &mut cookies_restored,
                                             );
                                             content_views.insert(id.clone(), wv);
+                                            finish_content_view_insert(
+                                                &mut state,
+                                                &chrome,
+                                                &id,
+                                                &mut pending_wake_build,
+                                            );
                                             #[cfg(windows)]
-                                            track_content_hwnd(hwnd, id, &mut content_hwnds);
+                                            track_content_hwnd(hwnd, &id, &mut content_hwnds);
                                             apply_layout(
                                                 &chrome,
                                                 chrome_hwnd,
@@ -3861,7 +3876,7 @@
                                             );
                                             load_url_or_gate_ubol(
                                                 &content_views,
-                                                id,
+                                                &id,
                                                 &url,
                                                 &state,
                                                 &mut normal_ubol,
@@ -4044,6 +4059,12 @@
                                             &mut cookies_restored,
                                         );
                                         content_views.insert(tab_id.clone(), wv);
+                                        finish_content_view_insert(
+                                            &mut state,
+                                            &chrome,
+                                            &tab_id,
+                                            &mut pending_wake_build,
+                                        );
                                         #[cfg(windows)]
                                         track_content_hwnd(hwnd, &tab_id, &mut content_hwnds);
                                         apply_layout(
@@ -4157,9 +4178,7 @@
                                 // let the coalescer in MainEventsCleared build only the tab that is
                                 // still active once the switch burst settles — clicking through
                                 // restored tabs no longer builds every tab you pass over.
-                                state.tab_manager.wake_tab(&tab_id);
                                 state.set_content_cover(&chrome, true);
-                                state.push_state_to_chrome(&chrome);
                                 pending_wake_build = Some((tab_id.clone(), url.clone()));
                             }
                         }
@@ -4211,6 +4230,12 @@
                                         &mut cookies_restored,
                                     );
                                     content_views.insert(tab_id.clone(), wv);
+                                    finish_content_view_insert(
+                                        &mut state,
+                                        &chrome,
+                                        &tab_id,
+                                        &mut pending_wake_build,
+                                    );
                                     #[cfg(windows)]
                                     track_content_hwnd(hwnd, &tab_id, &mut content_hwnds);
                                     apply_layout(
@@ -4824,9 +4849,7 @@
                                     .unwrap_or(false);
                                 let missing = tab_needs_content(tab, content_views.contains_key(id));
                                 if missing && !already_queued {
-                                    state.tab_manager.wake_tab(id);
                                     state.set_content_cover(&chrome, true);
-                                    state.push_state_to_chrome(&chrome);
                                     pending_wake_build = Some((id.clone(), url));
                                 } else if loading && !url.trim().is_empty() && !is_neura {
                                     state.load_recoveries.remove(&app::load_key(id, &url));
@@ -4934,7 +4957,11 @@
                 if let Some((wake_id, wake_url)) = pending_wake_build.take() {
                     let still_active =
                         state.tab_manager.active_tab_id.as_deref() == Some(wake_id.as_str());
-                    if still_active && !content_views.contains_key(&wake_id) {
+                    let needs_content = state
+                        .tab_manager
+                        .get_tab(&wake_id)
+                        .is_some_and(|tab| tab_needs_content(tab, content_views.contains_key(&wake_id)));
+                    if still_active && needs_content {
                         build_woken_content_tab(
                             &wake_id,
                             &wake_url,

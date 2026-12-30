@@ -3144,6 +3144,13 @@ fn finish_internal_nav(tab_id: &str, url: &str, state: &mut AppState, chrome: &W
     if !url.starts_with("neura://") {
         return false;
     }
+    clear_internal_nav_state(tab_id, url, state);
+    let _ = chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
+    state.push_state_to_chrome(chrome);
+    true
+}
+
+fn clear_internal_nav_state(tab_id: &str, url: &str, state: &mut AppState) {
     state.pending_nav_urls.remove(tab_id);
     clear_https_upgrades(state, tab_id);
     state.native_loads.remove(tab_id);
@@ -3151,14 +3158,12 @@ fn finish_internal_nav(tab_id: &str, url: &str, state: &mut AppState, chrome: &W
     state.pre_nav_snapshots.remove(tab_id);
     state.load_recoveries.remove(&load_key(tab_id, url));
     state.load_progress.remove(tab_id);
+    state.tab_manager.wake_tab(tab_id);
     state.tab_manager.set_tab_loading(tab_id, false);
     if let Some(tab) = state.tab_manager.get_tab_mut(tab_id) {
         tab.engine_can_back = None;
         tab.engine_can_forward = None;
     }
-    let _ = chrome.evaluate_script("window.__neura && window.__neura.finishLoadProgress()");
-    state.push_state_to_chrome(chrome);
-    true
 }
 
 fn update_last_history_title(state: &mut AppState, tab_id: &str, clean_url: &str, title: &str) {
@@ -9893,5 +9898,24 @@ mod held_content_tests {
         assert_eq!(super::clamp_glass_opacity(&json!("50")), None);
         assert_eq!(super::clamp_glass_opacity(&json!(null)), None);
         assert_eq!(super::clamp_glass_opacity(&json!(true)), None);
+    }
+
+    #[test]
+    fn clear_internal_nav_state_wakes_discarded_tab() {
+        let mut state = test_state();
+        let tab_id = state
+            .tab_manager
+            .new_tab(Some("https://example.com"))
+            .id
+            .clone();
+        state.tab_manager.discard_tab(&tab_id);
+        assert!(state.tab_manager.get_tab(&tab_id).unwrap().discarded);
+
+        super::clear_internal_nav_state(&tab_id, "neura://newtab", &mut state);
+
+        let tab = state.tab_manager.get_tab(&tab_id).unwrap();
+        assert!(!tab.sleeping);
+        assert!(!tab.discarded);
+        assert_eq!(tab.status, crate::browser::tab::TabStatus::Complete);
     }
 }

@@ -671,6 +671,8 @@ pub fn run() {
         }
     }
 
+    state.tab_manager.discard_inactive_web_tabs();
+
     let first_tab_id = state
         .tab_manager
         .active_tab_id

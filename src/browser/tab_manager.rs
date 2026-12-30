@@ -271,12 +271,16 @@ impl TabManager {
 
     pub fn discard_tab(&mut self, id: &str) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
-            tab.sleeping = true;
-            tab.discarded = true;
-            tab.status = crate::browser::tab::TabStatus::Complete;
-            tab.is_audio_playing = false;
-            tab.is_media_active = false;
-            tab.native_audio = false;
+            mark_tab_discarded(tab);
+        }
+    }
+
+    pub fn discard_inactive_web_tabs(&mut self) {
+        let active = self.active_tab_id.as_deref();
+        for tab in &mut self.tabs {
+            if active != Some(tab.id.as_str()) && !tab.is_neura_page() && tab.legacy.is_none() {
+                mark_tab_discarded(tab);
+            }
         }
     }
 
@@ -417,6 +421,15 @@ fn push_nav_url(stack: &mut Vec<String>, url: &str) {
     }
 }
 
+fn mark_tab_discarded(tab: &mut Tab) {
+    tab.sleeping = true;
+    tab.discarded = true;
+    tab.status = crate::browser::tab::TabStatus::Complete;
+    tab.is_audio_playing = false;
+    tab.is_media_active = false;
+    tab.native_audio = false;
+}
+
 fn is_url_like(s: &str) -> bool {
     s.starts_with("http://") || s.starts_with("https://")
 }
@@ -471,6 +484,45 @@ mod tests {
         assert!(!tab.is_audio_playing);
         assert!(!tab.is_media_active);
         assert!(!tab.native_audio);
+    }
+
+    #[test]
+    fn discard_inactive_web_tabs_marks_only_background_web_tabs() {
+        let mut tabs = TabManager::new();
+        let neura_id = active_id(&tabs);
+        let main_ws = tabs.active_workspace_id.clone();
+
+        let other_ws = tabs.add_workspace("Work", false, None).id.clone();
+        tabs.switch_workspace(&other_ws);
+        let other_ws_web = tabs.new_tab(Some("https://work.example")).id.clone();
+
+        tabs.switch_workspace(&main_ws);
+        let pinned_web = tabs.new_tab(Some("https://pinned.example")).id.clone();
+        tabs.pin_tab(&pinned_web, true);
+        let legacy_web = tabs.new_tab(Some("https://legacy.example")).id.clone();
+        tabs.get_tab_mut(&legacy_web).unwrap().legacy = Some(uuid::Uuid::new_v4());
+        let bg_web = tabs.new_tab(Some("https://bg.example")).id.clone();
+        let active_web = tabs.new_tab(Some("https://active.example")).id.clone();
+
+        tabs.discard_inactive_web_tabs();
+
+        let active = tabs.get_tab(&active_web).unwrap();
+        assert!(!active.sleeping && !active.discarded);
+
+        for id in [&bg_web, &pinned_web, &other_ws_web] {
+            let tab = tabs.get_tab(id).unwrap();
+            assert!(tab.sleeping && tab.discarded, "expected {id} discarded");
+        }
+
+        let neura = tabs.get_tab(&neura_id).unwrap();
+        assert!(!neura.sleeping && !neura.discarded);
+
+        let legacy = tabs.get_tab(&legacy_web).unwrap();
+        assert!(!legacy.sleeping && !legacy.discarded);
+
+        tabs.wake_tab(&bg_web);
+        let woke = tabs.get_tab(&bg_web).unwrap();
+        assert!(!woke.sleeping && !woke.discarded);
     }
 
     #[test]
