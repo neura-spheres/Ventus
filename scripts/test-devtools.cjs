@@ -26,26 +26,28 @@ function pageContextMenu() {
   return { window, document, messages, flush: () => pending.splice(0).forEach(callback => callback()) };
 }
 
+function trusted(init) {
+  return Object.defineProperty(new Event('contextmenu', { cancelable: true, ...init }), 'isTrusted', { value: true });
+}
+
 function rightClick(page, target) {
-  const event = new Event('contextmenu', { cancelable: true });
+  const event = trusted();
   event.composedPath = () => event.eventPhase === Event.NONE ? [] : [target];
   page.window.dispatchEvent(event);
 }
 
-test('a context menu that never bubbles to the window stays with the page', () => {
-  const menu = pageContextMenu();
-  menu.document.addEventListener('contextmenu', event => event.stopPropagation());
-  menu.document.dispatchEvent(new Event('contextmenu', { bubbles: true, cancelable: true }));
-  menu.flush();
-  assert.deepEqual(menu.messages, []);
-});
-
-test('the context menu waits for later page listeners to cancel it', () => {
-  const menu = pageContextMenu();
-  menu.window.addEventListener('contextmenu', event => event.preventDefault());
-  menu.window.dispatchEvent(new Event('contextmenu', { cancelable: true }));
-  menu.flush();
-  assert.deepEqual(menu.messages, []);
+test('only preventDefault keeps the context menu closed, as in other browsers', () => {
+  const opened = (stop, event = trusted()) => {
+    const menu = pageContextMenu();
+    menu.window.addEventListener('contextmenu', stop);
+    menu.window.dispatchEvent(event);
+    menu.flush();
+    return menu.messages.length;
+  };
+  assert.equal(opened(event => event.preventDefault()), 0);
+  assert.equal(opened(event => event.stopImmediatePropagation()), 1);
+  assert.equal(opened(() => {}, new Event('contextmenu')), 0, 'a page cannot open it');
+  assert.match(contentScript, /__neuraPostContextMenu\(e, target\);\s*\}, 0\);\s*\}, true\);/, 'capture');
 });
 
 test('the window-level fallback keeps the clicked image after the event ends', () => {
@@ -117,7 +119,7 @@ function menu() {
     clearChromeOverlay: () => {},
     send: (command, data) => messages.push({ command, data }),
   });
-  const actions = html.slice(html.indexOf('function ctxAction('), html.indexOf('function showBrowserContextMenu('));
+  const actions = html.slice(html.indexOf('function ctxMedia('), html.indexOf('function showBrowserContextMenu('));
   const close = html.slice(html.indexOf('function closeContextMenu('), html.indexOf('function isSelectableAiTarget('));
   vm.runInContext(actions + close, context);
   return { messages, run: code => vm.runInContext(code, context), isOpen: () => open };
@@ -145,6 +147,31 @@ test('Copy image retains the captured image URL after dismissing the menu', () =
   assert.equal(m.messages.length, 1);
   assert.equal(m.messages[0].command, 'CopyImage');
   assert.equal(m.messages[0].data.url, 'blob:https://example.test/image');
+});
+
+test('Download and quality items follow what the page found', () => {
+  const start = html.indexOf('function ctxMedia('), end = html.indexOf('function ctxAction(');
+  const show = html.slice(html.indexOf('function showBrowserContextMenu('), html.indexOf('function closeContextMenu('));
+  const labels = (media, incognito = false) => {
+    const element = { style: {}, classList: { add() {} } };
+    const noop = () => {};
+    new Function('closeMoreMenu', 'closeDownloadPanel', 'closeHistoryPanel', 'document', 'window', 'escHtml',
+      'isIncognitoWorkspace', 'requestAnimationFrame', 'data', 'var __ctxData;' + html.slice(start, end) + show + 'showBrowserContextMenu(data)')(
+      noop, noop, noop, { getElementById: () => element }, {}, s => s, () => incognito, noop, { media });
+    return [...element.innerHTML.matchAll(/>([^<>]+)</g)].map(m => m[1]).filter(s => /Download|quality/.test(s));
+  };
+  assert.deepEqual(labels(undefined), []);
+  assert.deepEqual(labels([]), []);
+  assert.deepEqual(labels([{ kind: 'Audio', stream: false }]), ['Download audio']);
+  assert.deepEqual(labels([{ kind: 'Image' }, { kind: 'Video', stream: true }]), ['Download image', 'Download video', 'Choose quality…']);
+  assert.deepEqual(labels([{ kind: 'Video', stream: true }], true), ['Download video']);
+});
+
+test('Download uses the media captured by the context menu', () => {
+  const m = menu();
+  m.run('beginMediaDownload = c => send("DownloadMedia", c); __ctxData.media = [{token: 4, kind: "Image"}, {token: 9, kind: "Video"}]; ctxAction("download_player")');
+  assert.equal(m.isOpen(), false);
+  assert.deepEqual({ ...m.messages[1].data }, { tab_id: 'clicked-tab', token: 9 });
 });
 
 test('Paste uses the field and tab captured by the context menu', () => {

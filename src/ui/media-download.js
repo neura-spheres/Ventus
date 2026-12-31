@@ -6,7 +6,7 @@ function install(report, showButton) {
   const listen = (target, name, fn, capture = true) =>
     target.addEventListener(name, fn, {capture, passive:true, signal});
   const assets = new Map();
-  let selected = null, catalogPage = null;
+  let selected = null, click = null, picked = [], catalogPage = null;
   const encrypted = new WeakSet();
   let current = null, pointer = null, frame = 0, reported = false;
   const recent = new Map();
@@ -231,7 +231,7 @@ function install(report, showButton) {
   }
 
   const isMedia = el => el instanceof HTMLMediaElement || el instanceof HTMLImageElement;
-  function playerAt(x, y) {
+  function mediaUnder(x, y) {
     const stack = document.elementsFromPoint(x,y);
     const hits = new Set();
     for (const el of stack) {
@@ -257,29 +257,58 @@ function install(report, showButton) {
     }
     // Backgrounds decorate the page, unless the page itself calls one an image.
     if (!hits.size && stack[0]?.matches('[role="img"]')) hits.add(stack[0]);
+    return {stack, hits};
+  }
+
+  function shown(media, stack) {
+    if (media.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) !== false || drawnBehind(media)) return true;
+    // Some players render a separate surface over an opacity-zero video.
+    // Only accept it inside the visible card for this exact post.
+    const card = playerItem(media);
+    return card && media.readyState >= 2 && media.localName === 'video' &&
+      media.checkVisibility({visibilityProperty:true}) &&
+      card.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      containsAcross(card, stack[0]);
+  }
+  const covered = (media, stack, box) =>
+    stack.slice(0, Math.max(0, stack.indexOf(media))).some(el => painted(el, media, box));
+
+  function playerAt(x, y) {
+    const {stack, hits} = mediaUnder(x, y);
     // A poster or cover image can be layered over the actual player.
     const ordered = hits.size < 2 ? hits : [...hits].sort((a,b) =>
       (b instanceof HTMLMediaElement) - (a instanceof HTMLMediaElement));
     for (const media of ordered) {
-      if (media.checkVisibility?.({opacityProperty:true,visibilityProperty:true}) === false && !drawnBehind(media)) {
-        // Some players render a separate surface over an opacity-zero video.
-        // Only accept it inside the visible card for this exact post.
-        const card = playerItem(media);
-        if (!card || media.readyState < 2 || media.localName !== 'video' ||
-            !media.checkVisibility({visibilityProperty:true}) ||
-            !card.checkVisibility({opacityProperty:true,visibilityProperty:true}) ||
-            !containsAcross(card, stack[0])) continue;
-      }
+      if (!shown(media, stack)) continue;
       const src = source(media);
       if (!src) continue;
       const box = media.getBoundingClientRect();
       const clips = [];
       const visible = visiblePlayer(media, box, stack[0], x, y, clips);
       if (!visible) continue;
-      if (src.image && (!isPicture(media, src, visible.shown) ||
-          stack.slice(0, Math.max(0, stack.indexOf(media))).some(el => painted(el, media, visible.visibleBox)))) continue;
+      if (src.image && (!isPicture(media, src, visible.shown) || covered(media, stack, visible.visibleBox))) continue;
       return {media, src, box, visibleBox:visible.visibleBox, clips, bounds:{...visible.bounds, image:!!src.image, local:!!src.inline || src.url?.protocol === 'blob:', stream:src.stream}};
     }
+  }
+
+  // For the right-click menu. Nothing is drawn on the media, so small ones count too. A picture can
+  // lie over a player, as a poster or as part of the page, so both are offered. What is behind the
+  // picture or player that was clicked is not.
+  function menuMedia(x, y) {
+    const {stack, hits} = mediaUnder(x, y);
+    let picture, player;
+    for (const media of hits) {
+      const plays = media instanceof HTMLMediaElement;
+      if (plays ? player : picture !== undefined || player !== undefined) continue;
+      if (!shown(media, stack)) continue;
+      const src = source(media);
+      const usable = src && !coveringLayer(stack[0], media) && (plays ||
+        (!/\.svgz?$/i.test(src.url?.pathname) && !covered(media, stack, {left:x, right:x, top:y, bottom:y})));
+      const found = usable ? {media, src} : null;
+      if (plays) player = found;
+      else picture = found;
+    }
+    return [picture, player].filter(Boolean);
   }
 
   // ResizeObserver misses translations. Keep a tight intersection root around
@@ -383,6 +412,10 @@ function install(report, showButton) {
       listen(window, name, schedule);
     }
   }
+  // Look at the time of the click. By the time the menu asks, the page may have moved on.
+  listen(window, 'contextmenu', e => {
+    if (e.isTrusted) click = {event:e, at:performance.now(), found:menuMedia(e.clientX, e.clientY)};
+  });
   listen(document, 'encrypted', e => {
     encrypted.add(e.target);
     if (current?.media === e.target) clear();
@@ -407,7 +440,8 @@ function install(report, showButton) {
   listen(window, 'pagehide', () => {
     dismiss();
     assets.clear();
-    selected = null;
+    selected = click = null;
+    picked = [];
   });
   // Ventus also sends visibilitychange while waking an already visible WebView.
   listen(document, 'visibilitychange', () => { if (document.hidden) dismiss(); });
@@ -421,7 +455,8 @@ function install(report, showButton) {
   function newToken() {
     let token;
     do { token = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fffffff; }
-    while (!token || assets.has(token) || recent.has(token) || token === current?.token || token === selected?.token);
+    while (!token || assets.has(token) || recent.has(token) || token === current?.token ||
+      token === selected?.token || picked.some(p => p.token === token));
     return token;
   }
 
@@ -589,7 +624,7 @@ function install(report, showButton) {
     });
   }
 
-  if (main && showButton && location.origin === 'https://www.tiktok.com') {
+  if (main && location.origin === 'https://www.tiktok.com') {
     onPlayback = observePlayback;
     listen(window, 'pagehide', () => { playback = null; });
     if (window.navigation) listen(window.navigation, 'currententrychange', () => {
@@ -628,7 +663,8 @@ function install(report, showButton) {
       return kind === 'Stream' ? {stream:url.href} : direct(url, stem, action, publicOnly);
     }
     const recentEntry = recent.get(token);
-    const candidate = current?.token === token ? current : recentEntry ? recentEntry.candidate : selected;
+    const candidate = current?.token === token ? current : recentEntry ? recentEntry.candidate :
+      picked.find(p => p.token === token) || selected;
     if (!candidate || candidate.token !== token || candidate.documentUrl !== location.href) return null;
     const {media, key, page} = candidate;
     const src = source(media);
@@ -726,6 +762,19 @@ function install(report, showButton) {
     if (fileBlob && media.controlsList?.contains('nodownload')) return null;
     return direct(url, stem, action, publicOnly);
   }
+  // Answers once per right-click, or null if this frame had none or the site opened its own menu.
+  // A menu can stay open for long, so its choices are kept until the next one.
+  download.clicked = () => {
+    const last = click;
+    click = null;
+    if (!last || last.event.defaultPrevented || performance.now() - last.at > 2000) return null;
+    picked = [];
+    return last.found.map(({media, src}) => {
+      const token = newToken();
+      picked.push({media, key:src.key, token, page:src.stream ? pageFor(media) : null, documentUrl:location.href});
+      return {token, stream:src.stream, kind:src.image ? 'Image' : media.localName === 'audio' ? 'Audio' : 'Video'};
+    });
+  };
   // The page gets pointerleave when the native overlay takes the pointer.
   // Chrome confirms the handoff. A delayed reply must not replace a real move.
   download.buttonHover = (token, active) => {
@@ -741,7 +790,8 @@ function install(report, showButton) {
   download.dispose = () => {
     controller.abort();
     dismiss();
-    selected = null;
+    selected = click = null;
+    picked = [];
     assets.clear();
     if (main) delete window.__ventusDownloadMedia;
   };

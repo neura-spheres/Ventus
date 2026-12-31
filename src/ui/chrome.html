@@ -6354,16 +6354,16 @@ html.transparent-glass[data-theme="light"] #newtab-placeholder.nt-hide-backgroun
         <div class="settings-toggle">
           <div class="settings-toggle-info">
             <div class="toggle-title">Detect page media</div>
-            <div class="toggle-desc">Find videos, audio and images in Downloads → Page media, including embedded players.</div>
+            <div class="toggle-desc">Find videos, audio and images, also in embedded players. Right-click one to download it, or open Downloads → Page media.</div>
           </div>
           <div class="toggle-switch" id="toggle-media-detection" onclick="toggleSetting('media_detection')"></div>
         </div>
         <div class="settings-toggle" id="media-button-setting">
           <div class="settings-toggle-info">
             <div class="toggle-title">Show media download button</div>
-            <div class="toggle-desc">Hover over an image, video or audio player to download. Right-click a stream to choose quality.</div>
+            <div class="toggle-desc">Show an arrow on images, videos and audio players when you point at them.</div>
           </div>
-          <div class="toggle-switch" id="toggle-media-download-button" onclick="toggleSetting('media_download_button')"></div>
+          <div class="toggle-switch" id="toggle-media-hover-button" onclick="toggleSetting('media_hover_button')"></div>
         </div>
       </div>
 
@@ -8986,7 +8986,8 @@ window.__neura = {
       lastTypedOmnibox = '';
     }
     const mediaOff = state.settings?.downloads?.media_detection === false;
-    if (state.settings?.downloads?.media_download_button === false) hideMediaDownload();
+    if (!state.settings?.downloads?.media_hover_button) hideMediaDownload();
+    if (mediaOff && __ctxData?.media?.length) closeContextMenu();
     if (tabChanged || urlChanged || mediaOff) {
       hideMediaDownload();
       resetMediaChoices();
@@ -12458,7 +12459,7 @@ function populateSettingsPanel() {
   setToggleEl('toggle-ask-download', dl.ask_where_to_save !== false);
   setToggleEl('toggle-media-detection', dl.media_detection !== false);
   document.getElementById('media-button-setting').style.display = dl.media_detection === false ? 'none' : '';
-  setToggleEl('toggle-media-download-button', dl.media_download_button !== false);
+  setToggleEl('toggle-media-hover-button', !!dl.media_hover_button);
   updateGeneralSettingsReadout();
   renderTabLayoutSettings();
   const themeMap = {dark:'dark', light:'light', system:'system'};
@@ -19994,6 +19995,11 @@ function _fallbackCopy(text) {
   document.body.removeChild(el);
 }
 
+function ctxMedia(data) {
+  const media = data.media || [];
+  return {picture: media.find(m => m.kind === 'Image'), player: media.find(m => m.kind !== 'Image')};
+}
+
 function ctxAction(action) {
   const d = __ctxData;
   if (!d) return;
@@ -20013,6 +20019,9 @@ function ctxAction(action) {
     case 'copy_image':      send('CopyImage', {url: d.imageSrc}); break;
     case 'copy_image_url':  copyToClipboard(d.imageSrc); break;
     case 'save_image':      send('ContextMenuSaveImage', {url: d.imageSrc}); break;
+    case 'download_image':  beginMediaDownload({tab_id: d.tabId, token: ctxMedia(d).picture.token}); break;
+    case 'download_player': beginMediaDownload({tab_id: d.tabId, token: ctxMedia(d).player.token}); break;
+    case 'media_quality':   requestMediaChoices({tab_id: d.tabId, token: ctxMedia(d).player.token}, 'qualities'); break;
     case 'copy_text':       send('EditPageText', {tab_id: d.tabId, editor_id: '', action: 'copy'}); break;
     case 'cut':
     case 'copy':
@@ -20069,16 +20078,25 @@ function showBrowserContextMenu(data) {
     item('copy_image_url', 'Copy image address');
     item('save_image',     'Save image as…');
   }
+  const {picture, player} = ctxMedia(data);
+  if (picture) {
+    if (!data.imageSrc && rows.length > 0) sep();
+    item('download_image', 'Download image');
+  }
   if (!data.editor && data.selectedText) {
-    if (data.linkUrl || data.imageSrc) sep();
+    if (rows.length > 0) sep();
     item('copy_text', 'Copy');
     const shortText = data.selectedText.length > 25
       ? data.selectedText.slice(0, 25) + '…'
       : data.selectedText;
     item('search_text', `Search for “${shortText}”`);
   }
+  if ((player || data.hasVideo) && rows.length > 0) sep();
+  if (player) {
+    item('download_player', player.kind === 'Audio' ? 'Download audio' : 'Download video');
+    if (player.stream && !isIncognitoWorkspace()) item('media_quality', 'Choose quality…');
+  }
   if (data.hasVideo) {
-    if (rows.length > 0) sep();
     item('toggle_pip', data.videoInPip ? 'Exit Picture-in-Picture' : 'Picture-in-Picture');
   }
   if (rows.length > 0) sep();
@@ -20497,7 +20515,7 @@ function syncMediaOverlay() {
 }
 for (const ev of ['transitionrun', 'pointerenter', 'focus', 'blur']) mediaButton.addEventListener(ev, syncMediaOverlay);
 function showMediaDownload(tabId, hover, idm) {
-  if (state.settings?.downloads?.media_download_button === false || tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
+  if (!state.settings?.downloads?.media_hover_button || tabId !== state.active_tab_id || document.body.classList.contains('content-fullscreen')) return;
   clearTimeout(mediaLeaveTimer);
   if (!hover) {
     if (!mediaCandidate || mediaHandoff) return hideMediaDownload();

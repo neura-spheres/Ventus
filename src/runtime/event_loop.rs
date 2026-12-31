@@ -1805,7 +1805,7 @@
             }
 
             Event::UserEvent(AppEvent::MediaHover { tab_id, hover }) => {
-                if state.settings.downloads.media_detection && state.settings.downloads.media_download_button
+                if state.settings.downloads.media_detection && state.settings.downloads.media_hover_button
                     && state.tab_manager.active_tab_id.as_ref() == Some(&tab_id)
                     && !state.content_fullscreen && !chrome_owns_content(&state)
                 {
@@ -2246,7 +2246,11 @@
                     &rt,
                     &proxy_main,
                 ) => {}
-            Event::UserEvent(app_event) => {
+            Event::UserEvent(mut app_event) => {
+                if let AppEvent::MenuMedia { menu, media } = app_event {
+                    let Some(menu) = take_waiting_menu(menu, media) else { return };
+                    app_event = menu;
+                }
                 let mut agent_navigation = None;
                 let mut agent_activation = None;
                 let mut agent_command = None;
@@ -2746,7 +2750,7 @@
                     .flatten()
                     .filter(|tab| !tab.is_new_tab() && content_views.contains_key(&tab.id))
                     .map(|tab| (tab.id.clone(), state.tab_manager.tab_is_incognito(&tab.id)));
-                let media_before = (state.settings.downloads.media_detection, state.settings.downloads.media_download_button);
+                let media_before = (state.settings.downloads.media_detection, state.settings.downloads.media_hover_button);
                 let glass_before = state.settings.appearance.transparent_glass;
                 if matches!(
                     &app_event,
@@ -2791,6 +2795,7 @@
                     from_subframe,
                     has_video,
                     video_in_pip,
+                    media: None,
                     ..
                 } = &mut app_event
                 {
@@ -2803,6 +2808,16 @@
                     } else {
                         context_menu_subframe_tab = None;
                         enrich_context_menu(tab_id, image_src, has_video, video_in_pip);
+                    }
+                    let key = MEDIA_IPC_KEYS.with(|m| m.borrow().get(tab_id).cloned());
+                    let ask = state.settings.downloads.media_detection
+                        && state.tab_manager.active_tab_id.as_ref() == Some(tab_id);
+                    if let (true, Some(view), Some(key)) = (ask, content_views.get(tab_id), key) {
+                        // A menu that is still open belongs to the right-click before this one.
+                        let _ = chrome.evaluate_script("window.__neura?.closeContextMenu()");
+                        let (tab, in_frame) = (tab_id.clone(), *from_subframe);
+                        find_menu_media(view, &key, tab, in_frame, app_event, &proxy_main, &rt);
+                        return;
                     }
                 }
                 #[cfg(windows)]
@@ -2835,7 +2850,7 @@
                         let _ = chrome.focus();
                     }
                 }
-                if media_before != (state.settings.downloads.media_detection, state.settings.downloads.media_download_button) {
+                if media_before != (state.settings.downloads.media_detection, state.settings.downloads.media_hover_button) {
                     sync_media_setting(&state.settings.downloads, &content_views, &mut media_probe);
                 }
                 if let Some((id,tab)) = agent_activation {
@@ -4473,7 +4488,7 @@
                                         let message = if value["error"] == "missing_permalink" {
                                             "Ventus couldn't find a link to this post. Open the post and try again."
                                         } else {
-                                            "The player changed or is unavailable. Hover over the video and try again."
+                                            "The player changed or is unavailable. Try again."
                                         };
                                         let event = if action == MediaAction::Qualities {
                                             AppEvent::MediaChoices {

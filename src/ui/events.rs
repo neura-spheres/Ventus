@@ -1367,6 +1367,13 @@ pub enum AppEvent {
         from_subframe: bool,
         has_video: bool,
         video_in_pip: bool,
+        /// What can be downloaded here. `None` until the page was asked.
+        media: Option<serde_json::Value>,
+    },
+    /// The page's answer for the right-click menu that waits under this ID.
+    MenuMedia {
+        menu: uuid::Uuid,
+        media: serde_json::Value,
     },
     AgentRequest(crate::runtime::AgentRequest),
     /// An outside app's session is over. Carries the AI run it belonged to.
@@ -1649,6 +1656,7 @@ impl AppEvent {
             AppEvent::ContentNavState { .. } => "content_nav_state",
             AppEvent::ContentAudioPlaying { .. } => "content_audio_playing",
             AppEvent::ContentContextMenu { .. } => "content_context_menu",
+            AppEvent::MenuMedia { .. } => "menu_media",
             AppEvent::AgentRequest(_) => "agent_request",
             AppEvent::OutsideAgentEnded { .. } => "outside_agent_ended",
             AppEvent::AiToolCallDisplay { .. } => "ai_tool_call_display",

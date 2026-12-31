@@ -484,11 +484,20 @@ def exercise(chrome, root, origin, server, receiver):
             )["listeners"]
         )
 
+    menu = chrome.locator("#context-menu")
+
+    def right_click_saves(target, label, suffix, data):
+        target.click(button="right")
+        menu.get_by_text(label, exact=True).click()
+        assert completed(suffix).read_bytes() == data
+        preparing.wait_for(state="hidden")
+        chrome.evaluate("closeDownloadPanel()")
+
     for visible in (False, True):
         chrome.evaluate("openSettings('general')")
-        chrome.locator("#toggle-media-download-button").click()
+        chrome.locator("#toggle-media-hover-button").click()
         chrome.wait_for_function(
-            "v=>state.settings.downloads.media_download_button===v", arg=visible
+            "v=>state.settings.downloads.media_hover_button===v", arg=visible
         )
         chrome.evaluate("closeSettings()")
         content.mouse.move(10, 10)
@@ -504,6 +513,98 @@ def exercise(chrome, root, origin, server, receiver):
             image.hover()
             chrome.wait_for_timeout(200)
             assert button.is_hidden()
+            image.evaluate("img=>img.style.cssText+=';width:40px;height:40px'")
+            right_click_saves(video, "Download video", ".webm", server.video)
+            right_click_saves(image, "Download image", ".png", server.image)
+            # A site with its own menu, such as YouTube, keeps the first right-click.
+            content.evaluate("addEventListener('contextmenu',e=>e.preventDefault(),{once:true})")
+            video.click(button="right")
+            chrome.wait_for_timeout(500)
+            assert not menu.is_visible()
+            right_click_saves(video, "Download video", ".webm", server.video)
+            # A picture over a player offers both, and what is behind the player stays out.
+            content.evaluate("""()=>{
+                const v=document.querySelector('video'), r=v.getBoundingClientRect();
+                const over=document.querySelector('img').cloneNode();
+                over.id='over';
+                over.style.cssText=`position:absolute;width:60px;height:60px;left:${r.left+20+scrollX}px;top:${r.top+20+scrollY}px`;
+                document.body.append(over);
+            }""")
+            right_click_saves(content.locator("#over"), "Download image", ".png", server.image)
+            right_click_saves(content.locator("#over"), "Download video", ".webm", server.video)
+            content.evaluate("document.getElementById('over').remove()")
+            # A page that hangs right after the click still gets one menu. Windows may deliver the
+            # click itself up to a second after the page is back.
+            hang = """() => {
+                const ipc=window.ipc;
+                const postMessage=message=>{
+                    ipc.postMessage(message);
+                    if (JSON.parse(message).cmd!=='context_menu') return;
+                    Object.defineProperty(window,'ipc',{value:ipc,configurable:true});
+                    window.clickedAt=Date.now();
+                    while(Date.now()<clickedAt+1500);
+                };
+                Object.defineProperty(window,'ipc',{value:{postMessage},configurable:true});
+            }"""
+            chrome.evaluate("""() => {
+                window.menuTimes=[];
+                window.realShow=__neura.showContextMenu;
+                __neura.showContextMenu=data=>{ menuTimes.push(Date.now()); realShow(data); };
+            }""")
+            content.evaluate(hang)
+            video.click(button="right")
+            menu.wait_for()
+            content.evaluate("clickedAt")
+            chrome.evaluate("closeContextMenu()")
+            chrome.wait_for_timeout(1500)
+            assert chrome.evaluate("menuTimes.length") == 1, "The late answer opened the menu again"
+            # What closes a menu also stops one that is still waiting.
+            chrome.evaluate("""() => {
+                menuTimes.length=0;
+                window.closing=setInterval(()=>send('CloseContextMenu'),20);
+            }""")
+            content.evaluate(hang)
+            video.click(button="right")
+            content.evaluate("clickedAt")
+            chrome.wait_for_timeout(1500)
+            chrome.evaluate("clearInterval(closing)")
+            assert chrome.evaluate("menuTimes") == []
+            chrome.evaluate("() => { __neura.showContextMenu=realShow; }")
+            print("Busy page: one menu, or none once closed", flush=True)
+            # Two frames deep, with padding and rotation.
+            content.evaluate("""url=>{
+                const f=document.createElement('iframe');
+                f.id='deep';
+                f.src=url;
+                f.style.cssText='position:fixed;top:60px;left:520px;width:460px;height:240px;border:7px solid;padding:90px 0 0 60px;transform:rotate(4deg)';
+                document.body.append(f);
+            }""", server.cdn + "/embed")
+            deep = content.frame_locator("#deep").frame_locator("iframe").locator("video")
+            deep.wait_for()
+            chrome.wait_for_timeout(700)
+            right_click_saves(deep, "Download video", ".webm", server.other)
+            content.evaluate("document.getElementById('deep').remove()")
+            # A picture in a frame has the usual items as well.
+            content.evaluate("""()=>{
+                const f=document.createElement('iframe');
+                f.id='framed';
+                f.srcdoc=`<img src="${document.querySelector('img').currentSrc}" width=200 height=120>`;
+                f.style.cssText='position:fixed;top:60px;left:520px';
+                document.body.append(f);
+            }""")
+            framed = content.frame_locator("#framed").locator("img")
+            framed.evaluate("img=>img.decode()")
+            chrome.wait_for_timeout(700)
+            framed.click(button="right")
+            menu.get_by_text("Copy image address", exact=True).wait_for()
+            chrome.evaluate("closeContextMenu()")
+            right_click_saves(framed, "Download image", ".png", server.image)
+            content.evaluate("document.getElementById('framed').remove()")
+            content.mouse.click(700, 20, button="right")
+            menu.wait_for()
+            assert "Download" not in menu.inner_text(), menu.inner_text()
+            chrome.evaluate("closeContextMenu()")
+            print("Right-click downloads passed with the button off", flush=True)
             image.evaluate("img=>img.removeAttribute('style')")
             chrome.evaluate("openDownloadPanel(false)")
             chrome.locator("#dl-media-btn").click()
@@ -523,6 +624,10 @@ def exercise(chrome, root, origin, server, receiver):
         assert chrome.locator("#dl-media-btn").evaluate("b=>b.hidden") != enabled
         if not enabled:
             assert listeners() == 0
+            video.click(button="right")
+            menu.wait_for()
+            assert "Download" not in menu.inner_text(), menu.inner_text()
+            chrome.evaluate("closeContextMenu()")
             # Creation of child windows used to walk the DOM with detection off.
             content.evaluate("""async () => {
                 window.frameScans=0;
@@ -1273,7 +1378,11 @@ def run(root, server, pw):
     with sqlite3.connect(root / "neura.db") as db:
         db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         settings = {
-            "downloads": {"default_folder": str(root), "ask_where_to_save": False}
+            "downloads": {
+                "default_folder": str(root),
+                "ask_where_to_save": False,
+                "media_hover_button": True,
+            }
         }
         db.executemany(
             "INSERT INTO settings VALUES (?,?)",

@@ -1,6 +1,6 @@
 [package]
 name = "ventus"
-version = "1.0.49"
+version = "1.0.50"
 edition = "2021"
 description = "Ventus — a focused desktop browser with AI built in"
 license = "MIT"

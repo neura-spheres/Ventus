@@ -2817,7 +2817,7 @@ pub fn handle_chrome_command(
         } => {
             if !state.settings.downloads.media_detection
                 || state.tab_manager.active_tab_id.as_ref() != Some(&tab_id)
-                || !state.settings.downloads.media_download_button
+                || !state.settings.downloads.media_hover_button
                 || token == 0
             {
                 return None;
@@ -6999,6 +6999,7 @@ pub fn handle_app_event_inner(
             from_subframe: _,
             has_video,
             video_in_pip,
+            media,
         } => {
             if state.tab_manager.active_tab_id.as_deref() != Some(tab_id.as_str()) {
                 return None;
@@ -7025,8 +7026,8 @@ pub fn handle_app_event_inner(
             let adj_x = off_x + x * zoom;
             let adj_y = off_y + y * zoom;
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{},editor:{},hasVideo:{},videoInPip:{}}})",
-                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd, editor_js, has_video, video_in_pip
+                "window.__neura && window.__neura.showContextMenu({{x:{:.1},y:{:.1},tabId:{},linkUrl:{},imageSrc:{},selectedText:{},pageUrl:{},canBack:{},canFwd:{},editor:{},hasVideo:{},videoInPip:{},media:{}}})",
+                adj_x, adj_y, tab_js, link_js, img_js, text_js, page_js, can_back, can_fwd, editor_js, has_video, video_in_pip, media.unwrap_or_default()
             ));
             None
         }
@@ -7810,9 +7811,9 @@ fn handle_save_settings(
                 state.settings.downloads.media_detection = v;
             }
         }
-        "media_download_button" => {
+        "media_hover_button" => {
             if let Some(v) = value.as_bool() {
-                state.settings.downloads.media_download_button = v;
+                state.settings.downloads.media_hover_button = v;
             }
         }
         "ask_download" => {

@@ -946,15 +946,16 @@ fn content_initialization_script(
       video_in_pip: videoInPip
     });
   };
-  // A site that stops the event before it reaches window owns this menu.
+  // As in other browsers, only preventDefault keeps this menu closed. Capture sees the click even
+  // when the site stops the event, and a menu the page asks for in script does not count.
   window.addEventListener('contextmenu', function(e) {
-    if (e.defaultPrevented || e.cancelBubble) return;
+    if (!e.isTrusted) return;
     const target = (e.composedPath && e.composedPath()[0]) || e.target;
     setTimeout(function() {
       if (e.defaultPrevented) return;
       __neuraPostContextMenu(e, target);
     }, 0);
-  });
+  }, true);
 
   // Audio/video playback detection — reports tab_audio_state to Rust via IPC so the
   // sidebar can show a speaker indicator and allow mute from the tab list.
@@ -1464,7 +1465,6 @@ mod content_menu_tests {
     fn content_context_menu_respects_page_prevent_default() {
         let script = script();
         assert!(script.contains("window.addEventListener('contextmenu'"));
-        assert!(script.contains("if (e.defaultPrevented || e.cancelBubble) return;"));
         assert!(script.contains("if (e.defaultPrevented) return;"));
     }
 

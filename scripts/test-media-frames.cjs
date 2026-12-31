@@ -13,7 +13,8 @@ function harness() {
     postMessage(msg) {
       if (msg.type !== 'call') return;
       const [token, action] = msg.args;
-      const value = action === 'list' ? this.rows : this.rows.some(r => r.token === token) && token;
+      if (action === 'menu' && this.slow) return;
+      const value = action === 'menu' ? this.clicked || null : action === 'list' ? this.rows : (this.clicked || this.rows).some(r => r.token === token) && token;
       queueMicrotask(() => this.onmessage({data:{type:'reply',id:msg.id,value}}));
     }
     close() {}
@@ -29,6 +30,7 @@ function harness() {
     install() {
       const local = window.__ventusDownloadMedia = (token, action) => action === 'list' ? [] : null;
       local.dispose = () => {};
+      local.clicked = () => [{token:3}];
       return local;
     },
   };
@@ -93,6 +95,19 @@ test('the arrow is for pictures and not for site graphics', () => {
   assert(!check('wide-logo.png',[424,66],[424,66]), 'logo');
   assert(!check('art.svg',[800,800],[1400,1400]), 'drawing');
   assert(!check('blur.jpg',[20,30],[318,477]), 'placeholder');
+});
+
+test('a right-click is answered by the frame that got it', async () => {
+  const h = harness();
+  h.call('settings',true,false);
+  h.add([]).port.slow = true;
+  h.add([]);
+  h.add([]).port.clicked = [{token:5,kind:'Video'}];
+  assert.equal((await h.call(0,'menu',false))[0].token,3, 'the page itself');
+  const started = Date.now();
+  assert.equal((await h.call(0,'menu',true))[0].token,5, 'a frame, without waiting for the slow one');
+  assert(Date.now()-started < 150);
+  assert.equal(await h.call(5,'save'),5, 'the choice goes back to that frame');
 });
 
 test('replaced frames cannot receive old selections', async () => {

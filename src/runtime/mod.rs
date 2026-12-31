@@ -545,7 +545,7 @@ pub fn run() {
     state.glass_active = startup_glass_active;
     MEDIA_ENABLED.store(state.settings.downloads.media_detection, Ordering::Release);
     MEDIA_BUTTON.store(
-        state.settings.downloads.media_download_button,
+        state.settings.downloads.media_hover_button,
         Ordering::Release,
     );
     let mut media_probe: Option<tokio::task::JoinHandle<()>> = None;

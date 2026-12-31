@@ -126,6 +126,116 @@ fn configure_media(key: &str) -> String {
     )
 }
 
+/// What the page says is under a right-click. Only the token matters for the download.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MenuMedia {
+    token: u32,
+    kind: MenuMediaKind,
+    stream: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+enum MenuMediaKind {
+    Image,
+    Video,
+    Audio,
+}
+
+/// At most a picture and the player behind it.
+fn menu_media(reply: &str) -> serde_json::Value {
+    let mut found: Vec<MenuMedia> = serde_json::from_str(reply).unwrap_or_default();
+    found.retain(|m| m.token != 0 && m.token & browser::media_registry::NETWORK == 0);
+    found.truncate(2);
+    serde_json::json!(found)
+}
+
+/// A right-click menu that opens once the page says what can be downloaded there.
+struct WaitingMenu {
+    id: uuid::Uuid,
+    tab: String,
+    menu: AppEvent,
+}
+
+thread_local! {
+    // One at most: a newer right-click replaces it, and whatever closes a menu clears it.
+    static WAITING_MENU: std::cell::RefCell<Option<WaitingMenu>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn take_waiting_menu(id: uuid::Uuid, found: serde_json::Value) -> Option<AppEvent> {
+    let mut waiting = WAITING_MENU.with(|slot| slot.borrow_mut().take_if(|w| w.id == id))?;
+    if let AppEvent::ContentContextMenu { media, .. } = &mut waiting.menu {
+        *media = Some(found);
+    }
+    Some(waiting.menu)
+}
+
+/// A page that is busy does not hold the menu back for long: whichever comes first opens it, the
+/// answer or the time limit.
+fn find_menu_media(
+    view: &WebView,
+    key: &str,
+    tab: String,
+    in_frame: bool,
+    menu: AppEvent,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    rt: &tokio::runtime::Runtime,
+) {
+    let id = uuid::Uuid::new_v4();
+    WAITING_MENU.set(Some(WaitingMenu { id, tab, menu }));
+    let ask = media_command(key, serde_json::json!([0, "menu", in_frame]));
+    let answer = proxy.clone();
+    let asked = run_in_page(view, &ask, false, move |reply| {
+        let media = menu_media(&reply);
+        let _ = answer.send_event(AppEvent::MenuMedia { menu: id, media });
+    });
+    let wait = Duration::from_millis(if asked.is_ok() { 250 } else { 0 });
+    let proxy = proxy.clone();
+    rt.spawn(async move {
+        tokio::time::sleep(wait).await;
+        let media = serde_json::json!([]);
+        let _ = proxy.send_event(AppEvent::MenuMedia { menu: id, media });
+    });
+}
+
+#[test]
+fn menu_media_accepts_only_known_kinds_and_page_tokens() {
+    let ok = r#"[{"token":7,"kind":"Video","stream":true}]"#;
+    assert_eq!(menu_media(ok)[0]["token"], 7);
+    for bad in [
+        "null",
+        r#"[{"token":0,"kind":"Video","stream":true}]"#,
+        r#"[{"token":2147483649,"kind":"Video","stream":true}]"#,
+        r#"[{"token":7,"kind":"<b>","stream":true}]"#,
+    ] {
+        assert_eq!(menu_media(bad), serde_json::json!([]), "{bad}");
+    }
+}
+
+#[test]
+fn a_waiting_menu_opens_once_and_only_for_its_own_click() {
+    let wait = |tab: &str| {
+        let id = uuid::Uuid::new_v4();
+        let menu = AppEvent::Chrome(ChromeCommand::Reload);
+        WAITING_MENU.set(Some(WaitingMenu { id, tab: tab.into(), menu }));
+        id
+    };
+    let take = |id| take_waiting_menu(id, serde_json::json!([])).is_some();
+    let first = wait("a");
+    let second = wait("a");
+    assert!(!take(first), "replaced by a newer right-click");
+    assert!(take(second) && !take(second), "the answer and the time limit open one menu");
+    let id = wait("a");
+    clear_pending_context_menu_for_tab("b");
+    assert!(take(id));
+    let id = wait("a");
+    clear_pending_context_menu_for_tab("a");
+    assert!(!take(id));
+    let id = wait("a");
+    clear_pending_context_menu();
+    assert!(!take(id));
+}
+
 #[cfg(windows)]
 fn attach_media_document_handler(view: &WebView, key: String, tab: String) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
@@ -221,8 +331,8 @@ fn sync_media_setting(
 ) {
     let enabled = settings.media_detection;
     let was_enabled = MEDIA_ENABLED.swap(enabled, Ordering::AcqRel);
-    let button = MEDIA_BUTTON.swap(settings.media_download_button, Ordering::AcqRel);
-    if enabled == was_enabled && button == settings.media_download_button {
+    let button = MEDIA_BUTTON.swap(settings.media_hover_button, Ordering::AcqRel);
+    if enabled == was_enabled && button == settings.media_hover_button {
         return;
     }
     if !enabled {

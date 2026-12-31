@@ -16,7 +16,7 @@
   if (main && location.origin === 'https://www.tiktok.com') {
     window.fetch = new Proxy(window.fetch, {apply(target, receiver, args) {
       const result = Reflect.apply(target, receiver, args);
-      if (button) result.then(response => onPlayback?.(response)).catch(()=>{});
+      if (enabled) result.then(response => onPlayback?.(response)).catch(()=>{});
       return result;
     }});
   }
@@ -133,6 +133,20 @@
     },button);
     for (const child of children.values()) post(child.port,{type:'settings',on,visible});
   }
+  // What the last right-click could download. The frame that got the click knows it best, so nothing
+  // is measured here. The first frame that knows answers, a slow one cannot hold the others up.
+  function menu(inFrame) {
+    const own=main && inFrame ? null : detector.clicked();
+    if (own || (main && !inFrame)) return own;
+    return new Promise(resolve=>{
+      Promise.all([...children.values()].map(async child=>{
+        const found=await request(child,[0,'menu'],200);
+        if (!Array.isArray(found)) return;
+        for (const {token} of found) route(token,child);
+        resolve(found);
+      })).then(()=>resolve(null));
+    });
+  }
   async function call(token,action,stem,publicOnly=false) {
     if (!enabled || !detector) return null;
     const local = main ? window.__ventusDownloadMedia : detector;
@@ -160,6 +174,7 @@
       }
       return result;
     }
+    if (action==='menu') return menu(stem);
     const child=listRoutes.get(token) || routes.get(token);
     if (child) {
       const frame=frameOf(child);

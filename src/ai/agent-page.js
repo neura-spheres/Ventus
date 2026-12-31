@@ -248,6 +248,7 @@ function agentPage(action, args, scanId, expectedUrl) {
     if (action === 'press_key' && args.element_id) el.focus?.();
     if (args.name === 'right_click') {
       // The site's own menu still opens. The one of Ventus is for the user, so it stays shut.
+      // ponytail: it does open on a site that stops the event without preventing it.
       const quiet = e => e.preventDefault();
       addEventListener('contextmenu', quiet);
       setTimeout(() => removeEventListener('contextmenu', quiet), 1000);

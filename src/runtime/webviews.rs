@@ -328,6 +328,7 @@ fn build_content_webview_once(
                         from_subframe: false,
                         has_video,
                         video_in_pip,
+                        media: None,
                     });
                     return;
                 }
@@ -919,6 +920,7 @@ fn replace_pending_context_menu(next: Option<PendingContextMenu>) {
 
 #[cfg(windows)]
 fn clear_pending_context_menu() {
+    WAITING_MENU.take();
     replace_pending_context_menu(None);
 }
 
@@ -927,6 +929,7 @@ fn clear_pending_context_menu() {}
 
 #[cfg(windows)]
 fn clear_pending_context_menu_for_tab(tab_id: &str) {
+    WAITING_MENU.with(|slot| slot.borrow_mut().take_if(|w| w.tab == tab_id));
     let _prev = PENDING_CONTEXT_MENU.with(|slot| slot.borrow_mut().take_if(|p| p.tab_id == tab_id));
     clear_native_save_as_for_tab(tab_id);
 }
@@ -1139,11 +1142,8 @@ fn attach_context_menu_handler(
                 if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
                     link_url = read_pwstr(|p| target.LinkUri(p));
                 }
-                let mut has_src = BOOL::default();
-                if target.HasSourceUri(&mut has_src).is_ok()
-                    && has_src.as_bool()
-                    && kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE
-                {
+                // HasSourceUri is false for a picture in a frame, though its address is there.
+                if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
                     image_src = read_pwstr(|p| target.SourceUri(p));
                 }
                 let mut has_sel = BOOL::default();
@@ -1194,6 +1194,7 @@ fn attach_context_menu_handler(
                     from_subframe: true,
                     has_video: pip_cmd_id.is_some(),
                     video_in_pip,
+                    media: None,
                 });
             }
         }
