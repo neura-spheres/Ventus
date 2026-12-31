@@ -2792,6 +2792,11 @@ pub fn handle_chrome_command(
             None
         }
         ChromeCommand::LoadNeuraFeed => None,
+        ChromeCommand::OpenLinkInNewTab { url, foreground } => {
+            let action = open_chrome_link(state, &url, foreground)?;
+            state.push_state_to_chrome(chrome);
+            Some(action)
+        }
         ChromeCommand::OpenInNewTab { url } => {
             let resolved = resolve_navigation_url(&url, state);
             let tab_id;
@@ -3474,6 +3479,12 @@ fn open_legacy(target: String, state: &mut AppState, chrome: &WebView) -> Option
     let _ = chrome.evaluate_script("window.__neura.finishLoadProgress()");
     state.push_state_to_chrome(chrome);
     Some(TabAction::Legacy("open"))
+}
+
+fn open_chrome_link(state: &mut AppState, url: &str, foreground: bool) -> Option<TabAction> {
+    let url = resolve_navigation_url(url, state);
+    let tab_id = state.tab_manager.open_link(&url, foreground)?.id.clone();
+    Some(TabAction::Create { tab_id, url })
 }
 
 fn navigate_current_tab(url: String, state: &mut AppState, chrome: &WebView) -> Option<TabAction> {
@@ -8453,9 +8464,29 @@ mod settings_merge_tests {
 
 #[cfg(test)]
 mod held_content_tests {
-    use super::AppState;
+    use super::{open_chrome_link, AppState, TabAction};
     use crate::config::AppSettings;
     use rusqlite::Connection;
+
+    #[test]
+    fn chrome_link_resolves_input_and_only_focuses_foreground_tabs() {
+        let mut state = test_state();
+        let source = state.tab_manager.active_tab_id.clone();
+        let TabAction::Create { tab_id, url } =
+            open_chrome_link(&mut state, "example.org", false).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(url.trim_end_matches('/'), "https://example.org");
+        assert_eq!(state.tab_manager.active_tab_id, source);
+        assert_ne!(source, Some(tab_id));
+        let TabAction::Create { tab_id, .. } =
+            open_chrome_link(&mut state, "example.org", true).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(state.tab_manager.active_tab_id, Some(tab_id));
+    }
 
     fn test_state() -> AppState {
         let conn = Connection::open_in_memory().expect("in-memory sqlite");

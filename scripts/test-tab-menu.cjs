@@ -25,6 +25,24 @@ function openMenu(url, incognito = false) {
 
 const page = 'https://web.whatsapp.com/';
 
+test('only foreground links dismiss open overlays before switching tabs', () => {
+  const start = html.indexOf('function openLinkInNewTab(');
+  const helper = html.slice(start, html.indexOf('\n}', start) + 2);
+  const calls = [];
+  const open = new Function('document', '_fmPanels', 'closeFolderModal', 'closeHistoryPanel',
+    'closeSettings', 'send', helper + '\nreturn openLinkInNewTab;')(
+    {getElementById: () => ({classList: {contains: () => true}})}, [{}],
+    () => calls.push('folder'), () => calls.push('history'), () => calls.push('settings'),
+    (...args) => calls.push(args));
+  open(page);
+  open(page, true);
+  assert.deepEqual(calls, [
+    ['OpenLinkInNewTab', {url: page, foreground: false}],
+    'folder', 'history', 'settings',
+    ['OpenLinkInNewTab', {url: page, foreground: true}],
+  ]);
+});
+
 test('a website tab can become a desktop shortcut', () => {
   const menu = openMenu(page);
   assert.deepEqual(menu.sent.pop(), ['WebShortcut', { tab_id: 't', action: 'check' }]);

@@ -154,7 +154,14 @@ fn build_content_webview_once(
     let tab_id_str = tab_id.to_string();
     let _ = &download_dir;
 
+    let link_key = uuid::Uuid::new_v4().to_string();
+    let link_hint = std::rc::Rc::new(std::cell::Cell::new(None));
+    let link_hint_ipc = link_hint.clone();
+    let is_tab = state.tab_manager.get_tab(tab_id).is_some();
+    let background = is_tab && state.tab_manager.active_tab_id.as_deref() != Some(tab_id);
     let builder = WebViewBuilder::new_as_child(window)
+        .with_focused(!background)
+        .with_visible(!background)
         .with_bounds(rect)
         .with_background_color(content_bg_for_theme(theme))
         .with_incognito(false)
@@ -166,6 +173,11 @@ fn build_content_webview_once(
             &pwd_key,
             &pip_key,
         ));
+    let builder = if is_tab {
+        builder.with_initialization_script(&LINK_CLICK_SCRIPT.replace("__LINK_KEY__", &link_key))
+    } else {
+        builder
+    };
     #[cfg(windows)]
     let builder = if !tab_id.starts_with("__app__:") {
         builder.with_initialization_script(&media_frame_script(&media_key, &media_key_ipc))
@@ -207,6 +219,18 @@ fn build_content_webview_once(
                             tab_id: tab_id_ipc.clone(),
                             hover,
                         });
+                    }
+                    return;
+                }
+                if value["cmd"] == "link_click_hint" {
+                    if is_tab && value["key"].as_str() == Some(link_key.as_str()) {
+                        if let (Some(url), Some(foreground)) = (value["url"].as_str(), value["foreground"].as_bool()) {
+                            link_hint_ipc.set(Some(LinkClickHint {
+                                url: url.to_owned(),
+                                foreground,
+                                at: std::time::Instant::now(),
+                            }));
+                        }
                     }
                     return;
                 }
@@ -736,7 +760,7 @@ fn build_content_webview_once(
             attach_csp_translate_check(&wv, proxy.clone());
         }
         attach_title_handler(&wv, proxy.clone(), tab_id.to_string());
-        attach_new_window_handler(&wv, proxy.clone(), incognito, Some(tab_id.to_string()));
+        attach_new_window_handler(&wv, proxy.clone(), incognito, Some(tab_id.to_string()), link_hint);
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }

@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn folder_bookmark_new_tab_closes_the_folder() {
         let html = chrome_html();
-        assert!(html.contains("closeFolderModal(); send('OpenInNewTab', {url: bm.url});"));
+        assert!(html.contains("closeFolderModal(); openLinkInNewTab(bm.url);"));
     }
 
     #[test]

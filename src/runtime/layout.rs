@@ -1644,7 +1644,9 @@ fn action_content_cover(
         return true;
     }
     match action {
-        TabAction::Create { url, .. } => !url.starts_with("neura://"),
+        TabAction::Create { tab_id, url } if state.tab_manager.active_tab_id.as_ref() == Some(tab_id) => {
+            !url.starts_with("neura://")
+        }
         TabAction::ContentNavigate(url) => {
             if url.starts_with("neura://") {
                 return false;
@@ -1829,6 +1831,22 @@ fn msg_shortcut(vk: u32, mods: usize, repeat: bool) -> usize {
 #[cfg(test)]
 mod layout_shortcut_tests {
     use super::*;
+
+    #[test]
+    fn background_create_keeps_the_active_cover_unchanged() {
+        let conn = database::in_memory().unwrap();
+        migrations::run(&conn).unwrap();
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut state = AppState::new(conn, config::AppSettings::default(), &root, "test".into(), "test".into());
+        let url = "https://example.org".to_owned();
+        let tab_id = state.tab_manager.open_link(&url, false).unwrap().id.clone();
+        let action = TabAction::Create { tab_id: tab_id.clone(), url };
+        let views = HashMap::new();
+        assert!(!action_content_cover(&action, &state, &views));
+        state.tab_manager.switch_tab(&tab_id);
+        assert!(action_content_cover(&action, &state, &views));
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn edge_watch_only_arms_for_auto_hide_sidebar_at_window_edge() {

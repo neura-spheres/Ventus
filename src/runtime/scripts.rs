@@ -1,3 +1,28 @@
+// A hint can only affect placement of a matching native request. Never cancel the click.
+const LINK_CLICK_SCRIPT: &str = r#"
+(() => {
+  // Leave embedded frames alone. Listen during bubbling so page handlers can claim clicks.
+  if (window !== window.top || !window.chrome?.webview) return;
+  const post = window.chrome.webview.postMessage.bind(window.chrome.webview);
+  const stringify = JSON.stringify;
+  const resolve = URL;
+  function openLink(e) {
+    if (!e.isTrusted || e.defaultPrevented || e.altKey) return;
+    if (e.type === 'auxclick' ? e.button !== 1 : (e.button !== 0 || !e.ctrlKey)) return;
+    const link = e.composedPath().find(el => el.matches?.('a[href],area[href]'));
+    if (!link || link.hasAttribute('download')) return;
+    try {
+      const href = link.href;
+      const url = typeof href === 'string' ? href : new resolve(href.baseVal, link.baseURI).href;
+      if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return;
+      post(stringify({__proto__:null, cmd:'link_click_hint', key:'__LINK_KEY__', url, foreground:e.shiftKey === true}));
+    } catch (_) {}
+  }
+  window.addEventListener('click', openLink);
+  window.addEventListener('auxclick', openLink);
+})();
+"#;
+
 fn content_initialization_script(
     _global_zoom: f64,
     ad_block_script: &str,

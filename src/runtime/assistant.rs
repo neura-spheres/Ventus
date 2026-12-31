@@ -625,7 +625,7 @@ fn spawn_auth_window(
         .with_web_context(web_context)
         .build()
         .ok()?;
-    attach_new_window_handler(&wv, proxy, false, None);
+    attach_new_window_handler(&wv, proxy, false, None, Default::default());
     attach_edge_identity(&wv, Some(&auth_url));
     window.set_visible(true);
     Some((window, wv))

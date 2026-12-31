@@ -1105,10 +1105,18 @@
                     let pendings: Vec<PendingTabHandoff> =
                         PENDING_TAB_HANDOFFS.with(|q| q.borrow_mut().drain(..).collect());
                     for pending in pendings {
-                        let Some(tab_id) = state
-                            .tab_manager
-                            .new_tab_in_profile(&pending.url, pending.incognito)
-                            .map(|tab| tab.id.clone())
+                        // WebMessageReceived and NewWindowRequested can arrive in either order.
+                        // Only the native request supplies a destination and authorizes a new tab.
+                        let disposition = pending.hint.take()
+                            .and_then(|hint| hint.disposition(&pending.url, pending.user_initiated))
+                            .filter(|_| pending.opener.as_ref().is_some_and(|id|
+                                state.tab_manager.active_tab_id.as_ref() == Some(id)
+                                    && state.tab_manager.tab_is_incognito(id) == pending.incognito));
+                        let tab = match disposition {
+                            Some(foreground) => state.tab_manager.open_link(&pending.url, foreground),
+                            None => state.tab_manager.new_tab_in_profile(&pending.url, pending.incognito),
+                        };
+                        let Some(tab_id) = tab.map(|tab| tab.id.clone())
                         else {
                             let _ = unsafe { pending.deferral.Complete() };
                             continue;
@@ -1160,7 +1168,11 @@
                         if state.tab_manager.active_tab_id.as_deref() == Some(tab_id.as_str()) {
                             state.clear_held_content();
                         }
+                        queue_session_save(&rt, &proxy_main, &mut next_session_save_id, &mut pending_session_save);
                         state.push_state_to_chrome(&chrome);
+                        if disposition == Some(false) {
+                            continue;
+                        }
                         apply_layout(
                             &chrome,
                             chrome_hwnd,
@@ -3196,7 +3208,9 @@
                     if cover {
                         arm_cover_watch(&rt, &proxy_main, &mut cover_watch_id);
                     }
-                    let pure_non_layout_action = matches!(
+                    let background_create = matches!(&action, TabAction::Create { tab_id, .. }
+                        if state.tab_manager.active_tab_id.as_ref() != Some(tab_id));
+                    let pure_non_layout_action = background_create || matches!(
                         action,
                         TabAction::CacheFavicon { .. }
                             | TabAction::ResolvePermission { .. }
@@ -3397,14 +3411,16 @@
                                         content_views.insert(tab_id.clone(), wv);
                                         #[cfg(windows)]
                                         track_content_hwnd(hwnd, &tab_id, &mut content_hwnds);
-                                        apply_layout(
-                                            &chrome,
-                                            chrome_hwnd,
-                                            &content_views,
-                                            &state,
-                                            &layout_config,
-                                            &window,
-                                        );
+                                        if !background_create {
+                                            apply_layout(
+                                                &chrome,
+                                                chrome_hwnd,
+                                                &content_views,
+                                                &state,
+                                                &layout_config,
+                                                &window,
+                                            );
+                                        }
                                         load_url_or_gate_ubol(
                                             &content_views,
                                             &tab_id,

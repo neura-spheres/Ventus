@@ -194,6 +194,35 @@ impl TabManager {
         self.tabs.last().unwrap()
     }
 
+    /// Keep successive background links together in click order, before unrelated tabs.
+    pub fn open_link(&mut self, url: &str, foreground: bool) -> Option<&Tab> {
+        let pos = self
+            .tabs
+            .iter()
+            .position(|t| Some(&t.id) == self.active_tab_id.as_ref())?;
+        let opener = &self.tabs[pos];
+        // Pinned tabs display first regardless of storage order.
+        let mut index = if opener.pinned { 0 } else { pos + 1 };
+        for (i, tab) in self.tabs.iter().enumerate().skip(index) {
+            if tab.workspace_id != opener.workspace_id || tab.pinned {
+                continue;
+            }
+            if foreground || tab.opener_id.as_ref() != Some(&opener.id) {
+                index = i;
+                break;
+            }
+            index = i + 1;
+        }
+        let mut tab = Tab::new(opener.workspace_id.clone(), url);
+        tab.opener_id = Some(opener.id.clone());
+        if foreground {
+            self.touch_active_tab(tab.created_at);
+            self.active_tab_id = Some(tab.id.clone());
+        }
+        self.tabs.insert(index, tab);
+        self.tabs.get(index)
+    }
+
     /// Opens a page's new window in a workspace that uses the same profile as that page, which may
     /// be in the background by now. None when its last workspace is gone.
     pub fn new_tab_in_profile(&mut self, url: &str, incognito: bool) -> Option<&Tab> {
@@ -464,6 +493,64 @@ mod tests {
 
     fn active_id(tabs: &TabManager) -> String {
         tabs.active_tab_id.clone().unwrap()
+    }
+
+    #[test]
+    fn link_tabs_keep_click_order_and_focus() {
+        let mut tabs = TabManager::new();
+        let source = active_id(&tabs);
+        tabs.new_tab(Some("other"));
+        tabs.switch_tab(&source);
+        tabs.open_link("first", false).unwrap();
+        tabs.open_link("second", false).unwrap();
+        assert_eq!(active_id(&tabs), source);
+        let front = tabs.open_link("front", true).unwrap().id.clone();
+        assert_eq!(active_id(&tabs), front);
+        let urls: Vec<_> = tabs
+            .active_workspace_tabs()
+            .into_iter()
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            [Tab::new_tab_url(), "front", "first", "second", "other"]
+        );
+    }
+
+    #[test]
+    fn links_from_pinned_tabs_start_after_the_pinned_section() {
+        let mut tabs = TabManager::new();
+        let source = tabs.new_tab(Some("source")).id.clone();
+        tabs.pin_tab(&source, true);
+        tabs.open_link("first", false).unwrap();
+        tabs.open_link("second", false).unwrap();
+        let urls: Vec<_> = tabs
+            .active_workspace_tabs()
+            .into_iter()
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(urls, ["source", "first", "second", Tab::new_tab_url()]);
+        assert_eq!(active_id(&tabs), source);
+    }
+
+    #[test]
+    fn pinned_opener_keeps_links_in_its_workspace() {
+        let mut tabs = TabManager::new();
+        let source = active_id(&tabs);
+        tabs.pin_tab(&source, true);
+        let other = tabs.add_workspace("private", true, None).id.clone();
+        tabs.open_link("one", false).unwrap();
+        tabs.add_workspace("third", false, None);
+        tabs.new_tab(Some("unrelated"));
+        tabs.switch_tab(&source);
+        tabs.open_link("two", false).unwrap();
+        let urls: Vec<_> = tabs
+            .active_workspace_tabs()
+            .into_iter()
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(urls, [Tab::new_tab_url(), "one", "two", "unrelated"]);
+        assert_eq!(tabs.workspace_tabs(&other).count(), 1);
     }
 
     #[test]

@@ -19,6 +19,8 @@ impl Default for TabStatus {
 pub struct Tab {
     pub id: String,
     pub workspace_id: String,
+    #[serde(skip)]
+    pub opener_id: Option<String>,
     pub url: String,
     pub title: String,
     pub favicon: Option<String>,
@@ -61,6 +63,7 @@ impl Tab {
         Self {
             id: Uuid::new_v4().to_string(),
             workspace_id: workspace_id.into(),
+            opener_id: None,
             url,
             title: "New Tab".to_string(),
             favicon: None,

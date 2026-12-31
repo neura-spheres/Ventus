@@ -561,6 +561,11 @@ pub enum ChromeCommand {
     OpenInNewTab {
         url: String,
     },
+    OpenLinkInNewTab {
+        url: String,
+        #[serde(default)]
+        foreground: bool,
+    },
     ContextMenuSaveImage {
         url: String,
     },
@@ -843,6 +848,7 @@ impl ChromeCommand {
             ChromeCommand::KeepDownload { .. } => Some("keep_download"),
             ChromeCommand::CancelDownload { .. } => Some("cancel_download"),
             ChromeCommand::OpenInNewTab { .. } => Some("open_in_new_tab"),
+            ChromeCommand::OpenLinkInNewTab { .. } => Some("open_link_in_new_tab"),
             ChromeCommand::ContextMenuSaveImage { .. } => Some("save_image"),
             ChromeCommand::CopyImage { .. } => Some("copy_image"),
             ChromeCommand::ToggleVideoPip { .. } => Some("toggle_video_pip"),

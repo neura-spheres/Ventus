@@ -243,6 +243,7 @@ fn should_save_session(event: &AppEvent) -> bool {
             | AppEvent::Chrome(ChromeCommand::SwitchWorkspace { .. })
             | AppEvent::Chrome(ChromeCommand::ReopenTab)
             | AppEvent::Chrome(ChromeCommand::OpenInNewTab { .. })
+            | AppEvent::Chrome(ChromeCommand::OpenLinkInNewTab { .. })
     )
 }
 
