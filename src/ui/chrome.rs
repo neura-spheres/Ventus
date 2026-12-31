@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn folder_bookmark_new_tab_closes_the_folder() {
         let html = chrome_html();
-        assert!(html.contains("closeFolderModal(); send('OpenInNewTab', {url: bm.url});"));
+        assert!(html.contains("closeFolderModal(); openLinkInNewTab(bm.url);"));
     }
 
     #[test]
@@ -352,6 +352,8 @@ mod tests {
             r#"data-mode="maximum""#,
             r#"id="perf-keep-site-input""#,
             r#"id="perf-keep-sites-list""#,
+            ".tab-item.sleeping:not(.active) .tab-info",
+            ".tab-item.sleeping:not(.active) .tab-favicon",
         ] {
             assert!(
                 html.contains(expected),

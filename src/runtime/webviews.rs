@@ -154,7 +154,14 @@ fn build_content_webview_once(
     let tab_id_str = tab_id.to_string();
     let _ = &download_dir;
 
+    let link_key = uuid::Uuid::new_v4().to_string();
+    let link_hint = std::rc::Rc::new(std::cell::Cell::new(None));
+    let link_hint_ipc = link_hint.clone();
+    let is_tab = state.tab_manager.get_tab(tab_id).is_some();
+    let background = is_tab && state.tab_manager.active_tab_id.as_deref() != Some(tab_id);
     let builder = WebViewBuilder::new_as_child(window)
+        .with_focused(!background)
+        .with_visible(!background)
         .with_bounds(rect)
         .with_background_color(content_bg_for_theme(theme))
         .with_incognito(false)
@@ -166,6 +173,11 @@ fn build_content_webview_once(
             &pwd_key,
             &pip_key,
         ));
+    let builder = if is_tab {
+        builder.with_initialization_script(&LINK_CLICK_SCRIPT.replace("__LINK_KEY__", &link_key))
+    } else {
+        builder
+    };
     #[cfg(windows)]
     let builder = if !tab_id.starts_with("__app__:") {
         builder.with_initialization_script(&media_frame_script(&media_key, &media_key_ipc))
@@ -207,6 +219,18 @@ fn build_content_webview_once(
                             tab_id: tab_id_ipc.clone(),
                             hover,
                         });
+                    }
+                    return;
+                }
+                if value["cmd"] == "link_click_hint" {
+                    if is_tab && value["key"].as_str() == Some(link_key.as_str()) {
+                        if let (Some(url), Some(foreground)) = (value["url"].as_str(), value["foreground"].as_bool()) {
+                            link_hint_ipc.set(Some(LinkClickHint {
+                                url: url.to_owned(),
+                                foreground,
+                                at: std::time::Instant::now(),
+                            }));
+                        }
                     }
                     return;
                 }
@@ -736,7 +760,7 @@ fn build_content_webview_once(
             attach_csp_translate_check(&wv, proxy.clone());
         }
         attach_title_handler(&wv, proxy.clone(), tab_id.to_string());
-        attach_new_window_handler(&wv, proxy.clone(), incognito, Some(tab_id.to_string()));
+        attach_new_window_handler(&wv, proxy.clone(), incognito, Some(tab_id.to_string()), link_hint);
         if !tab_id.starts_with("__app__:") {
             attach_window_close_handler(&wv, proxy.clone(), tab_id.to_string());
         }
@@ -2058,6 +2082,39 @@ fn build_woken_content_tab(
     }
 }
 
+/// Clears any matching deferred wake request and wakes a sleeping/discarded tab once its
+/// content WebView exists. Returns true when tab state changed and chrome needs an update.
+fn wake_tab_after_content_insert(
+    tab_manager: &mut browser::tab_manager::TabManager,
+    tab_id: &str,
+    pending_wake_build: &mut Option<(String, String)>,
+) -> bool {
+    if pending_wake_build
+        .as_ref()
+        .is_some_and(|(id, _)| id == tab_id)
+    {
+        *pending_wake_build = None;
+    }
+    let was_asleep = tab_manager
+        .get_tab(tab_id)
+        .is_some_and(|tab| tab.sleeping || tab.discarded);
+    if was_asleep {
+        tab_manager.wake_tab(tab_id);
+    }
+    was_asleep
+}
+
+fn finish_content_view_insert(
+    state: &mut AppState,
+    chrome: &WebView,
+    tab_id: &str,
+    pending_wake_build: &mut Option<(String, String)>,
+) {
+    if wake_tab_after_content_insert(&mut state.tab_manager, tab_id, pending_wake_build) {
+        state.push_state_to_chrome(chrome);
+    }
+}
+
 #[derive(Clone)]
 struct DownloadPrefs {
     dir: std::path::PathBuf,
@@ -2726,5 +2783,43 @@ mod minimize_memory_tests {
 
         let blob = sample_tab("blob:https://example.com/123");
         assert!(tab_keep_alive(&blob, &settings, now_ms));
+    }
+
+    #[test]
+    fn wake_tab_after_content_insert_wakes_and_clears_matching_pending_wake() {
+        let mut tabs = browser::tab_manager::TabManager::new();
+        let main_ws = tabs.active_workspace_id.clone();
+        let work_ws = tabs.add_workspace("Work", false, None).id.clone();
+        tabs.switch_workspace(&work_ws);
+        let work_tab = tabs.new_tab(Some("https://work.example")).id.clone();
+        tabs.switch_workspace(&main_ws);
+        tabs.new_tab(Some("https://main.example"));
+
+        tabs.discard_inactive_web_tabs();
+        assert!(tabs.switch_workspace(&work_ws));
+        let active_id = tabs.active_tab_id.clone().unwrap();
+        assert_eq!(active_id, work_tab);
+        assert!(tabs.get_tab(&work_tab).unwrap().discarded);
+
+        let mut pending = Some((work_tab.clone(), "https://work.example".to_string()));
+        assert!(wake_tab_after_content_insert(
+            &mut tabs,
+            &work_tab,
+            &mut pending
+        ));
+        let woke = tabs.get_tab(&work_tab).unwrap();
+        assert!(!woke.sleeping && !woke.discarded);
+        assert!(pending.is_none());
+
+        let mut other_pending = Some(("other".to_string(), "https://other.example".to_string()));
+        assert!(!wake_tab_after_content_insert(
+            &mut tabs,
+            &work_tab,
+            &mut other_pending
+        ));
+        assert_eq!(
+            other_pending.as_ref().map(|(id, _)| id.as_str()),
+            Some("other")
+        );
     }
 }

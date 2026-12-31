@@ -1192,8 +1192,8 @@ html:not(.workspace-glow) #address-bar:focus-within:not(.suggestions-open){
 .tab-item.tab-muted .tab-audio-btn{opacity:1}
 .tab-item.tab-muted .tab-audio-btn{color:var(--text-dim)}
 .tab-audio-btn:hover{background:var(--accent-dim)}
-.tab-item.sleeping .tab-info{opacity:0.55}
-.tab-item.sleeping .tab-favicon{opacity:0.45;filter:grayscale(1)}
+.tab-item.sleeping:not(.active) .tab-info{opacity:0.55}
+.tab-item.sleeping:not(.active) .tab-favicon{opacity:0.45;filter:grayscale(1)}
 
 @media (max-width: 900px) {
   #toolbar{gap:2px;padding:0 4px}
@@ -14007,13 +14007,15 @@ function applyInlineCompletion(input, value, e) {
     clearInline(input);
     return false;
   }
-  input.value = completion.text;
-  const typedLen = String(typed).length;
+  setInlineCompletion(input, String(typed).length, completion.text, completion.url);
+  return true;
+}
+function setInlineCompletion(input, typedLen, text, url) {
+  input.value = text;
   input.dataset.inlineCompletion = '1';
   input.dataset.inlineTypedLen = String(typedLen);
-  input.dataset.inlineUrl = completion.url;
-  input.setSelectionRange(typedLen, completion.text.length);
-  return true;
+  input.dataset.inlineUrl = url;
+  input.setSelectionRange(typedLen, text.length);
 }
 function syncInlineCompletion() {
   const url = document.getElementById('url-input');
@@ -15667,13 +15669,30 @@ function handleSuggestionKey(e, target) {
     if (activeSuggestionIndex >= 0 && input) {
       clearInline(input);
       if (target === 'url') delete input.dataset.showingCurrent;
-      input.value = suggestionFillText(activeSuggestions[activeSuggestionIndex]);
-      clearUrlSelection(input);
+      const item = activeSuggestions[activeSuggestionIndex];
+      const fill = suggestionFillText(item);
+      const typed = target === 'url' && !suggestionDraft.showingCurrent ? suggestionDraft.value : '';
+      const candidates = [fill];
+      if (typed && item.icon !== 'search' && /^https?:\/\//i.test(fill)) {
+        const address = fill.replace(/^https?:\/\//i, '');
+        candidates.push(address, address.replace(/^www\./i, ''));
+      }
+      const match = typed && candidates.find(text => text.toLowerCase().startsWith(typed.toLowerCase()));
+      if (match && match.length > typed.length) {
+        setInlineCompletion(input, typed.length, typed + match.slice(typed.length), item.url);
+      } else {
+        input.value = match || fill;
+        clearUrlSelection(input);
+      }
     } else {
       restoreSuggestionDraft(target, input);
     }
     updateSuggestionHighlight(panel);
     return true;
+  }
+  if (e.key === 'Tab' && inlineAcceptKey(e) && isPreviewingSuggestion(target) && hasInline(getSuggestionInput(target))) {
+    commitSuggestionPreview(panel);
+    return false;
   }
   if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') && !e.altKey && isPreviewingSuggestion(target)) {
     commitSuggestionPreview(panel);
@@ -19414,7 +19433,7 @@ function bmListKey(e) {
     if (entry.folder && _bmOpen.has(entry.id) && !_bmQuery) toggleBmFolder(entry.id, false);
     else focusBmRow(bmRow(row.dataset.parent));
   } else if (e.key === 'Enter') {
-    if (ctrl && !entry.folder) send('OpenInNewTab', {url: row.dataset.navUrl});
+    if (ctrl && !entry.folder) openLinkInNewTab(row.dataset.navUrl, e.shiftKey);
     else if (!entry.folder) navigateToUrl(row.dataset.navUrl);
     else if (_bmQuery) revealBmFolder(entry.id);
     else toggleBmFolder(entry.id);
@@ -19796,7 +19815,7 @@ function openPickedHistory() {
     return;
   }
   closeSettings();
-  urls.forEach(url => send('OpenInNewTab', {url}));
+  urls.forEach(url => openLinkInNewTab(url));
 }
 
 function copyPickedHistory() {
@@ -19847,7 +19866,7 @@ function historyRowMenu(event, i) {
   const site = siteDomain(h.url);
   const items = [
     {label: 'Open', action: () => navigateToUrl(h.url)},
-    {label: 'Open in new tab', action: () => send('OpenInNewTab', {url: h.url})},
+    {label: 'Open in new tab', action: () => openLinkInNewTab(h.url)},
     {label: 'Copy link', action: () => copyHistoryLinks([h])},
     {sep: true},
   ];
@@ -19987,10 +20006,10 @@ function ctxAction(action) {
   closeContextMenu(keepNative);
   switch (action) {
     case 'toggle_pip':      send('ToggleVideoPip', {tab_id: d.tabId}); break;
-    case 'open_link_tab':   send('OpenInNewTab', {url: d.linkUrl}); break;
+    case 'open_link_tab':   openLinkInNewTab(d.linkUrl); break;
     case 'open_link_win':   send('OpenInNewWindow', {url: d.linkUrl}); break;
     case 'copy_link':       copyToClipboard(d.linkUrl); break;
-    case 'open_image_tab':  send('OpenInNewTab', {url: d.imageSrc}); break;
+    case 'open_image_tab':  openLinkInNewTab(d.imageSrc); break;
     case 'copy_image':      send('CopyImage', {url: d.imageSrc}); break;
     case 'copy_image_url':  copyToClipboard(d.imageSrc); break;
     case 'save_image':      send('ContextMenuSaveImage', {url: d.imageSrc}); break;
@@ -21341,10 +21360,19 @@ function navigateToUrl(url) {
   send('NavigateFromOverlay', {url});
 }
 
+function openLinkInNewTab(url, foreground = false) {
+  if (foreground) {
+    if (_fmPanels.length) closeFolderModal();
+    if (document.getElementById('history-panel')?.classList.contains('open')) closeHistoryPanel();
+    if (document.getElementById('settings-overlay')?.classList.contains('open')) closeSettings();
+  }
+  send('OpenLinkInNewTab', {url, foreground});
+}
+
 /** Clicks as in other browsers: Ctrl for a new tab, Shift for a new window. */
 function openBmPage(e, url) {
   closeFolderModal();
-  if (e.ctrlKey || e.metaKey) send('OpenInNewTab', {url});
+  if (e.ctrlKey || e.metaKey) openLinkInNewTab(url, e.shiftKey);
   else if (e.shiftKey) send('OpenInNewWindow', {url});
   else navigateToUrl(url);
 }
@@ -21355,7 +21383,7 @@ function openAllBookmarks(pages, sure) {
   if (pages.length > BM_ASK_BEFORE_OPENING && !sure) { openBmDialog({kind: 'open', pages}); return; }
   closeFolderModal();
   closeSettings();
-  pages.forEach(b => send('OpenInNewTab', {url: b.url}));
+  pages.forEach(b => openLinkInNewTab(b.url));
 }
 
 function bmContextMenu(ev, el) {
@@ -21392,7 +21420,7 @@ function bmContextMenu(ev, el) {
     if (!bm) return;
     items.push(
       {label: 'Open', action: () => { closeFolderModal(); navigateToUrl(bm.url); }},
-      {label: 'Open in new tab', action: () => { closeFolderModal(); send('OpenInNewTab', {url: bm.url}); }},
+      {label: 'Open in new tab', action: () => { closeFolderModal(); openLinkInNewTab(bm.url); }},
       {label: 'Open in new window', action: () => { closeFolderModal(); send('OpenInNewWindow', {url: bm.url}); }},
       {label: 'Copy address', action: () => copyToClipboard(bm.url)},
       {sep: true},
@@ -23443,7 +23471,7 @@ document.addEventListener('auxclick', function(e) {
     if (item && item.url) {
       e.preventDefault();
       hideSuggestions();
-      send('OpenInNewTab', {url: item.url});
+      openLinkInNewTab(item.url, e.shiftKey);
     }
     return;
   }
@@ -23462,7 +23490,7 @@ document.addEventListener('auxclick', function(e) {
     if (url) {
       e.preventDefault();
       if (el.closest('#history-panel')) closeHistoryPanel();
-      send('OpenInNewTab', {url});
+      openLinkInNewTab(url, e.shiftKey);
     }
   }
 }, false);

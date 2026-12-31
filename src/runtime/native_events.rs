@@ -1074,6 +1074,21 @@ fn pip_window_rect(
     }
 }
 
+struct LinkClickHint {
+    url: String,
+    foreground: bool,
+    at: std::time::Instant,
+}
+
+impl LinkClickHint {
+    fn disposition(self, url: &str, user_initiated: bool) -> Option<bool> {
+        (user_initiated && self.url == url && self.at.elapsed() < std::time::Duration::from_millis(500))
+            .then_some(self.foreground)
+    }
+}
+
+type LinkHintSlot = std::rc::Rc<std::cell::Cell<Option<LinkClickHint>>>;
+
 // A new-window request (target=_blank link, window.open, ctrl/middle click) should become a
 // normal tab — NOT a bare popup OS window like WRY's default handler does. The exception is a
 // real popup: OAuth sign-in, share sheets, payment dialogs, and Document PiP (`about:blank`),
@@ -1084,6 +1099,7 @@ fn attach_new_window_handler(
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     incognito: bool,
     opener_tab_id: Option<String>,
+    link_hint: LinkHintSlot,
 ) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::ICoreWebView2, NewWindowRequestedEventHandler,
@@ -1144,7 +1160,12 @@ fn attach_new_window_handler(
                     if let Ok(deferral) = args.GetDeferral() {
                         let _ = args.SetHandled(incognito);
                         PENDING_TAB_HANDOFFS.with(|q| {
+                            let mut gesture = Default::default();
+                            let _ = args.IsUserInitiated(&mut gesture);
                             q.borrow_mut().push(PendingTabHandoff {
+                                opener: opener_tab_id.clone(),
+                                user_initiated: gesture.as_bool(),
+                                hint: link_hint.clone(),
                                 args: args.clone(),
                                 deferral,
                                 url: url.clone(),
@@ -1286,6 +1307,9 @@ fn needs_window_handoff(url: &str) -> bool {
 
 #[cfg(windows)]
 struct PendingTabHandoff {
+    opener: Option<String>,
+    user_initiated: bool,
+    hint: LinkHintSlot,
     args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
     deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
     url: String,
@@ -1620,7 +1644,7 @@ fn attach_popup_content_handlers(
     attach_trust_handlers(content, trust.clone(), proxy.clone(), incognito, None);
     attach_download_handler(content, proxy.clone(), format!("popup:{id}"), (!incognito).then_some(trust));
     // Nested new windows from inside the popup follow the same tab/popup rules.
-    attach_new_window_handler(content, proxy, incognito, None);
+    attach_new_window_handler(content, proxy, incognito, None, Default::default());
 }
 
 #[cfg(windows)]
@@ -1965,6 +1989,18 @@ mod pip_tests {
             classify_new_window("https://example.com/", true, true, false),
             NewWindowAction::Popup
         );
+    }
+
+    #[test]
+    fn link_hints_require_a_recent_matching_native_gesture() {
+        let url = "https://example.org/";
+        let hint = || LinkClickHint { url: url.into(), foreground: false, at: std::time::Instant::now() };
+        assert_eq!(hint().disposition(url, true), Some(false));
+        assert_eq!(hint().disposition(url, false), None);
+        assert_eq!(hint().disposition("https://other.example/", true), None);
+        let mut stale = hint();
+        stale.at -= std::time::Duration::from_secs(1);
+        assert_eq!(stale.disposition(url, true), None);
     }
 
     #[test]

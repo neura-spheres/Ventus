@@ -47,6 +47,51 @@ function page({fullscreen = false} = {}) {
   };
 }
 
+test('modified clicks only hint placement and never cancel the native request', () => {
+  const handlers = {}, sent = [];
+  const window = {
+    addEventListener(type, handler) { handlers[type] = handler; },
+    chrome: {webview: {postMessage(message) { sent.push(JSON.parse(message)); }}},
+  };
+  window.top = window;
+  const code = slice('const LINK_CLICK_SCRIPT: &str = r#"', '"#;').split('\n').slice(1).join('\n');
+  vm.runInNewContext(code, {window, URL});
+  const frame = {...window, addEventListener() { assert.fail('iframe listener'); }};
+  vm.runInNewContext(code, {window: frame, URL});
+  window.chrome.webview.postMessage = () => assert.fail('used a replaced postMessage');
+  const href = 'https://example.org/page';
+  const link = {href, matches: () => true, hasAttribute: () => false};
+  function click(init) {
+    let prevented = false;
+    const event = {type: 'click', button: 0, isTrusted: true, shiftKey: false,
+      composedPath: () => [link], preventDefault() { prevented = true; }, ...init};
+    handlers[event.type](event);
+    return prevented;
+  }
+  assert.equal(click({}), false);
+  assert.equal(click({ctrlKey: true, defaultPrevented: true}), false);
+  assert.equal(click({ctrlKey: true, isTrusted: false}), false);
+  assert.equal(click({type: 'auxclick', button: 2}), false);
+  assert.equal(click({ctrlKey: true, altKey: true}), false);
+  link.hasAttribute = () => true;
+  click({ctrlKey: true});
+  link.hasAttribute = () => false;
+  for (const url of ['mailto:user@example.org', 'javascript:void(0)']) {
+    link.href = url;
+    click({ctrlKey: true});
+  }
+  assert.deepEqual(sent, []);
+  link.href = href;
+  assert.equal(click({ctrlKey: true}), false);
+  assert.equal(click({type: 'auxclick', button: 1}), false);
+  assert.equal(click({ctrlKey: true, shiftKey: true}), false);
+  link.href = {baseVal: '/page'};
+  link.baseURI = href;
+  assert.equal(click({type: 'auxclick', button: 1, shiftKey: true}), false);
+  assert.deepEqual(sent, [false, false, true, true].map(foreground =>
+    ({cmd: 'link_click_hint', key: '__LINK_KEY__', url: href, foreground})));
+});
+
 const zoomKeys = [
   [{keyCode: 187, key: '='}, {cmd: 'zoom_delta', delta: 0.1}],
   [{keyCode: 107, key: '+'}, {cmd: 'zoom_delta', delta: 0.1}],
