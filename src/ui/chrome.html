@@ -8394,7 +8394,7 @@ function markSidebarClosed() {
   document.getElementById('app').classList.remove('sidebar-floating-open');
   endSidebarFrost();
   // Captures taken while the sidebar was open are no use to it, so take one once it is gone.
-  if (!isChromeRenderedPage() || !sidebarFrostShotFits()) scheduleChromeBlurPreWarm(400);
+  if (!isChromeRenderedPage() || !sidebarFrostShotFits()) scheduleChromeBlurPreWarm(400, true);
 }
 
 // Normal and Incognito tabs can show the same address, so a picture never leaves its workspace.
@@ -8421,12 +8421,16 @@ async function takeSidebarFrostShot(dataUrl, fromChrome) {
   if (sidebarPeeking) syncSidebarFrost();
 }
 
-function preCapturePopupBlur(urgent) {
+function preCapturePopupBlur(urgent, force = false) {
   if (!shouldUsePopupContentBlur() || _popupBlurRects.size > 0 || isPopupBlurInFlight()) {
     return;
   }
   const tabKey = (state.active_tab_id || '') + '|' + (state.active_url || '');
-  if (_popupBlurDataUrl && _popupBlurTabKey === tabKey) {
+  if (!force && _popupBlurDataUrl && _popupBlurTabKey === tabKey) {
+    // Chrome-rendered pages (neura://newtab, etc.) are static until explicitly invalidated
+    // by navigation, scroll, resize, or theme/wallpaper changes; re-capturing on toolbar
+    // hover/click stalls the chrome WebView for ~600 ms via full-screen PNG CapturePreview.
+    if (isChromeRenderedPage() && _popupBlurFromChrome) return;
     const age = Date.now() - _popupBlurCapturedAt;
     if (!urgent && age < 1200) return;
     if (urgent && age < 350) return;
@@ -8434,7 +8438,7 @@ function preCapturePopupBlur(urgent) {
   sendBlurCapture(tabKey);
 }
 
-function scheduleChromeBlurPreWarm(delayMs = 180) {
+function scheduleChromeBlurPreWarm(delayMs = 180, force = false) {
   if (_chromeBlurPreWarmTimer) {
     clearTimeout(_chromeBlurPreWarmTimer);
     _chromeBlurPreWarmTimer = 0;
@@ -8445,7 +8449,7 @@ function scheduleChromeBlurPreWarm(delayMs = 180) {
     && (window._lastNavLoading || !document.getElementById('app').classList.contains('sidebar-auto-hide'))) return;
   _chromeBlurPreWarmTimer = setTimeout(() => {
     _chromeBlurPreWarmTimer = 0;
-    preCapturePopupBlur(true);
+    preCapturePopupBlur(true, force);
   }, delayMs);
 }
 
@@ -8513,10 +8517,10 @@ document.addEventListener('pointerover', (e) => {
 }, true);
 document.addEventListener('pointerdown', (e) => {
   const t = e.target && e.target.closest ? e.target.closest(GLASS_PRECAPTURE_SELECTOR) : null;
-  if (t) preCapturePopupBlur(true);
+  if (t && !isChromeRenderedPage()) preCapturePopupBlur(true);
 }, true);
-document.getElementById('newtab-placeholder')?.addEventListener('scroll', () => scheduleChromeBlurPreWarm(160), { passive: true });
-document.getElementById('apps-placeholder')?.addEventListener('scroll', () => scheduleChromeBlurPreWarm(160), { passive: true });
+document.getElementById('newtab-placeholder')?.addEventListener('scroll', () => scheduleChromeBlurPreWarm(160, true), { passive: true });
+document.getElementById('apps-placeholder')?.addEventListener('scroll', () => scheduleChromeBlurPreWarm(160, true), { passive: true });
 
 // ============================================================
 // Unified select menu: replaces the native WebView2 popup for every <select>.
@@ -17256,9 +17260,11 @@ function populateRegionSettings() {
 function openSettings(section='general') {
   closeFolderModal();
   hideMediaDownload();
-  _popupBlurInFlight = true;
-  _popupBlurInFlightAt = Date.now();
-  send('CaptureBlurBackdrop');
+  if (!isChromeRenderedPage()) {
+    _popupBlurInFlight = true;
+    _popupBlurInFlightAt = Date.now();
+    send('CaptureBlurBackdrop');
+  }
   send('OpenSettings');
   document.getElementById('settings-overlay').classList.add('open');
   renderSearchSettings();
@@ -17275,7 +17281,7 @@ function closeSettings() {
   clearBmPicks();
   document.getElementById('settings-overlay').classList.remove('open');
   if (window.__neura && window.__neura.clearContentBlur) window.__neura.clearContentBlur();
-  scheduleChromeBlurPreWarm();
+  scheduleChromeBlurPreWarm(180, true);
 }
 function handleSettingsOverlayClick(e) {
   if (e.target.id === 'settings-overlay') closeSettings();
@@ -23468,7 +23474,7 @@ window.addEventListener('resize', () => {
       _positionHistoryPanel();
       _syncHistoryOverlay();
     }
-    scheduleChromeBlurPreWarm(220);
+    scheduleChromeBlurPreWarm(220, true);
   });
 }, {passive: true});
 

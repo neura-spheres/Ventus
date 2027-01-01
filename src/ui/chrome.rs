@@ -787,4 +787,23 @@ mod tests {
             "setContentBlur must accept morePending so coalesced retries are not dropped"
         );
     }
+
+    #[test]
+    fn chrome_pages_reuse_cached_blur_on_toolbar_hover_and_click() {
+        let html = chrome_html();
+        assert!(
+            html.contains("if (isChromeRenderedPage() && _popupBlurFromChrome) return;"),
+            "preCapturePopupBlur must skip redundant full-screen PNG captures on static chrome pages"
+        );
+        assert!(
+            html.contains("if (t && !isChromeRenderedPage()) preCapturePopupBlur(true);"),
+            "pointerdown on toolbar buttons must not stall chrome pages with PNG CapturePreview"
+        );
+        assert!(
+            html.contains("if (!isChromeRenderedPage()) {\n    _popupBlurInFlight = true;")
+                || html
+                    .contains("if (!isChromeRenderedPage()) {\r\n    _popupBlurInFlight = true;"),
+            "openSettings must skip CaptureBlurBackdrop on chrome-rendered pages"
+        );
+    }
 }
