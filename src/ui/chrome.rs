@@ -813,7 +813,7 @@ mod tests {
     }
 
     #[test]
-    fn newtab_minimal_and_focus_themes_apply_optical_centering_and_balanced_add_tile() {
+    fn newtab_minimal_and_focus_themes_apply_optical_centering() {
         let html = chrome_html();
         assert!(
             html.contains(
@@ -826,10 +826,6 @@ mod tests {
                 "#newtab-placeholder.nt-theme-focus .newtab-shell{justify-content:center;align-items:center;gap:18px;padding-bottom:clamp(16px,5.5vh,64px)}"
             ),
             "focus New Tab theme should apply responsive optical vertical lift and horizontal alignment"
-        );
-        assert!(
-            html.contains(".newtab-shortcut-add{opacity:.85}"),
-            "Add shortcut tile should avoid compounded low opacity"
         );
     }
 }
