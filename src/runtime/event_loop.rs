@@ -1089,7 +1089,7 @@
                             } else {
                                 content_web_context.as_mut().unwrap()
                             };
-                            start_spawn_popup_window(
+                            if start_spawn_popup_window(
                                 elwt,
                                 &window,
                                 pending,
@@ -1100,7 +1100,13 @@
                                 &browser_args,
                                 webview_theme(&state.settings.appearance.theme),
                                 state.trust.clone(),
-                            );
+                            ) {
+                                let proxy_timeout = proxy_main.clone();
+                                rt.spawn(async move {
+                                    tokio::time::sleep(POPUP_BUILD_TIMEOUT).await;
+                                    let _ = proxy_timeout.send_event(AppEvent::PopupBuildTimeout { id });
+                                });
+                            }
                         }
                     }
                 }
@@ -1146,6 +1152,11 @@
                         popups.insert(id, p);
                     }
                 }
+            }
+
+            Event::UserEvent(AppEvent::PopupBuildTimeout { id }) => {
+                #[cfg(windows)]
+                timeout_inflight_popup(id);
             }
 
             Event::UserEvent(AppEvent::CreateTabFromHandoff) => {

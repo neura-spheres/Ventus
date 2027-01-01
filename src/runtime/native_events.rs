@@ -1452,6 +1452,26 @@ fn clear_inflight_popups(only_incognito: bool) {
 }
 
 #[cfg(windows)]
+const POPUP_BUILD_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(windows)]
+fn timeout_inflight_popup(id: u64) {
+    let timed_out = INFLIGHT_POPUPS.with(|m| m.borrow_mut().remove(&id));
+    if let Some(p) = timed_out {
+        tracing::warn!(
+            target: "ventus::perf",
+            id,
+            incognito = p.incognito,
+            content_ready = p.slots.has_content(),
+            bar_ready = p.slots.has_bar(),
+            elapsed_ms = p.started.elapsed().as_millis() as u64,
+            "popup WebView async creation timed out; releasing deferral to unblock opener"
+        );
+        drop(p);
+    }
+}
+
+#[cfg(windows)]
 fn start_spawn_popup_window(
     elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
     main_window: &tao::window::Window,
@@ -1463,7 +1483,7 @@ fn start_spawn_popup_window(
     browser_args: &str,
     theme: WebViewTheme,
     trust: crate::browser::trust::Shared,
-) {
+) -> bool {
     let started = Instant::now();
     let deferral = DeferralGuard(Some(pending.deferral));
     let pip_hint = if pending.is_blank {
@@ -1478,13 +1498,13 @@ fn start_spawn_popup_window(
         let opener_tab_id = pending.opener_tab_id.clone().unwrap_or_default();
         if auto_pip_returned(hint.trigger == PipTrigger::TabSwitch, &opener_tab_id, active) {
             let _ = unsafe { pending.args.SetHandled(true) };
-            return;
+            return false;
         }
         if hint.trigger != PipTrigger::Manual {
             match current_permission_action(&hint.origin, "auto_pip").as_str() {
                 "block" => {
                     let _ = unsafe { pending.args.SetHandled(true) };
-                    return;
+                    return false;
                 }
                 _ if hint.trigger == PipTrigger::TabSwitch => {}
                 "allow" if !pending.incognito => {}
@@ -1508,7 +1528,7 @@ fn start_spawn_popup_window(
             .with_undecorated_shadow(false)
             .build(elwt)
         else {
-            return;
+            return false;
         };
         window.set_outer_position(tao::dpi::PhysicalPosition::new(rect.x, rect.y));
         keep_pip_frameless(&window);
@@ -1555,7 +1575,7 @@ fn start_spawn_popup_window(
             .with_undecorated_shadow(false)
             .build(elwt)
         else {
-            return;
+            return false;
         };
         center_popup(&window, main_window, w, total_h);
         set_window_corners(&window, false);
@@ -1584,6 +1604,16 @@ fn start_spawn_popup_window(
     };
 
     let parent_hwnd = RawParentHwnd(window.hwnd() as isize);
+
+    let is_pip = matches!(kind, PopupKind::Pip { .. });
+    tracing::debug!(
+        target: "ventus::perf",
+        id,
+        incognito = pending.incognito,
+        is_pip,
+        window_ms,
+        "popup async WebView2 creation started"
+    );
 
     // Register BEFORE launching async controller creation so any synchronous or re-entrant
     // completion finds `id` and never leaks the hidden window or stalls the deferral.
@@ -1628,9 +1658,17 @@ fn start_spawn_popup_window(
             theme,
         );
     if !bar_started {
+        tracing::warn!(
+            target: "ventus::perf",
+            id,
+            content_started,
+            "popup async WebView2 creation failed to start"
+        );
         let removed = INFLIGHT_POPUPS.with(|m| m.borrow_mut().remove(&id));
         drop(removed);
+        return false;
     }
+    INFLIGHT_POPUPS.with(|m| m.borrow().contains_key(&id))
 }
 
 #[cfg(windows)]
@@ -1729,21 +1767,33 @@ fn complete_inflight_popup_part(
     } else {
         "com:popup_bar_ready"
     });
-    let ready = INFLIGHT_POPUPS.with(|m| {
+    let part = if is_content { "content" } else { "bar" };
+    let ok = res.is_ok();
+    let (ready, elapsed_ms) = INFLIGHT_POPUPS.with(|m| {
         if let Some(slot) = m.borrow_mut().get_mut(&id) {
             let elapsed = slot.started.elapsed().as_millis() as u64;
             let mapped = res.map_err(|e| e.to_string());
-            if is_content {
+            let done = if is_content {
                 slot.content_ms = Some(elapsed);
                 slot.slots.set_content(mapped)
             } else {
                 slot.bar_ms = Some(elapsed);
                 slot.slots.set_bar(mapped)
-            }
+            };
+            (done, Some(elapsed))
         } else {
-            false
+            (false, None)
         }
     });
+    tracing::debug!(
+        target: "ventus::perf",
+        id,
+        part,
+        ok,
+        ready,
+        elapsed_ms = elapsed_ms.unwrap_or(0),
+        "popup async WebView2 controller settled"
+    );
     if ready {
         let _ = proxy.send_event(AppEvent::PopupWebViewReady { id });
     }
@@ -2401,6 +2451,14 @@ impl<W> Default for PopupBuildSlots<W> {
 }
 
 impl<W> PopupBuildSlots<W> {
+    fn has_content(&self) -> bool {
+        self.content.is_some()
+    }
+
+    fn has_bar(&self) -> bool {
+        self.bar.is_some()
+    }
+
     fn set_content(&mut self, res: Result<W, String>) -> bool {
         self.content = Some(res);
         self.bar.is_some()
@@ -2553,8 +2611,11 @@ mod pip_tests {
     #[test]
     fn popup_build_slots_require_both_controllers_and_handle_errors() {
         let mut a = PopupBuildSlots::<&str>::default();
+        assert!(!a.has_content() && !a.has_bar());
         assert!(!a.set_content(Ok("content_wv")));
+        assert!(a.has_content() && !a.has_bar());
         assert!(a.set_bar(Ok("bar_wv")));
+        assert!(a.has_content() && a.has_bar());
         assert_eq!(a.take_ready(), Ok(("content_wv", "bar_wv")));
 
         let mut b = PopupBuildSlots::<&str>::default();
