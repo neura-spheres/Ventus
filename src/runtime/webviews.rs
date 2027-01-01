@@ -1,3 +1,82 @@
+#[derive(Debug, PartialEq, Eq)]
+struct ResourceFailureInfo {
+    resource_type: &'static str,
+    host: String,
+    same_host: bool,
+    status: u16,
+    duration_ms: u64,
+    protocol: String,
+    source: &'static str,
+}
+
+fn sanitize_resource_failure(
+    value: &serde_json::Value,
+    incognito: bool,
+) -> Option<ResourceFailureInfo> {
+    let resource_type = match value.get("resource_type").and_then(|v| v.as_str())? {
+        "stylesheet" => "stylesheet",
+        "script" => "script",
+        _ => return None,
+    };
+    let raw_host = value
+        .get("host")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let host = if incognito {
+        "<incognito>".to_string()
+    } else {
+        if raw_host.starts_with('/') || raw_host.starts_with('\\') {
+            return None;
+        }
+        let parsed = if raw_host.contains("://") {
+            url::Url::parse(raw_host).ok()
+        } else {
+            url::Url::parse(&format!("http://{raw_host}")).ok()
+        };
+        parsed
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .and_then(|u| u.host_str().map(|h| h.chars().take(128).collect()))
+            .filter(|h: &String| !h.is_empty())?
+    };
+    let same_host = value
+        .get("same_host")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let status = value
+        .get("status")
+        .and_then(|v| v.as_u64())
+        .map(|s| s.min(999) as u16)
+        .unwrap_or(0);
+    let duration_ms = value
+        .get("duration_ms")
+        .and_then(|v| v.as_u64())
+        .map(|d| d.min(600_000))
+        .unwrap_or(0);
+    let protocol: String = value
+        .get("protocol")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-' | '_'))
+        .take(16)
+        .collect();
+    let source = match value.get("source").and_then(|v| v.as_str()) {
+        Some("dom_error") => "dom_error",
+        Some("perf") => "perf",
+        _ => "unknown",
+    };
+    Some(ResourceFailureInfo {
+        resource_type,
+        host,
+        same_host,
+        status,
+        duration_ms,
+        protocol,
+        source,
+    })
+}
+
 fn is_internal_error_url(url: &str) -> bool {
     let u = url.trim_start();
     u.starts_with("chrome-error:") || u.starts_with("chrome://") || u.starts_with("edge://")
@@ -352,6 +431,23 @@ fn build_content_webview_once(
                     let _ = proxy_ipc.send_event(AppEvent::ContentLostFiles {
                         tab_id: tab_id_ipc.clone(),
                     });
+                    return;
+                }
+                if value.get("cmd").and_then(|v| v.as_str()) == Some("content_resource_failed") {
+                    if let Some(info) = sanitize_resource_failure(&value, incognito) {
+                        tracing::warn!(
+                            target: "ventus::resource",
+                            tab = %tab_id_ipc,
+                            resource_type = info.resource_type,
+                            host = %info.host,
+                            same_host = info.same_host,
+                            status = info.status,
+                            duration_ms = info.duration_ms,
+                            protocol = %info.protocol,
+                            source = info.source,
+                            "[RESOURCE_FAILED]"
+                        );
+                    }
                     return;
                 }
                 if value.get("cmd").and_then(|v| v.as_str()) == Some("content_first_paint") {
@@ -2822,5 +2918,78 @@ mod minimize_memory_tests {
             other_pending.as_ref().map(|(id, _)| id.as_str()),
             Some("other")
         );
+    }
+
+    #[test]
+    fn sanitize_resource_failure_strips_sensitive_url_parts_and_redacts_incognito() {
+        let payload = serde_json::json!({
+            "resource_type": "stylesheet",
+            "host": "https://user:secret@gitlab.solecode.tech:8443/assets/app.css?token=abc#frag",
+            "same_host": true,
+            "status": 0,
+            "duration_ms": 342,
+            "protocol": "h2",
+            "source": "dom_error"
+        });
+        let info = sanitize_resource_failure(&payload, false).expect("valid stylesheet failure");
+        assert_eq!(info.resource_type, "stylesheet");
+        assert_eq!(info.host, "gitlab.solecode.tech");
+        assert!(info.same_host);
+        assert_eq!(info.status, 0);
+        assert_eq!(info.duration_ms, 342);
+        assert_eq!(info.protocol, "h2");
+        assert_eq!(info.source, "dom_error");
+
+        let priv_info =
+            sanitize_resource_failure(&payload, true).expect("incognito failure redacted");
+        assert_eq!(priv_info.host, "<incognito>");
+
+        let junk = serde_json::json!({
+            "resource_type": "fetch",
+            "host": "example.com"
+        });
+        assert!(sanitize_resource_failure(&junk, false).is_none());
+
+        let ipv6 = serde_json::json!({
+            "resource_type": "script",
+            "host": "[::1]:8080"
+        });
+        assert_eq!(
+            sanitize_resource_failure(&ipv6, false).unwrap().host,
+            "[::1]"
+        );
+
+        let userinfo = serde_json::json!({
+            "resource_type": "script",
+            "host": "user:secret@gitlab.solecode.tech/assets/app.js?tok=1"
+        });
+        assert_eq!(
+            sanitize_resource_failure(&userinfo, false).unwrap().host,
+            "gitlab.solecode.tech"
+        );
+
+        let leading_slash = serde_json::json!({
+            "resource_type": "stylesheet",
+            "host": "/relative/path.css"
+        });
+        assert!(sanitize_resource_failure(&leading_slash, false).is_none());
+
+        let non_http = serde_json::json!({
+            "resource_type": "script",
+            "host": "file:///C:/Windows/win.ini"
+        });
+        assert!(sanitize_resource_failure(&non_http, false).is_none());
+
+        let js_scheme = serde_json::json!({
+            "resource_type": "script",
+            "host": "javascript:alert(1)"
+        });
+        assert!(sanitize_resource_failure(&js_scheme, false).is_none());
+
+        let non_stylesheet_link = serde_json::json!({
+            "resource_type": "link",
+            "host": "example.com"
+        });
+        assert!(sanitize_resource_failure(&non_stylesheet_link, false).is_none());
     }
 }

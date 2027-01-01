@@ -36,6 +36,7 @@ fn attach_navigation_handler(
     let proxy_start = proxy.clone();
     let tab_start = tab_id.clone();
     let start_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+        let _wd = enter_global_watchdog("com:nav_starting");
         let Some(args) = args else {
             return Ok(());
         };
@@ -164,6 +165,7 @@ fn attach_navigation_handler(
     }
     let navs_done = Arc::clone(&navs);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+        let _wd = enter_global_watchdog("com:nav_completed");
         let Some(sender) = sender else {
             return Ok(());
         };
@@ -276,6 +278,7 @@ fn attach_csp_translate_check(
     let checked = Arc::new(AtomicBool::new(true));
     let checked_start = Arc::clone(&checked);
     let start_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+        let _wd = enter_global_watchdog("com:nav_starting");
         let Some(args) = args else {
             return Ok(());
         };
@@ -1017,7 +1020,9 @@ fn show_auto_pip_prompt(
     );
     let size = window.inner_size();
     let bounds = Rect { x: 0, y: 0, width: size.width, height: size.height };
-    let bar = build_popup_bar_webview(&window, bounds, ctx, proxy, id, &html, theme)?;
+    let bar = popup_bar_builder(&window, bounds, ctx, proxy, id, &html, theme)
+        .build()
+        .ok()?;
     show_window_no_activate(&window);
     Some(AutoPipPrompt { id, tab_id, origin, _bar: bar, window })
 }
@@ -1115,6 +1120,7 @@ fn attach_new_window_handler(
     };
 
     let handler = NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+        let _wd = enter_global_watchdog("com:new_window_requested");
         let Some(args) = args else {
             return Ok(());
         };
@@ -1143,7 +1149,7 @@ fn attach_new_window_handler(
                     if let Ok(deferral) = args.GetDeferral() {
                         let _ = args.SetHandled(incognito);
                         PENDING_POPUPS.with(|q| {
-                            q.borrow_mut().push(PendingPopup {
+                            q.borrow_mut().push_back(PendingPopup {
                                 args: args.clone(),
                                 deferral,
                                 width: win_w,
@@ -1297,8 +1303,34 @@ struct PendingPopup {
 // the !Send COM objects never cross threads.
 #[cfg(windows)]
 thread_local! {
-    static PENDING_POPUPS: std::cell::RefCell<Vec<PendingPopup>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    static PENDING_POPUPS: std::cell::RefCell<std::collections::VecDeque<PendingPopup>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+#[cfg(windows)]
+fn clear_pending_popups(only_incognito: bool) {
+    let dropped: Vec<PendingPopup> = PENDING_POPUPS.with(|q| {
+        let mut q = q.borrow_mut();
+        if only_incognito {
+            let mut keep = std::collections::VecDeque::new();
+            let mut drop_list = Vec::new();
+            while let Some(item) = q.pop_front() {
+                if item.incognito {
+                    drop_list.push(item);
+                } else {
+                    keep.push_back(item);
+                }
+            }
+            *q = keep;
+            drop_list
+        } else {
+            q.drain(..).collect()
+        }
+    });
+    // Complete deferrals and drop COM objects outside the RefCell borrow.
+    for pending in dropped {
+        let _ = unsafe { pending.deferral.Complete() };
+    }
 }
 
 fn needs_window_handoff(url: &str) -> bool {
@@ -1358,19 +1390,126 @@ fn handoff_new_window(
 }
 
 #[cfg(windows)]
-fn spawn_popup_window(
+struct RawParentHwnd(isize);
+
+#[cfg(windows)]
+impl wry::raw_window_handle::HasWindowHandle for RawParentHwnd {
+    fn window_handle(
+        &self,
+    ) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError> {
+        let hwnd = std::num::NonZeroIsize::new(self.0)
+            .ok_or(wry::raw_window_handle::HandleError::Unavailable)?;
+        let handle = wry::raw_window_handle::Win32WindowHandle::new(hwnd);
+        Ok(unsafe {
+            wry::raw_window_handle::WindowHandle::borrow_raw(
+                wry::raw_window_handle::RawWindowHandle::Win32(handle),
+            )
+        })
+    }
+}
+
+#[cfg(windows)]
+struct AbortOnDrop(Option<tokio::task::AbortHandle>);
+
+#[cfg(windows)]
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+#[cfg(windows)]
+struct InflightPopup {
+    // Declared BEFORE `window` so child WebView2 controllers close before the parent HWND is destroyed.
+    slots: PopupBuildSlots<WebView>,
+    window: tao::window::Window,
+    args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: DeferralGuard,
+    bar_h: u32,
+    incognito: bool,
+    kind: PopupKind,
+    permission_origin: Option<String>,
+    started: Instant,
+    window_ms: u64,
+    content_ms: Option<u64>,
+    bar_ms: Option<u64>,
+    trust: crate::browser::trust::Shared,
+    timeout_abort: AbortOnDrop,
+}
+
+#[cfg(windows)]
+thread_local! {
+    static INFLIGHT_POPUPS: std::cell::RefCell<HashMap<u64, InflightPopup>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+#[cfg(windows)]
+fn clear_inflight_popups(only_incognito: bool) {
+    let dropped: Vec<InflightPopup> = INFLIGHT_POPUPS.with(|m| {
+        let mut map = m.borrow_mut();
+        if only_incognito {
+            let ids: Vec<u64> = map
+                .iter()
+                .filter(|(_, p)| p.incognito)
+                .map(|(&id, _)| id)
+                .collect();
+            ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+        } else {
+            map.drain().map(|(_, p)| p).collect()
+        }
+    });
+    // Drop Window / WebView / DeferralGuard outside the RefCell borrow.
+    drop(dropped);
+}
+
+#[cfg(windows)]
+const POPUP_BUILD_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[cfg(windows)]
+fn timeout_inflight_popup(id: u64) {
+    let timed_out = INFLIGHT_POPUPS.with(|m| {
+        let mut map = m.borrow_mut();
+        // If both controllers already settled, let the queued PopupWebViewReady finish it.
+        if map
+            .get(&id)
+            .is_some_and(|p| p.slots.content.is_some() && p.slots.bar.is_some())
+        {
+            return None;
+        }
+        map.remove(&id)
+    });
+    if let Some(p) = timed_out {
+        tracing::warn!(
+            target: "ventus::perf",
+            id,
+            incognito = p.incognito,
+            content_ready = p.slots.content.is_some(),
+            bar_ready = p.slots.bar.is_some(),
+            elapsed_ms = p.started.elapsed().as_millis() as u64,
+            "popup WebView async creation timed out; releasing deferral to unblock opener"
+        );
+        drop(p);
+    }
+}
+
+#[cfg(windows)]
+fn start_spawn_popup_window(
     elwt: &tao::event_loop::EventLoopWindowTarget<AppEvent>,
     main_window: &tao::window::Window,
     pending: PendingPopup,
     active: Option<&str>,
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    rt: &tokio::runtime::Runtime,
     web_context: &mut wry::WebContext,
     browser_args: &str,
     theme: WebViewTheme,
     trust: crate::browser::trust::Shared,
-) -> Option<PopupWindow> {
-    let mut deferral = DeferralGuard(Some(pending.deferral));
+) {
+    let started = Instant::now();
+    let deferral = DeferralGuard(Some(pending.deferral));
     let pip_hint = if pending.is_blank {
         pending.opener_tab_id.as_deref().and_then(take_pip_hint)
     } else {
@@ -1383,13 +1522,13 @@ fn spawn_popup_window(
         let opener_tab_id = pending.opener_tab_id.clone().unwrap_or_default();
         if auto_pip_returned(hint.trigger == PipTrigger::TabSwitch, &opener_tab_id, active) {
             let _ = unsafe { pending.args.SetHandled(true) };
-            return None;
+            return;
         }
         if hint.trigger != PipTrigger::Manual {
             match current_permission_action(&hint.origin, "auto_pip").as_str() {
                 "block" => {
                     let _ = unsafe { pending.args.SetHandled(true) };
-                    return None;
+                    return;
                 }
                 _ if hint.trigger == PipTrigger::TabSwitch => {}
                 "allow" if !pending.incognito => {}
@@ -1401,7 +1540,7 @@ fn spawn_popup_window(
         let scale = main_window.scale_factor();
         let work_area = monitor_work_area(main_window).unwrap_or((0, 0, 1920, 1080));
         let rect = pip_window_rect(req_w, req_h, scale, work_area);
-        let window = WindowBuilder::new()
+        let Ok(window) = WindowBuilder::new()
             .with_title("Ventus")
             .with_inner_size(LogicalSize::new(rect.w, rect.total_h))
             .with_min_inner_size(LogicalSize::new(PIP_MIN_W, PIP_MIN_CONTENT_H + PIP_BAR_HEIGHT))
@@ -1412,7 +1551,9 @@ fn spawn_popup_window(
             .with_visible(false)
             .with_undecorated_shadow(false)
             .build(elwt)
-            .ok()?;
+        else {
+            return;
+        };
         window.set_outer_position(tao::dpi::PhysicalPosition::new(rect.x, rect.y));
         keep_pip_frameless(&window);
         install_resize_border_subclass(&window, Arc::new(AtomicBool::new(false)), false);
@@ -1449,7 +1590,7 @@ fn spawn_popup_window(
             600
         };
         let total_h = body_h + bar_h;
-        let window = WindowBuilder::new()
+        let Ok(window) = WindowBuilder::new()
             .with_title("Ventus")
             .with_inner_size(LogicalSize::new(w, total_h))
             .with_decorations(false)
@@ -1457,7 +1598,9 @@ fn spawn_popup_window(
             .with_visible(false)
             .with_undecorated_shadow(false)
             .build(elwt)
-            .ok()?;
+        else {
+            return;
+        };
         center_popup(&window, main_window, w, total_h);
         set_window_corners(&window, false);
         set_window_theme(&window, theme);
@@ -1465,6 +1608,7 @@ fn spawn_popup_window(
         (window, bar_h, PopupKind::Standard, html)
     };
 
+    let window_ms = started.elapsed().as_millis() as u64;
     let size = window.inner_size();
     let scale = window.scale_factor();
     let bar_px = logical_to_physical(bar_h as f64, scale)
@@ -1483,89 +1627,268 @@ fn spawn_popup_window(
         height: size.height.saturating_sub(bar_px).max(1),
     };
 
-    let content = build_popup_content_webview(
-        &window,
+    let parent_hwnd = RawParentHwnd(window.hwnd() as isize);
+
+    let is_pip = matches!(kind, PopupKind::Pip { .. });
+    tracing::debug!(
+        target: "ventus::perf",
+        id,
+        incognito = pending.incognito,
+        is_pip,
+        window_ms,
+        "popup async WebView2 creation started"
+    );
+
+    // Register BEFORE launching async controller creation so any synchronous or re-entrant
+    // completion finds `id` and never leaks the hidden window or stalls the deferral.
+    INFLIGHT_POPUPS.with(|m| {
+        m.borrow_mut().insert(
+            id,
+            InflightPopup {
+                slots: PopupBuildSlots::default(),
+                window,
+                args: pending.args,
+                deferral,
+                bar_h,
+                incognito: pending.incognito,
+                kind,
+                permission_origin,
+                started,
+                window_ms,
+                content_ms: None,
+                bar_ms: None,
+                trust,
+                timeout_abort: AbortOnDrop(None),
+            },
+        );
+    });
+
+    let start_res = build_popup_content_webview_async(
+        &parent_hwnd,
         content_rect,
         web_context,
-        pending.incognito,
         browser_args,
         theme,
-    )?;
-    let bar = build_popup_bar_webview(
-        &window,
-        bar_rect,
-        web_context,
-        proxy.clone(),
         id,
-        &bar_html,
-        theme,
-    )?;
+        proxy.clone(),
+    )
+    .map_err(|e| ("content", e))
+    .and_then(|()| {
+        build_popup_bar_webview_async(
+            &parent_hwnd,
+            bar_rect,
+            web_context,
+            proxy.clone(),
+            id,
+            &bar_html,
+            theme,
+        )
+        .map_err(|e| ("bar", e))
+    });
+    if let Err((part, error)) = start_res {
+        tracing::warn!(
+            target: "ventus::perf",
+            id,
+            part,
+            %error,
+            "popup async WebView2 creation failed to start"
+        );
+        let removed = INFLIGHT_POPUPS.with(|m| m.borrow_mut().remove(&id));
+        drop(removed);
+        return;
+    }
+    INFLIGHT_POPUPS.with(|m| {
+        if let Some(slot) = m.borrow_mut().get_mut(&id) {
+            let proxy_timeout = proxy;
+            let handle = rt.spawn(async move {
+                tokio::time::sleep(POPUP_BUILD_TIMEOUT).await;
+                let _ = proxy_timeout.send_event(AppEvent::PopupBuildTimeout { id });
+            });
+            slot.timeout_abort.0 = Some(handle.abort_handle());
+        }
+    });
+}
+
+#[cfg(windows)]
+fn finalize_popup_window(
+    id: u64,
+    active: Option<&str>,
+    has_incognito: bool,
+    opener_alive: impl Fn(&str) -> bool,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) -> Option<PopupWindow> {
+    let mut inflight = INFLIGHT_POPUPS.with(|m| m.borrow_mut().remove(&id))?;
+    let finalize_start = Instant::now();
+    if inflight.incognito && !has_incognito {
+        return None;
+    }
+    if let PopupKind::Pip {
+        ref opener_tab_id,
+        auto_entered,
+    } = inflight.kind
+    {
+        if !opener_alive(opener_tab_id) || auto_pip_returned(auto_entered, opener_tab_id, active) {
+            let _ = unsafe { inflight.args.SetHandled(true) };
+            return None;
+        }
+    }
+    let (content, bar) = match inflight.slots.take_ready() {
+        Ok(pair) => pair,
+        Err(err) => {
+            tracing::warn!(target: "ventus::perf", id, error = %err, "popup WebView async creation failed");
+            return None;
+        }
+    };
 
     // SetNewWindow is the last fallible step: if it succeeds we keep everything, and if it
-    // fails both WebViews drop and the deferral completes → default popup.
-    let is_pip = matches!(kind, PopupKind::Pip { .. });
-    if !handoff_new_window(&content, &pending.args, deferral.take()?, is_pip) {
+    // fails both WebViews drop and DeferralGuard completes → default popup.
+    let is_pip = matches!(inflight.kind, PopupKind::Pip { .. });
+    if !handoff_new_window(&content, &inflight.args, inflight.deferral.take()?, is_pip) {
         return None;
     }
 
-    if pending.incognito {
+    if inflight.incognito {
         crate::utils::log_buffer::mark_private_tab(&format!("popup:{id}"));
     }
-    attach_popup_content_handlers(&content, id, proxy, pending.incognito, trust);
+    attach_popup_content_handlers(&content, id, proxy, inflight.incognito, inflight.trust);
+
+    let finalize_ms = finalize_start.elapsed().as_millis() as u64;
+    let total_ms = inflight.started.elapsed().as_millis() as u64;
+    let content_ms = inflight.content_ms.unwrap_or(0);
+    let bar_ms = inflight.bar_ms.unwrap_or(0);
+    if total_ms >= 1000 {
+        tracing::warn!(
+            target: "ventus::perf",
+            id,
+            window_ms = inflight.window_ms,
+            content_ms,
+            bar_ms,
+            finalize_ms,
+            total_ms,
+            "popup window built asynchronously (slow Chromium controller init; UI stayed responsive)"
+        );
+    } else {
+        tracing::debug!(
+            target: "ventus::perf",
+            id,
+            window_ms = inflight.window_ms,
+            content_ms,
+            bar_ms,
+            finalize_ms,
+            total_ms,
+            "popup window built asynchronously"
+        );
+    }
+
     Some(PopupWindow {
         content,
         bar,
-        window,
-        bar_h,
-        incognito: pending.incognito,
-        kind,
+        window: inflight.window,
+        bar_h: inflight.bar_h,
+        incognito: inflight.incognito,
+        kind: inflight.kind,
         closing: false,
         closing_on_return: false,
-        permission_origin,
+        permission_origin: inflight.permission_origin,
     })
 }
 
 #[cfg(windows)]
-fn build_popup_content_webview(
-    window: &tao::window::Window,
+fn complete_inflight_popup_part(
+    id: u64,
+    is_content: bool,
+    res: wry::Result<WebView>,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+) {
+    let _wd = enter_global_watchdog(if is_content {
+        "com:popup_content_ready"
+    } else {
+        "com:popup_bar_ready"
+    });
+    let part = if is_content { "content" } else { "bar" };
+    let mapped = res.map_err(|e| e.to_string());
+    let err_msg = mapped.as_ref().err().cloned();
+    let (ready, elapsed_ms) = INFLIGHT_POPUPS.with(|m| {
+        if let Some(slot) = m.borrow_mut().get_mut(&id) {
+            let elapsed = slot.started.elapsed().as_millis() as u64;
+            let done = if is_content {
+                slot.content_ms = Some(elapsed);
+                slot.slots.set_content(mapped)
+            } else {
+                slot.bar_ms = Some(elapsed);
+                slot.slots.set_bar(mapped)
+            };
+            (done, Some(elapsed))
+        } else {
+            (false, None)
+        }
+    });
+    if let Some(error) = err_msg {
+        tracing::warn!(
+            target: "ventus::perf",
+            id,
+            part,
+            ready,
+            elapsed_ms = elapsed_ms.unwrap_or(0),
+            %error,
+            "popup async WebView2 controller failed"
+        );
+    } else {
+        tracing::debug!(
+            target: "ventus::perf",
+            id,
+            part,
+            ready,
+            elapsed_ms = elapsed_ms.unwrap_or(0),
+            "popup async WebView2 controller settled"
+        );
+    }
+    if ready {
+        let _ = proxy.send_event(AppEvent::PopupWebViewReady { id });
+    }
+}
+
+#[cfg(windows)]
+fn build_popup_content_webview_async(
+    window: &impl wry::raw_window_handle::HasWindowHandle,
     rect: Rect,
     web_context: &mut wry::WebContext,
-    _incognito: bool,
     browser_args: &str,
     theme: WebViewTheme,
-) -> Option<WebView> {
+    id: u64,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+) -> wry::Result<()> {
     // No URL and no init script: WebView2 navigates this WebView to the popup target itself
     // once it is handed over via SetNewWindow. Same WebContext + browser args as the opener so
     // the new-window handoff is accepted.
     let bg = content_bg_for_theme(theme);
-    let builder = WebViewBuilder::new_as_child(window)
+    WebViewBuilder::new_as_child(window)
         .with_bounds(rect)
         .with_background_color(bg)
         .with_incognito(false)
         .with_browser_accelerator_keys(false)
         .with_theme(theme)
-        .with_additional_browser_args(browser_args.to_string());
-    let wv = builder.with_web_context(web_context).build().ok()?;
-    let _ = wv.set_background_color(bg);
-    Some(wv)
+        .with_additional_browser_args(browser_args.to_string())
+        .with_web_context(web_context)
+        .build_as_child_async(move |res| complete_inflight_popup_part(id, true, res, &proxy))
 }
 
 #[cfg(windows)]
-fn build_popup_bar_webview(
-    window: &tao::window::Window,
+fn popup_bar_builder<'a, W: wry::raw_window_handle::HasWindowHandle>(
+    window: &'a W,
     rect: Rect,
-    web_context: &mut wry::WebContext,
+    web_context: &'a mut wry::WebContext,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
     id: u64,
     html: &str,
     theme: WebViewTheme,
-) -> Option<WebView> {
+) -> WebViewBuilder<'a> {
     let bg = if theme_is_dark(theme) {
         (12, 10, 9, 255)
     } else {
         (244, 242, 240, 255)
     };
-    let builder = WebViewBuilder::new_as_child(window)
+    WebViewBuilder::new_as_child(window)
         .with_bounds(rect)
         .with_background_color(bg)
         .with_html(html)
@@ -1576,7 +1899,10 @@ fn build_popup_bar_webview(
             };
             match v.get("cmd").and_then(|c| c.as_str()) {
                 Some(choice @ ("once" | "allow" | "block")) => {
-                    let _ = proxy.send_event(AppEvent::PipPermission { id, choice: choice.into() });
+                    let _ = proxy.send_event(AppEvent::PipPermission {
+                        id,
+                        choice: choice.into(),
+                    });
                 }
                 Some("popup_close") => {
                     let _ = proxy.send_event(AppEvent::PopupDismiss { id });
@@ -1589,8 +1915,22 @@ fn build_popup_bar_webview(
                 }
                 _ => {}
             }
-        });
-    builder.with_web_context(web_context).build().ok()
+        })
+        .with_web_context(web_context)
+}
+
+#[cfg(windows)]
+fn build_popup_bar_webview_async(
+    window: &impl wry::raw_window_handle::HasWindowHandle,
+    rect: Rect,
+    web_context: &mut wry::WebContext,
+    proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    id: u64,
+    html: &str,
+    theme: WebViewTheme,
+) -> wry::Result<()> {
+    popup_bar_builder(window, rect, web_context, proxy.clone(), id, html, theme)
+        .build_as_child_async(move |res| complete_inflight_popup_part(id, false, res, &proxy))
 }
 
 #[cfg(windows)]
@@ -1862,12 +2202,44 @@ fn attach_accelerators(wv: &WebView, proxy: tao::event_loop::EventLoopProxy<AppE
     }
 }
 
+const BLUR_CAPTURE_STALE_MS: u64 = 4_000;
+const BLUR_MAX_DIM: u32 = 480;
+const BLUR_JPEG_QUALITY: u8 = 72;
+
+static BLUR_CAPTURE_GATE: Mutex<BlurCaptureGate> = Mutex::new(BlurCaptureGate::new());
+
+fn dispatch_blur_capture(
+    state: &AppState,
+    content_views: &HashMap<String, WebView>,
+    chrome: &WebView,
+    proxy: &tao::event_loop::EventLoopProxy<AppEvent>,
+    rt: &tokio::runtime::Runtime,
+) -> bool {
+    if let Some(id) = &state.tab_manager.active_tab_id {
+        if let Some(wv) = content_views.get(id) {
+            capture_content_blur(wv, proxy.clone(), rt, false);
+            return true;
+        }
+        if state.glass_active
+            && !state.chrome_overlay_open
+            && state
+                .tab_manager
+                .active_tab()
+                .is_some_and(|t| t.is_neura_page())
+        {
+            capture_content_blur(chrome, proxy.clone(), rt, true);
+            return true;
+        }
+    }
+    false
+}
+
 fn capture_content_blur(
     wv: &WebView,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    rt: &tokio::runtime::Runtime,
     from_chrome: bool,
 ) {
-    use base64::Engine;
     use webview2_com::CapturePreviewCompletedHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
@@ -1877,16 +2249,26 @@ fn capture_content_blur(
     use wv2win::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     use wv2win::Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET};
 
-    let (format, mime) = if from_chrome {
-        (COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG, "image/png")
+    let Some(seq) = BLUR_CAPTURE_GATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .try_begin(BLUR_CAPTURE_STALE_MS)
+    else {
+        return;
+    };
+
+    let format = if from_chrome {
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG
     } else {
-        (COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, "image/jpeg")
+        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG
     };
 
     let send_empty = move |p: &tao::event_loop::EventLoopProxy<AppEvent>| {
         let _ = p.send_event(AppEvent::ContentBlurReady {
             data_url: String::new(),
             from_chrome,
+            seq,
+            more_pending: false,
         });
     };
 
@@ -1908,12 +2290,20 @@ fn capture_content_blur(
         };
     let read_stream = stream.clone();
     let handler_proxy = proxy.clone();
+    let rt_handle = rt.handle().clone();
+    let started = Instant::now();
 
     let handler = CapturePreviewCompletedHandler::create(Box::new(move |err| {
-        if err.is_err() {
+        let _wd = enter_global_watchdog("com:capture_blur_cb");
+        let current = BLUR_CAPTURE_GATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_current(seq);
+        if err.is_err() || !current {
             send_empty(&handler_proxy);
             return Ok(());
         }
+        let stream_start = Instant::now();
         let bytes = unsafe {
             let mut len: u64 = 0;
             if read_stream
@@ -1944,21 +2334,198 @@ fn capture_content_blur(
             buf.truncate(total);
             buf
         };
+        let stream_ms = stream_start.elapsed().as_millis() as u64;
+        let raw_bytes = bytes.len();
         if bytes.is_empty() {
             send_empty(&handler_proxy);
             return Ok(());
         }
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let data_url = format!("data:{};base64,{}", mime, encoded);
-        let _ = handler_proxy.send_event(AppEvent::ContentBlurReady {
-            data_url,
-            from_chrome,
+        // Offload downscale + re-encode + Base64 off the COM UI thread.
+        let worker_proxy = handler_proxy.clone();
+        rt_handle.spawn_blocking(move || {
+            let current = BLUR_CAPTURE_GATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_current(seq);
+            if !current {
+                let _ = worker_proxy.send_event(AppEvent::ContentBlurReady {
+                    data_url: String::new(),
+                    from_chrome,
+                    seq,
+                    more_pending: false,
+                });
+                return;
+            }
+            let enc_start = Instant::now();
+            let encoded = encode_blur_backdrop_bytes(bytes, from_chrome);
+            let encode_ms = enc_start.elapsed().as_millis() as u64;
+            let total_ms = started.elapsed().as_millis() as u64;
+            let (data_url, out_bytes) = encoded.unwrap_or_else(|| (String::new(), 0));
+            if stream_ms + encode_ms >= 350 {
+                tracing::warn!(
+                    target: "ventus::perf",
+                    seq,
+                    from_chrome,
+                    raw_bytes,
+                    out_bytes,
+                    stream_ms,
+                    encode_ms,
+                    total_ms,
+                    "glass blur capture processing slow"
+                );
+            } else {
+                tracing::debug!(
+                    target: "ventus::perf",
+                    seq,
+                    from_chrome,
+                    raw_bytes,
+                    out_bytes,
+                    stream_ms,
+                    encode_ms,
+                    total_ms,
+                    "glass blur capture processed"
+                );
+            }
+            let _ = worker_proxy.send_event(AppEvent::ContentBlurReady {
+                data_url,
+                from_chrome,
+                seq,
+                more_pending: false,
+            });
         });
         Ok(())
     }));
 
     if unsafe { webview.CapturePreview(format, &stream, &handler) }.is_err() {
         send_empty(&proxy);
+    }
+}
+
+struct BlurCaptureGate {
+    seq: u64,
+    active: Option<(u64, Instant)>,
+    retry: bool,
+}
+
+impl BlurCaptureGate {
+    const fn new() -> Self {
+        Self {
+            seq: 0,
+            active: None,
+            retry: false,
+        }
+    }
+
+    fn try_begin(&mut self, stale_ms: u64) -> Option<u64> {
+        if let Some((_, started)) = self.active {
+            if started.elapsed().as_millis() < stale_ms as u128 {
+                self.retry = true;
+                return None;
+            }
+        }
+        self.seq = self.seq.wrapping_add(1).max(1);
+        self.active = Some((self.seq, Instant::now()));
+        self.retry = false;
+        Some(self.seq)
+    }
+
+    fn is_current(&self, seq: u64) -> bool {
+        seq != 0 && self.seq == seq
+    }
+
+    fn finish(&mut self, seq: u64) -> bool {
+        if self.active.is_some_and(|(active_seq, _)| active_seq == seq) {
+            self.active = None;
+            std::mem::take(&mut self.retry)
+        } else {
+            false
+        }
+    }
+
+    fn in_flight_count(&self, stale_ms: u64) -> usize {
+        usize::from(
+            self.active
+                .is_some_and(|(_, started)| started.elapsed().as_millis() < stale_ms as u128),
+        )
+    }
+}
+
+fn encode_blur_backdrop_bytes(bytes: Vec<u8>, from_chrome: bool) -> Option<(String, usize)> {
+    use base64::Engine;
+    if bytes.is_empty() {
+        return None;
+    }
+    let mime = if from_chrome { "image/png" } else { "image/jpeg" };
+    let out_bytes = image::load_from_memory(&bytes)
+        .ok()
+        .filter(|d| d.width() > BLUR_MAX_DIM || d.height() > BLUR_MAX_DIM)
+        .and_then(|decoded| {
+            let resized = decoded.resize(
+                BLUR_MAX_DIM,
+                BLUR_MAX_DIM,
+                image::imageops::FilterType::Triangle,
+            );
+            let mut buf = Vec::new();
+            let ok = if from_chrome {
+                resized
+                    .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+                    .is_ok()
+            } else {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, BLUR_JPEG_QUALITY)
+                    .encode_image(&resized.to_rgb8())
+                    .is_ok()
+            };
+            (ok && !buf.is_empty()).then_some(buf)
+        })
+        .unwrap_or(bytes);
+    let len = out_bytes.len();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&out_bytes);
+    Some((format!("data:{mime};base64,{encoded}"), len))
+}
+
+struct PopupBuildSlots<W> {
+    content: Option<Result<W, String>>,
+    bar: Option<Result<W, String>>,
+}
+
+impl<W> Default for PopupBuildSlots<W> {
+    fn default() -> Self {
+        Self {
+            content: None,
+            bar: None,
+        }
+    }
+}
+
+impl<W> PopupBuildSlots<W> {
+    fn set_content(&mut self, res: Result<W, String>) -> bool {
+        let failed = res.is_err();
+        let other_failed = self.bar.as_ref().is_some_and(Result::is_err);
+        self.content = Some(res);
+        !other_failed && (failed || self.bar.is_some())
+    }
+
+    fn set_bar(&mut self, res: Result<W, String>) -> bool {
+        let failed = res.is_err();
+        let other_failed = self.content.as_ref().is_some_and(Result::is_err);
+        self.bar = Some(res);
+        !other_failed && (failed || self.content.is_some())
+    }
+
+    fn take_ready(self) -> Result<(W, W), String> {
+        if let Some(Err(e)) = self.content {
+            return Err(e);
+        }
+        if let Some(Err(e)) = self.bar {
+            return Err(e);
+        }
+        let content = self
+            .content
+            .ok_or_else(|| "popup content controller missing".to_string())??;
+        let bar = self
+            .bar
+            .ok_or_else(|| "popup bar controller missing".to_string())??;
+        Ok((content, bar))
     }
 }
 
@@ -2055,5 +2622,99 @@ mod pip_tests {
 
         let huge = pip_window_rect(5000, 5000, 1.0, (0, 0, 1000, 800));
         assert_eq!((huge.w, huge.total_h), (800, 640));
+    }
+
+    #[test]
+    fn blur_capture_gate_coalesces_concurrent_requests_and_rejects_stale_results() {
+        let mut gate = BlurCaptureGate::new();
+        assert_eq!(gate.in_flight_count(4_000), 0);
+        let seq1 = gate.try_begin(4_000).expect("first capture starts");
+        assert_eq!(seq1, 1);
+        assert_eq!(gate.in_flight_count(4_000), 1);
+        assert!(gate.is_current(seq1));
+
+        // Concurrent request must coalesce, never launch an overlapping capture.
+        assert_eq!(gate.try_begin(4_000), None);
+        assert_eq!(gate.in_flight_count(4_000), 1);
+
+        // Finishing current request clears in-flight and signals a coalesced retry.
+        assert!(gate.finish(seq1));
+        assert_eq!(gate.in_flight_count(4_000), 0);
+
+        let seq2 = gate.try_begin(4_000).expect("retry capture starts");
+        assert_eq!(seq2, 2);
+        // Simulate stale timeout: in_flight_count respects stale_ms and seq3 supersedes seq2.
+        std::thread::sleep(Duration::from_millis(15));
+        assert_eq!(gate.in_flight_count(5), 0);
+        let seq3 = gate.try_begin(5).expect("stale capture superseded");
+        assert_eq!(seq3, 3);
+        assert!(!gate.is_current(seq2));
+        assert!(gate.is_current(seq3));
+        // Finishing stale seq2 must NOT clear active seq3.
+        assert!(!gate.finish(seq2));
+        assert_eq!(gate.in_flight_count(4_000), 1);
+        assert!(!gate.finish(seq3));
+        assert_eq!(gate.in_flight_count(4_000), 0);
+    }
+
+    #[test]
+    fn popup_build_slots_require_both_controllers_and_fast_fail_on_error() {
+        let mut a = PopupBuildSlots::<&str>::default();
+        assert!(a.content.is_none() && a.bar.is_none());
+        assert!(!a.set_content(Ok("content_wv")));
+        assert!(a.content.is_some() && a.bar.is_none());
+        assert!(a.set_bar(Ok("bar_wv")));
+        assert!(a.content.is_some() && a.bar.is_some());
+        assert_eq!(a.take_ready(), Ok(("content_wv", "bar_wv")));
+
+        // Fast-fail on first error without waiting for the second controller, and do not
+        // dispatch a duplicate ready signal if the second controller also errors later.
+        let mut b = PopupBuildSlots::<&str>::default();
+        assert!(b.set_content(Err("content boom".into())));
+        assert!(!b.set_bar(Err("bar boom".into())));
+        assert_eq!(b.take_ready(), Err("content boom".into()));
+
+        // Error on second controller after first succeeded still surfaces cleanly.
+        let mut c = PopupBuildSlots::<&str>::default();
+        assert!(!c.set_content(Ok("content_wv")));
+        assert!(c.set_bar(Err("bar boom".into())));
+        assert_eq!(c.take_ready(), Err("bar boom".into()));
+    }
+
+    #[test]
+    fn encode_blur_backdrop_downscales_large_images_and_preserves_format() {
+        use base64::Engine;
+        let img = image::RgbaImage::from_fn(1600, 900, |x, y| {
+            image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 220])
+        });
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        let (png_url, png_out_bytes) =
+            encode_blur_backdrop_bytes(png_bytes.clone(), true).expect("png encoded");
+        assert!(png_url.starts_with("data:image/png;base64,"));
+        let decoded_png_raw = base64::engine::general_purpose::STANDARD
+            .decode(png_url.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        assert_eq!(decoded_png_raw.len(), png_out_bytes);
+        let decoded_png = image::load_from_memory(&decoded_png_raw).unwrap();
+        assert_eq!((decoded_png.width(), decoded_png.height()), (480, 270));
+
+        let mut jpg_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .to_rgb8()
+            .write_to(&mut Cursor::new(&mut jpg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let (jpg_url, jpg_out_bytes) =
+            encode_blur_backdrop_bytes(jpg_bytes, false).expect("jpeg encoded");
+        assert!(jpg_url.starts_with("data:image/jpeg;base64,"));
+        let decoded_jpg_raw = base64::engine::general_purpose::STANDARD
+            .decode(jpg_url.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap();
+        assert_eq!(decoded_jpg_raw.len(), jpg_out_bytes);
+        let decoded_jpg = image::load_from_memory(&decoded_jpg_raw).unwrap();
+        assert_eq!((decoded_jpg.width(), decoded_jpg.height()), (480, 270));
     }
 }

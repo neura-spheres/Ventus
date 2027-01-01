@@ -79,18 +79,88 @@ fn content_initialization_script(
   // All tabs share one network process. When it dies, files still downloading fail and the
   // page never asks for them again (blank icons, missing styles). Rust calls this in every
   // page after such a crash; only a page that really lost something asks to be reloaded.
+  // Also report privacy-safe CSS/JS subresource failures (hostname only, capped per load).
   try {
     const failed = [];
+    const MAX_RESOURCE_REPORTS = 20;
+    const reportedResources = new Set();
+    const parseHttpUrl = raw => {
+      try {
+        const u = new URL(raw, location.href);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+        return u;
+      } catch (_) {
+        return null;
+      }
+    };
+    const reportResourceFailure = (resourceType, rawUrl, status, durationMs, protocol, source) => {
+      if (reportedResources.size >= MAX_RESOURCE_REPORTS || !rawUrl) return;
+      const parsed = parseHttpUrl(rawUrl);
+      if (!parsed || !parsed.hostname) return;
+      const host = parsed.hostname.slice(0, 128);
+      const sameHost = host.toLowerCase() === (location.hostname || '').toLowerCase();
+      const isStyle = resourceType === 'stylesheet';
+      // Report all stylesheet errors, same-host script errors, and any HTTP >= 400 to avoid third-party adblock noise.
+      if (!isStyle && !sameHost && !(status >= 400)) return;
+      const dedupeKey = `${resourceType}|${rawUrl}`;
+      if (reportedResources.has(dedupeKey)) return;
+      reportedResources.add(dedupeKey);
+      post({
+        cmd: 'content_resource_failed',
+        resource_type: resourceType,
+        host,
+        same_host: sameHost,
+        status: Number(status || 0),
+        duration_ms: Math.max(0, Math.round(Number(durationMs || 0))),
+        protocol: String(protocol || '').slice(0, 16),
+        source,
+      });
+    };
     // Not navigator.userActivation: media keys and notification clicks switch that on too.
     let used = false;
     for (const type of ['pointerdown', 'keydown']) {
       window.addEventListener(type, e => { if (e.isTrusted) used = true; }, {capture: true, passive: true});
     }
+    window.addEventListener('error', e => {
+      const el = e && e.target;
+      if (!el || el === window) return;
+      const tag = (el.tagName || '').toUpperCase();
+      if (tag === 'LINK' && /\bstylesheet\b/i.test(el.rel || '') && el.href) {
+        reportResourceFailure('stylesheet', el.href, 0, 0, '', 'dom_error');
+      } else if (tag === 'SCRIPT' && el.src) {
+        reportResourceFailure('script', el.src, 0, 0, '', 'dom_error');
+      }
+    }, true);
+    const isStylesheetLink = (url, pathname) => {
+      if (/\.css$/i.test(pathname)) return true;
+      try {
+        const links = document.getElementsByTagName('link');
+        for (let i = 0; i < links.length; i++) {
+          const l = links[i];
+          if (l.href === url && /\bstylesheet\b/i.test(l.rel || '')) return true;
+        }
+      } catch (_) {}
+      return false;
+    };
     const note = entries => {
       for (const e of entries) {
-        if (e.responseStatus || e.encodedBodySize || e.transferSize) continue;
-        failed.push({end: performance.timeOrigin + e.responseEnd, type: e.initiatorType});
-        if (failed.length > 200) failed.shift();
+        const status = typeof e.responseStatus === 'number' ? e.responseStatus : 0;
+        const zeroTransfer = !status && !e.encodedBodySize && !e.transferSize;
+        if (zeroTransfer) {
+          failed.push({end: performance.timeOrigin + e.responseEnd, type: e.initiatorType});
+          if (failed.length > 200) failed.shift();
+        }
+        const t = e.initiatorType;
+        if (t !== 'link' && t !== 'script') continue;
+        const parsed = parseHttpUrl(e.name);
+        if (!parsed) continue;
+        // Opaque cross-origin entries report status=0 and sizes=0 even on HTTP 200;
+        // only trust zeroTransfer for same-origin entries (cross-origin failures use dom_error).
+        const sameOrigin = parsed.origin === location.origin;
+        if (!(status >= 400 || (zeroTransfer && sameOrigin))) continue;
+        if (t === 'link' && !isStylesheetLink(e.name, parsed.pathname)) continue;
+        const kind = t === 'script' ? 'script' : 'stylesheet';
+        reportResourceFailure(kind, e.name, status, e.duration, e.nextHopProtocol, 'perf');
       }
     };
     const watcher = new PerformanceObserver(list => note(list.getEntries()));
@@ -1484,6 +1554,22 @@ mod content_menu_tests {
         assert!(!script.contains("cmd:'content_load_start'"));
         assert!(script.contains("let pendingMetaReplace = true;"));
         assert!(script.contains("queueMetadata(replace, 50);"));
+    }
+
+    #[test]
+    fn content_script_reports_failed_css_and_js_resources_safely() {
+        let script = script();
+        assert!(script.contains("content_resource_failed"));
+        assert!(script.contains("MAX_RESOURCE_REPORTS"));
+        assert!(script.contains("addEventListener('error'"));
+        assert!(script.contains("new URL("));
+        assert!(script.contains(".hostname"));
+        // Cross-origin PerformanceResourceTiming opaque entries have responseStatus/sizes === 0
+        // even on HTTP 200; perf zeroTransfer reporting must be restricted to same-origin.
+        assert!(script.contains("sameOrigin"));
+        assert!(script.contains("isStylesheetLink"));
+        assert!(!script.contains("t === 'css'"));
+        assert!(!script.contains("${status}|${rawUrl}"));
     }
 }
 

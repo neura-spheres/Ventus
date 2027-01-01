@@ -1,5 +1,5 @@
 #[cfg(windows)]
-fn available_memory_mb() -> u64 {
+fn memory_status_mb() -> (u64, u64) {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut ms = MEMORYSTATUSEX {
         dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
@@ -7,35 +7,26 @@ fn available_memory_mb() -> u64 {
     };
     unsafe {
         if GlobalMemoryStatusEx(&mut ms).is_ok() {
-            return ms.ullAvailPhys / 1024 / 1024;
+            return (
+                ms.ullAvailPhys / 1024 / 1024,
+                ms.ullAvailPageFile / 1024 / 1024,
+            );
         }
     }
-    u64::MAX
+    (u64::MAX, u64::MAX)
 }
 
 #[cfg(not(windows))]
+fn memory_status_mb() -> (u64, u64) {
+    (u64::MAX, u64::MAX)
+}
+
 fn available_memory_mb() -> u64 {
-    u64::MAX
+    memory_status_mb().0
 }
 
-#[cfg(windows)]
 fn available_commit_mb() -> u64 {
-    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut ms = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        if GlobalMemoryStatusEx(&mut ms).is_ok() {
-            return ms.ullAvailPageFile / 1024 / 1024;
-        }
-    }
-    u64::MAX
-}
-
-#[cfg(not(windows))]
-fn available_commit_mb() -> u64 {
-    u64::MAX
+    memory_status_mb().1
 }
 
 #[cfg(windows)]

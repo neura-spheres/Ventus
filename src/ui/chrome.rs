@@ -765,4 +765,67 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn address_bar_suggestion_click_does_not_double_navigate() {
+        let html = chrome_html();
+        assert!(
+            !html.contains("el.addEventListener('click', () => chooseSuggestion(index));"),
+            "suggestion click handler must stop propagation so data-nav-url does not fire NavigateFromOverlay too"
+        );
+        assert!(
+            html.contains("!nav.classList.contains('suggestion-item')"),
+            "handleDelegatedListClick must ignore .suggestion-item elements"
+        );
+    }
+
+    #[test]
+    fn set_content_blur_keeps_in_flight_flag_when_coalesced_retry_pending() {
+        let html = chrome_html();
+        assert!(
+            html.contains("setContentBlur(dataUrl, fromChrome, morePending)"),
+            "setContentBlur must accept morePending so coalesced retries are not dropped"
+        );
+    }
+
+    #[test]
+    fn chrome_pages_reuse_cached_blur_on_toolbar_hover_and_click() {
+        let html = chrome_html();
+        assert!(
+            html.contains("if (isChromeRenderedPage() && _popupBlurFromChrome) return;"),
+            "preCapturePopupBlur must skip redundant full-screen PNG captures on static chrome pages"
+        );
+        assert!(
+            html.contains("if (t && !isChromeRenderedPage()) preCapturePopupBlur(true);"),
+            "pointerdown on toolbar buttons must not stall chrome pages with PNG CapturePreview"
+        );
+        assert!(
+            html.contains("if (!isChromeRenderedPage()) {\n    _popupBlurInFlight = true;")
+                || html
+                    .contains("if (!isChromeRenderedPage()) {\r\n    _popupBlurInFlight = true;"),
+            "openSettings must skip CaptureBlurBackdrop on chrome-rendered pages"
+        );
+        assert!(
+            html.contains("function invalidateChromeBlur(")
+                && html.contains("_chromeBlurCapturedGen !== _chromeBlurDirtyGen"),
+            "chrome blur invalidation must stay sticky across in-flight captures, open popups, and timer resets"
+        );
+    }
+
+    #[test]
+    fn newtab_minimal_and_focus_themes_apply_optical_centering() {
+        let html = chrome_html();
+        assert!(
+            html.contains(
+                "#newtab-placeholder.nt-theme-minimal .newtab-shell{justify-content:center;align-items:center;gap:0;padding-bottom:clamp(16px,5.5vh,64px)}"
+            ),
+            "minimal New Tab theme should apply responsive optical vertical lift"
+        );
+        assert!(
+            html.contains(
+                "#newtab-placeholder.nt-theme-focus .newtab-shell{justify-content:center;align-items:center;gap:18px;padding-bottom:clamp(16px,5.5vh,64px)}"
+            ),
+            "focus New Tab theme should apply responsive optical vertical lift and horizontal alignment"
+        );
+    }
 }

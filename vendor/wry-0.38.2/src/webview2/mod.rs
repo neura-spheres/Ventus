@@ -5,8 +5,8 @@
 mod drag_drop;
 
 use std::{
-  borrow::Cow, cell::RefCell, collections::HashSet, fmt::Write, iter::once,
-  os::windows::prelude::OsStrExt, path::PathBuf, rc::Rc, sync::mpsc,
+  borrow::Cow, cell::RefCell, fmt::Write, iter::once, os::windows::prelude::OsStrExt,
+  path::PathBuf, rc::Rc, sync::mpsc,
 };
 
 use http::{Request, Response as HttpResponse, StatusCode};
@@ -48,6 +48,10 @@ const PARENT_SUBCLASS_ID: u32 = WM_USER + 0x64;
 const PARENT_DESTROY_MESSAGE: u32 = WM_USER + 0x65;
 const MAIN_THREAD_DISPATCHER_SUBCLASS_ID: u32 = WM_USER + 0x66;
 static EXEC_MSG_ID: Lazy<u32> = Lazy::new(|| unsafe { RegisterWindowMessageA(s!("Wry::ExecMsg")) });
+// Configurable, so a page's own top-level `let`/`const`/`class ipc` is allowed. A
+// non-configurable global makes that declaration a SyntaxError and kills the page's whole
+// script (Google Docs' homescreen bundle declares `ipc`). Ventus scripts use `window.ipc`.
+const IPC_INIT_SCRIPT: &str = r#"Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: s=> window.chrome.webview.postMessage(s) }), configurable: true });"#;
 
 impl From<webview2_com::Error> for Error {
   fn from(err: webview2_com::Error) -> Self {
@@ -112,6 +116,121 @@ impl InnerWebView {
     };
 
     Self::new_in_hwnd(parent, attributes, pl_attrs, web_context, true)
+  }
+
+  /// Creates a child WebView2 controller asynchronously without running a nested
+  /// `wait_with_pump` Win32 message loop when the `WebContext` environment is already cached.
+  pub fn new_as_child_async(
+    parent: &impl HasWindowHandle,
+    mut attributes: WebViewAttributes,
+    pl_attrs: super::PlatformSpecificWebViewAttributes,
+    mut web_context: Option<&mut WebContext>,
+    on_ready: impl FnOnce(Result<Self>) + 'static,
+  ) -> Result<()> {
+    let parent = match parent.window_handle()?.as_raw() {
+      RawWindowHandle::Win32(parent) => HWND(parent.hwnd.get() as _),
+      _ => return Err(Error::UnsupportedWindowHandle),
+    };
+
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let (hwnd, bounds) = Self::create_container_hwnd(parent, &attributes, true)?;
+    let drop_handler = attributes.drag_drop_handler.take();
+
+    (|| -> Result<()> {
+      let env = Self::create_environment(&mut web_context, pl_attrs.clone(), &attributes)?;
+      let env10 = env.clone().cast::<ICoreWebView2Environment10>()?;
+      let controller_opts = unsafe { env10.CreateCoreWebView2ControllerOptions()? };
+      unsafe { controller_opts.SetIsInPrivateModeEnabled(attributes.incognito)? };
+
+      let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |error_code, controller| {
+          let mut ctrl = None;
+          let prep = (|| -> Result<(ICoreWebView2Controller, ICoreWebView2)> {
+            error_code?;
+            let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+            ctrl = Some(controller.clone());
+            if unsafe { !win32wm::IsWindow(parent).as_bool() || !win32wm::IsWindow(hwnd).as_bool() }
+            {
+              return Err(Error::WebView2Error(webview2_com::Error::TaskCanceled));
+            }
+            let webview = Self::init_webview_before_scripts(
+              hwnd,
+              &mut attributes,
+              &env,
+              &controller,
+              &pl_attrs,
+            )?;
+            Ok((controller, webview))
+          })();
+
+          let (controller, webview) = match prep {
+            Ok(pair) => pair,
+            Err(err) => {
+              if let Some(c) = ctrl {
+                let _ = unsafe { c.Close() };
+              }
+              if unsafe { win32wm::IsWindow(hwnd).as_bool() } {
+                let _ = unsafe { DestroyWindow(hwnd) };
+              }
+              on_ready(Err(err));
+              return Ok(());
+            }
+          };
+
+          // Never call `wait_with_pump` inside a WebView2 completion callback: WebView2
+          // blocks dispatching subsequent completion handlers until this callback returns,
+          // which deadlocks `AddScriptToExecuteOnDocumentCreated` and stalls the controller.
+          let scripts = once(String::from(IPC_INIT_SCRIPT))
+            .chain(std::mem::take(&mut attributes.initialization_scripts));
+          let webview_for_scripts = webview.clone();
+          Self::add_scripts_async(webview_for_scripts, scripts, move |script_res| {
+            let built = (|| -> Result<Self> {
+              script_res?;
+              if unsafe {
+                !win32wm::IsWindow(parent).as_bool() || !win32wm::IsWindow(hwnd).as_bool()
+              } {
+                return Err(Error::WebView2Error(webview2_com::Error::TaskCanceled));
+              }
+              Self::finish_init_webview(
+                parent,
+                bounds,
+                attributes,
+                &env,
+                &controller,
+                &webview,
+                true,
+              )?;
+              let drag_drop_controller =
+                drop_handler.map(|handler| DragDropController::new(hwnd, handler));
+              Ok(Self {
+                parent: RefCell::new(parent),
+                hwnd,
+                controller: controller.clone(),
+                is_child: true,
+                webview,
+                env,
+                drag_drop_controller,
+              })
+            })();
+            if built.is_err() {
+              let _ = unsafe { controller.Close() };
+              if unsafe { win32wm::IsWindow(hwnd).as_bool() } {
+                let _ = unsafe { DestroyWindow(hwnd) };
+              }
+            }
+            on_ready(built);
+          });
+          Ok(())
+        },
+      ));
+
+      unsafe { env10.CreateCoreWebView2ControllerWithOptions(hwnd, &controller_opts, &handler)? };
+      Ok(())
+    })()
+    .map_err(|err| {
+      let _ = unsafe { DestroyWindow(hwnd) };
+      err
+    })
   }
 
   #[inline]
@@ -376,15 +495,12 @@ impl InnerWebView {
   }
 
   #[inline]
-  fn init_webview(
-    parent: HWND,
+  fn init_webview_before_scripts(
     hwnd: HWND,
-    bounds: Rect,
-    mut attributes: WebViewAttributes,
+    attributes: &mut WebViewAttributes,
     env: &ICoreWebView2Environment,
     controller: &ICoreWebView2Controller,
-    pl_attrs: super::PlatformSpecificWebViewAttributes,
-    is_child: bool,
+    pl_attrs: &super::PlatformSpecificWebViewAttributes,
   ) -> Result<ICoreWebView2> {
     let webview = unsafe { controller.CoreWebView2()? };
 
@@ -412,38 +528,47 @@ impl InnerWebView {
     let mut token = EventRegistrationToken::default();
 
     // Webview Settings
-    unsafe { Self::set_webview_settings(&webview, &attributes, &pl_attrs)? };
+    unsafe { Self::set_webview_settings(&webview, attributes, pl_attrs)? };
 
     // Webview handlers
-    unsafe { Self::attach_handlers(hwnd, &webview, &mut attributes, &mut token)? };
+    unsafe { Self::attach_handlers(hwnd, &webview, attributes, &mut token)? };
 
-    // IPC handler
-    unsafe { Self::attach_ipc_handler(&webview, &mut attributes, &mut token)? };
+    // IPC message listener (script injection is run synchronously in `init_webview` or
+    // asynchronously via `add_scripts_async` in `new_as_child_async`).
+    unsafe { Self::attach_ipc_message_handler(&webview, attributes, &mut token)? };
 
-    // Custom protocols handler
-    let scheme = if pl_attrs.use_https { "https" } else { "http" };
-    let custom_protocols: HashSet<String> = attributes
-      .custom_protocols
-      .iter()
-      .map(|n| n.0.clone())
-      .collect();
+    // Custom protocols handler (rewrite `attributes.url` in-place before draining protocols)
     if !attributes.custom_protocols.is_empty() {
+      let scheme = if pl_attrs.use_https { "https" } else { "http" };
+      if let Some(url) = attributes.url.as_mut() {
+        if let Some(pos) = url.find("://") {
+          let name = &url[..pos];
+          if attributes.custom_protocols.iter().any(|(n, _)| n == name) {
+            // WebView2 supports non-standard protocols only on Windows 10+, so we have to use this workaround
+            // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/73
+            *url = url.replace(&format!("{name}://"), &format!("{scheme}://{name}."));
+          }
+        }
+      }
       unsafe {
-        Self::attach_custom_protocol_handler(
-          &webview,
-          env,
-          hwnd,
-          scheme,
-          &mut attributes,
-          &mut token,
-        )?
+        Self::attach_custom_protocol_handler(&webview, env, hwnd, scheme, attributes, &mut token)?
       };
     }
 
-    // Initialize scripts
-    for js in attributes.initialization_scripts {
-      Self::add_script_to_execute_on_document_created(&webview, js)?;
-    }
+    Ok(webview)
+  }
+
+  #[inline]
+  fn finish_init_webview(
+    parent: HWND,
+    bounds: Rect,
+    attributes: WebViewAttributes,
+    env: &ICoreWebView2Environment,
+    controller: &ICoreWebView2Controller,
+    webview: &ICoreWebView2,
+    is_child: bool,
+  ) -> Result<()> {
+    let mut token = EventRegistrationToken::default();
 
     // Enable clipboard
     if attributes.clipboard {
@@ -466,18 +591,9 @@ impl InnerWebView {
     }
 
     // Navigation
-    if let Some(mut url) = attributes.url {
-      if let Some(pos) = url.find("://") {
-        let name = &url[..pos];
-        if custom_protocols.contains(name) {
-          // WebView2 supports non-standard protocols only on Windows 10+, so we have to use this workaround
-          // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/73
-          url = url.replace(&format!("{name}://"), &format!("{scheme}://{name}."))
-        }
-      }
-
+    if let Some(url) = attributes.url {
       if let Some(headers) = attributes.headers {
-        load_url_with_headers(&webview, env, &url, headers)?;
+        load_url_with_headers(webview, env, &url, headers)?;
       } else {
         let url = encode_wide(url);
         unsafe { webview.Navigate(PCWSTR::from_raw(url.as_ptr()))? };
@@ -506,6 +622,31 @@ impl InnerWebView {
         controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)?;
       }
     }
+
+    Ok(())
+  }
+
+  #[inline]
+  fn init_webview(
+    parent: HWND,
+    hwnd: HWND,
+    bounds: Rect,
+    mut attributes: WebViewAttributes,
+    env: &ICoreWebView2Environment,
+    controller: &ICoreWebView2Controller,
+    pl_attrs: super::PlatformSpecificWebViewAttributes,
+    is_child: bool,
+  ) -> Result<ICoreWebView2> {
+    let webview =
+      Self::init_webview_before_scripts(hwnd, &mut attributes, env, controller, &pl_attrs)?;
+
+    // Initialize scripts (IPC bridge first, then user initialization scripts)
+    Self::add_script_to_execute_on_document_created(&webview, String::from(IPC_INIT_SCRIPT))?;
+    for js in std::mem::take(&mut attributes.initialization_scripts) {
+      Self::add_script_to_execute_on_document_created(&webview, js)?;
+    }
+
+    Self::finish_init_webview(parent, bounds, attributes, env, controller, &webview, is_child)?;
 
     Ok(webview)
   }
@@ -739,21 +880,11 @@ impl InnerWebView {
   }
 
   #[inline]
-  unsafe fn attach_ipc_handler(
+  unsafe fn attach_ipc_message_handler(
     webview: &ICoreWebView2,
     attributes: &mut WebViewAttributes,
     token: &mut EventRegistrationToken,
   ) -> Result<()> {
-    // Configurable, so a page's own top-level `let`/`const`/`class ipc` is allowed. A
-    // non-configurable global makes that declaration a SyntaxError and kills the page's whole
-    // script (Google Docs' homescreen bundle declares `ipc`). Ventus scripts use `window.ipc`.
-    Self::add_script_to_execute_on_document_created(
-      webview,
-      String::from(
-        r#"Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: s=> window.chrome.webview.postMessage(s) }), configurable: true });"#,
-      ),
-    )?;
-
     let ipc_handler = attributes.ipc_handler.take();
     webview.add_WebMessageReceived(
       &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
@@ -1155,6 +1286,40 @@ impl InnerWebView {
       Box::new(|e, _| e),
     )
     .map_err(Into::into)
+  }
+
+  fn add_scripts_async<I, F>(webview: ICoreWebView2, mut scripts: I, on_done: F)
+  where
+    I: Iterator<Item = String> + 'static,
+    F: FnOnce(Result<()>) + 'static,
+  {
+    let Some(js) = scripts.next() else {
+      on_done(Ok(()));
+      return;
+    };
+    let on_done_slot = Rc::new(RefCell::new(Some(on_done)));
+    let on_done_cb = Rc::clone(&on_done_slot);
+    let webview_next = webview.clone();
+    let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+      move |error_code, _| {
+        let Some(on_done) = on_done_cb.borrow_mut().take() else {
+          return Ok(());
+        };
+        match error_code {
+          Ok(()) => Self::add_scripts_async(webview_next, scripts, on_done),
+          Err(err) => on_done(Err(err.into())),
+        }
+        Ok(())
+      },
+    ));
+    let js_wide = encode_wide(js);
+    if let Err(err) = unsafe {
+      webview.AddScriptToExecuteOnDocumentCreated(PCWSTR::from_raw(js_wide.as_ptr()), &handler)
+    } {
+      if let Some(on_done) = on_done_slot.borrow_mut().take() {
+        on_done(Err(err.into()));
+      }
+    }
   }
 
   #[inline]

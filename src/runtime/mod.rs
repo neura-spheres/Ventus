@@ -700,6 +700,8 @@ pub fn run() {
     // While another window is open its browser process holds the profile on purpose: waiting
     // for it to free up (or reaping it as an orphan) would stall startup or kill that window.
     let other_windows_open = !live_secondary_windows(&data_dir).is_empty();
+    #[cfg(windows)]
+    let mut pre_reap_snapshot: Option<(usize, usize)> = None;
     let crash_sentinel: Option<std::path::PathBuf> = if !new_window {
         let p = data_dir.join("running.lock");
         if p.exists() && other_windows_open {
@@ -717,10 +719,12 @@ pub fn run() {
             let wait_started = Instant::now();
             #[cfg(windows)]
             {
-                let reaped = reap_orphan_webview2(&p);
+                let (found, reaped, system_total) = reap_orphan_webview2(&p);
+                pre_reap_snapshot = Some((found.saturating_sub(reaped), system_total));
                 if reaped > 0 {
                     tracing::warn!(
                         target: "ventus::startup",
+                        found,
                         reaped,
                         "[STARTUP] terminated orphaned msedgewebview2.exe left by the previous crash before building WebViews"
                     );
@@ -751,11 +755,14 @@ pub fn run() {
             content_profile_free = content_free,
             "[STARTUP] WebView2 profile lock state just before building WebViews"
         );
-        std::thread::spawn(|| {
+        std::thread::spawn(move || {
+            let (orphan_msedgewebview2, system_msedgewebview2) =
+                pre_reap_snapshot.unwrap_or_else(|| count_msedgewebview2_snapshot(None));
             tracing::info!(
                 target: "ventus::startup",
-                orphan_msedgewebview2 = count_msedgewebview2_processes(),
-                "[STARTUP] orphan msedgewebview2.exe count"
+                orphan_msedgewebview2,
+                system_msedgewebview2,
+                "[STARTUP] msedgewebview2.exe process count"
             );
         });
     }
@@ -1196,11 +1203,18 @@ pub fn run() {
     let mut search_suggestion_task: Option<tokio::task::JoinHandle<()>> = None;
     #[cfg(windows)]
     sync_active_dialog_context(&state, &chrome);
+    let mut main_watchdog = MainThreadWatchdog::spawn(
+        data_dir.join("ventus-hang.log"),
+        WATCHDOG_POLL_INTERVAL,
+        WATCHDOG_THRESHOLDS_MS,
+    );
+    main_watchdog.register_global();
     event_loop.run(move |event, elwt, control_flow| include!("event_loop.rs"));
 }
 
 mod agent_log;
 
+include!("watchdog.rs");
 include!("startup.rs");
 include!("permissions.rs");
 include!("dialogs.rs");
