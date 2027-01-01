@@ -9088,10 +9088,15 @@ window.__neura = {
     setSidebarLive(ready && _frostLive && !_sidebarLeaving && _frostTab === state.active_tab_id);
   },
   sidebarFrostGone() { if (_sidebarLeaving) slideSidebarAway(); },
-  setContentBlur(dataUrl, fromChrome) {
+  setContentBlur(dataUrl, fromChrome, morePending) {
     const pending = _popupBlurInFlight;
-    _popupBlurInFlight = false;
-    _popupBlurInFlightAt = 0;
+    if (morePending) {
+      _popupBlurInFlight = true;
+      _popupBlurInFlightAt = Date.now();
+    } else {
+      _popupBlurInFlight = false;
+      _popupBlurInFlightAt = 0;
+    }
     if (!dataUrl) return;
     if (document.getElementById('settings-overlay').classList.contains('open')) {
       if (fromChrome) return;
@@ -15399,7 +15404,11 @@ function renderSuggestions(target, rawQuery) {
     el.addEventListener('mousedown', ev => {
       if (ev.button === 0) ev.preventDefault();
     });
-    el.addEventListener('click', () => chooseSuggestion(index));
+    el.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      chooseSuggestion(index);
+    });
     el.addEventListener('contextmenu', ev => {
       const it = activeSuggestions[index];
       if (it && it.url && it.recommend) omniboxItemMenu(ev, it.url, !!it.pinned, !!it.blocked);
@@ -17247,6 +17256,8 @@ function populateRegionSettings() {
 function openSettings(section='general') {
   closeFolderModal();
   hideMediaDownload();
+  _popupBlurInFlight = true;
+  _popupBlurInFlightAt = Date.now();
   send('CaptureBlurBackdrop');
   send('OpenSettings');
   document.getElementById('settings-overlay').classList.add('open');
@@ -22553,7 +22564,7 @@ function handleDelegatedListClick(e) {
   // Elements that carry their own onclick (sidebar tab items, bookmark-bar
   // items) handle clicks themselves — `data-nav-url` on them exists only as a
   // drag source. Navigating here too would reload a tab on every switch.
-  if (nav && !nav.hasAttribute('onclick')) {
+  if (nav && !nav.hasAttribute('onclick') && !nav.classList.contains('suggestion-item')) {
     e.preventDefault();
     navigateToUrl(nav.dataset.navUrl);
   }

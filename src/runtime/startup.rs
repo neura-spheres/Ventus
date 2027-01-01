@@ -30,6 +30,7 @@ fn show_startup_error(msg: &str) {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let _wd_pause = pause_watchdog();
     let title: Vec<u16> = "Ventus".encode_utf16().chain(std::iter::once(0)).collect();
     let msg: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -464,35 +465,92 @@ async fn run_cookie_save_task(
     .await;
 }
 
-#[cfg(windows)]
-fn count_msedgewebview2_processes() -> usize {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = std::process::Command::new("tasklist")
-        .args([
-            "/FI",
-            "IMAGENAME eq msedgewebview2.exe",
-            "/NH",
-            "/FO",
-            "CSV",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match output {
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            text.lines()
-                .filter(|l| l.to_lowercase().contains("msedgewebview2.exe"))
-                .count()
+fn descendant_webview2_pids(root_pid: u32, procs: &[(u32, u32, bool)]) -> Vec<u32> {
+    let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut webview: HashSet<u32> = HashSet::new();
+    for &(pid, parent_pid, is_wv) in procs {
+        if is_wv {
+            webview.insert(pid);
         }
-        Err(_) => 0,
+        kids.entry(parent_pid).or_default().push(pid);
     }
+    let mut targets = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut stack = vec![root_pid];
+    while let Some(pid) = stack.pop() {
+        let Some(children) = kids.get(&pid) else {
+            continue;
+        };
+        for &child in children {
+            if !seen.insert(child) || !webview.contains(&child) {
+                continue;
+            }
+            targets.push(child);
+            stack.push(child);
+        }
+    }
+    targets
+}
+
+fn count_orphan_webview2_in_tree(
+    old_pid: Option<u32>,
+    procs: &[(u32, u32, bool)],
+) -> (usize, usize) {
+    let system_total = procs.iter().filter(|(_, _, is_wv)| *is_wv).count();
+    let orphans = old_pid
+        .map(|pid| descendant_webview2_pids(pid, procs).len())
+        .unwrap_or(0);
+    (orphans, system_total)
+}
+
+#[cfg(windows)]
+fn snapshot_webview2_processes() -> Vec<(u32, u32, bool)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut procs = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return procs;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
+        while ok {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            procs.push((
+                entry.th32ProcessID,
+                entry.th32ParentProcessID,
+                name.eq_ignore_ascii_case("msedgewebview2.exe"),
+            ));
+            ok = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    procs
+}
+
+#[cfg(windows)]
+fn count_msedgewebview2_snapshot(old_pid: Option<u32>) -> (usize, usize) {
+    let procs = snapshot_webview2_processes();
+    let dead_old_pid = old_pid.filter(|&pid| !process_running(pid));
+    count_orphan_webview2_in_tree(dead_old_pid, &procs)
 }
 
 #[cfg(not(windows))]
 #[allow(dead_code)]
-fn count_msedgewebview2_processes() -> usize {
-    0
+fn count_msedgewebview2_snapshot(_old_pid: Option<u32>) -> (usize, usize) {
+    (0, 0)
 }
 
 fn wait_for_previous_instance(sentinel: &std::path::Path, profiles: &[&std::path::Path]) {
@@ -607,70 +665,24 @@ fn process_running(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn reap_orphan_webview2(sentinel: &std::path::Path) -> usize {
-    use std::collections::{HashMap, HashSet};
+fn reap_orphan_webview2(sentinel: &std::path::Path) -> (usize, usize, usize) {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
-    };
     use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 
     let Some(old_pid) = std::fs::read_to_string(sentinel)
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
     else {
-        return 0;
+        return (0, 0, 0);
     };
     if process_running(old_pid) {
-        return 0;
+        return (0, 0, 0);
     }
 
-    let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut webview: HashSet<u32> = HashSet::new();
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return 0;
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
-        while ok {
-            let end = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
-            if name.eq_ignore_ascii_case("msedgewebview2.exe") {
-                webview.insert(entry.th32ProcessID);
-            }
-            kids.entry(entry.th32ParentProcessID)
-                .or_default()
-                .push(entry.th32ProcessID);
-            ok = Process32NextW(snap, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snap);
-    }
-
-    let mut targets: Vec<u32> = Vec::new();
-    let mut seen: HashSet<u32> = HashSet::new();
-    let mut stack = vec![old_pid];
-    while let Some(pid) = stack.pop() {
-        let Some(children) = kids.get(&pid) else {
-            continue;
-        };
-        for &child in children {
-            if !seen.insert(child) || !webview.contains(&child) {
-                continue;
-            }
-            targets.push(child);
-            stack.push(child);
-        }
-    }
-
+    let procs = snapshot_webview2_processes();
+    let system_total = procs.iter().filter(|(_, _, is_wv)| *is_wv).count();
+    let targets = descendant_webview2_pids(old_pid, &procs);
+    let found = targets.len();
     let mut killed = 0usize;
     for pid in targets {
         unsafe {
@@ -683,7 +695,7 @@ fn reap_orphan_webview2(sentinel: &std::path::Path) -> usize {
             let _ = CloseHandle(handle);
         }
     }
-    killed
+    (found, killed, system_total)
 }
 
 #[cfg(windows)]
@@ -1214,7 +1226,7 @@ fn attach_process_failed_handler(
 
 #[cfg(test)]
 mod browser_crash_recovery_tests {
-    use super::should_relaunch_after_browser_crash;
+    use super::{count_orphan_webview2_in_tree, should_relaunch_after_browser_crash};
 
     #[test]
     fn browser_crash_relaunch_enforces_cooldown() {
@@ -1226,5 +1238,26 @@ mod browser_crash_recovery_tests {
         assert!(!should_relaunch_after_browser_crash(&marker, 110_000, 30_000));
         assert!(should_relaunch_after_browser_crash(&marker, 130_000, 30_000));
         let _ = std::fs::remove_file(marker);
+    }
+
+    #[test]
+    fn orphan_webview2_counter_ignores_unrelated_system_processes() {
+        // (pid, parent_pid, is_msedgewebview2)
+        let procs = vec![
+            (100, 1, false),   // unrelated host (e.g. Widgets/Teams)
+            (101, 100, true),  // system webview2
+            (102, 101, true),  // system webview2 child
+            (200, 1, false),   // current Ventus
+            (201, 200, true),  // current Ventus webview2
+            (301, 999, true),  // dead old Ventus (pid 999) direct child
+            (302, 301, true),  // dead old Ventus grandchild
+            (303, 302, true),  // dead old Ventus great-grandchild
+        ];
+        // Clean startup (no previous dead pid): 0 Ventus orphans, 6 system total.
+        assert_eq!(count_orphan_webview2_in_tree(None, &procs), (0, 6));
+        // Unclean startup with dead previous pid 999: 3 Ventus orphans, 6 system total.
+        assert_eq!(count_orphan_webview2_in_tree(Some(999), &procs), (3, 6));
+        // If old pid had no leftover webview2s: 0 orphans, 6 system total.
+        assert_eq!(count_orphan_webview2_in_tree(Some(888), &procs), (0, 6));
     }
 }

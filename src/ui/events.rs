@@ -1207,6 +1207,8 @@ pub enum AppEvent {
     ContentBlurReady {
         data_url: String,
         from_chrome: bool,
+        seq: u64,
+        more_pending: bool,
     },
     DownloadStarted {
         id: Option<String>,
@@ -1431,9 +1433,13 @@ pub enum AppEvent {
     NetworkServiceExited {
         incognito: bool,
     },
-    /// A sized popup (OAuth, share, payment) was requested. The main loop drains the
-    /// pending-popup queue and builds a Ventus-wrapped window for each.
+    /// A sized popup (OAuth, share, payment) was requested. The main loop pops one
+    /// pending popup per turn and starts building its Ventus-wrapped window asynchronously.
     CreatePopupWindow,
+    /// Both WebView2 controllers for an asynchronously built popup window have settled.
+    PopupWebViewReady {
+        id: u64,
+    },
     /// A new window for blob:/data: content was requested. These can't be reopened by url
     /// in a fresh tab, so the main loop drains the handoff queue and hands each one a real
     /// content WebView (via SetNewWindow) that lives as a normal tab.
@@ -1670,6 +1676,7 @@ impl AppEvent {
             AppEvent::ContentLostFiles { .. } => "content_lost_files",
             AppEvent::NetworkServiceExited { .. } => "network_service_exited",
             AppEvent::CreatePopupWindow => "create_popup_window",
+            AppEvent::PopupWebViewReady { .. } => "popup_webview_ready",
             AppEvent::CreateTabFromHandoff => "create_tab_from_handoff",
             AppEvent::PopupDismiss { .. } => "popup_dismiss",
             AppEvent::PopupClose { .. } => "popup_close",

@@ -765,4 +765,26 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn address_bar_suggestion_click_does_not_double_navigate() {
+        let html = chrome_html();
+        assert!(
+            !html.contains("el.addEventListener('click', () => chooseSuggestion(index));"),
+            "suggestion click handler must stop propagation so data-nav-url does not fire NavigateFromOverlay too"
+        );
+        assert!(
+            html.contains("!nav.classList.contains('suggestion-item')"),
+            "handleDelegatedListClick must ignore .suggestion-item elements"
+        );
+    }
+
+    #[test]
+    fn set_content_blur_keeps_in_flight_flag_when_coalesced_retry_pending() {
+        let html = chrome_html();
+        assert!(
+            html.contains("setContentBlur(dataUrl, fromChrome, morePending)"),
+            "setContentBlur must accept morePending so coalesced retries are not dropped"
+        );
+    }
 }

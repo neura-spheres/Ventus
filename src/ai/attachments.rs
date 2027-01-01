@@ -19,6 +19,7 @@ pub fn pick(
     used_count: usize,
     used_bytes: u64,
 ) -> Result<Option<Vec<AiAttachment>>> {
+    let _wd_pause = crate::runtime::pause_watchdog();
     let paths = rfd::FileDialog::new()
         .set_title("Add files to AI chat")
         .add_filter(

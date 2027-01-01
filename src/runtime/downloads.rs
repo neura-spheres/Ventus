@@ -675,6 +675,7 @@ fn resolve_download_target(
     prefs: &DownloadPrefs,
 ) -> Option<std::path::PathBuf> {
     let target = if prefs.ask {
+        let _wd_pause = pause_watchdog();
         let mut dlg = rfd::FileDialog::new()
             .set_title("Save file")
             .set_file_name(default_name);

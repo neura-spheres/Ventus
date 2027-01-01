@@ -129,6 +129,10 @@ impl<'w> FormatFields<'w> for PrivateFields {
     }
 }
 
+fn should_auto_report_error(target: &str) -> bool {
+    target != "ventus::watchdog"
+}
+
 pub struct BufferLayer;
 
 impl<S: Subscriber> Layer<S> for BufferLayer {
@@ -139,7 +143,7 @@ impl<S: Subscriber> Layer<S> for BufferLayer {
         let mut message = v.line();
         trim(&mut message, MAX_MSG);
         let level = *meta.level();
-        if level == Level::ERROR {
+        if level == Level::ERROR && should_auto_report_error(meta.target()) {
             AUTO_PENDING.store(1, Ordering::Relaxed);
         } else if level == Level::WARN && dangerous_warning(meta.target(), &message) {
             let _ = AUTO_PENDING.compare_exchange(0, 2, Ordering::Relaxed, Ordering::Relaxed);
@@ -160,7 +164,13 @@ impl<S: Subscriber> Layer<S> for BufferLayer {
 
 #[cfg(test)]
 mod tests {
-    use super::dangerous_warning;
+    use super::{dangerous_warning, should_auto_report_error};
+
+    #[test]
+    fn watchdog_errors_do_not_trigger_duplicate_auto_reports() {
+        assert!(!should_auto_report_error("ventus::watchdog"));
+        assert!(should_auto_report_error("ventus::autolog"));
+    }
 
     #[test]
     fn webview2_process_crashes_are_reported() {

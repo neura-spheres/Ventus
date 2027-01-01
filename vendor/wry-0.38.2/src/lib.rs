@@ -1085,6 +1085,13 @@ pub trait WebViewBuilderExtWindows {
   ///
   /// The default value is `false`.
   fn with_https_scheme(self, enabled: bool) -> Self;
+
+  /// Creates a child WebView asynchronously on WebView2 without running a nested Win32
+  /// message pump (`wait_with_pump`) when the `WebContext` environment is already initialized.
+  fn build_as_child_async(
+    self,
+    on_ready: impl FnOnce(Result<WebView>) + 'static,
+  ) -> Result<()>;
 }
 
 #[cfg(windows)]
@@ -1107,6 +1114,20 @@ impl WebViewBuilderExtWindows for WebViewBuilder<'_> {
   fn with_https_scheme(mut self, enabled: bool) -> Self {
     self.platform_specific.use_https = enabled;
     self
+  }
+
+  fn build_as_child_async(
+    self,
+    on_ready: impl FnOnce(Result<WebView>) + 'static,
+  ) -> Result<()> {
+    let window = self.window.as_ref().ok_or(Error::UnsupportedWindowHandle)?;
+    InnerWebView::new_as_child_async(
+      window,
+      self.attrs,
+      self.platform_specific,
+      self.web_context,
+      move |res| on_ready(res.map(|webview| WebView { webview })),
+    )
   }
 }
 

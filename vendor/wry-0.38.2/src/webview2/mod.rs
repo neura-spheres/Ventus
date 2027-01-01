@@ -114,6 +114,85 @@ impl InnerWebView {
     Self::new_in_hwnd(parent, attributes, pl_attrs, web_context, true)
   }
 
+  /// Creates a child WebView2 controller asynchronously without running a nested
+  /// `wait_with_pump` Win32 message loop when the `WebContext` environment is already cached.
+  pub fn new_as_child_async(
+    parent: &impl HasWindowHandle,
+    mut attributes: WebViewAttributes,
+    pl_attrs: super::PlatformSpecificWebViewAttributes,
+    mut web_context: Option<&mut WebContext>,
+    on_ready: impl FnOnce(Result<Self>) + 'static,
+  ) -> Result<()> {
+    let parent = match parent.window_handle()?.as_raw() {
+      RawWindowHandle::Win32(parent) => HWND(parent.hwnd.get() as _),
+      _ => return Err(Error::UnsupportedWindowHandle),
+    };
+
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let (hwnd, bounds) = Self::create_container_hwnd(parent, &attributes, true)?;
+    let drop_handler = attributes.drag_drop_handler.take();
+
+    (|| -> Result<()> {
+      let env = Self::create_environment(&mut web_context, pl_attrs.clone(), &attributes)?;
+      let env10 = env.clone().cast::<ICoreWebView2Environment10>()?;
+      let controller_opts = unsafe { env10.CreateCoreWebView2ControllerOptions()? };
+      unsafe { controller_opts.SetIsInPrivateModeEnabled(attributes.incognito)? };
+
+      let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |error_code, controller| {
+          let built = (|| -> Result<Self> {
+            error_code?;
+            let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+            if unsafe { !win32wm::IsWindow(parent).as_bool() || !win32wm::IsWindow(hwnd).as_bool() }
+            {
+              let _ = unsafe { controller.Close() };
+              return Err(Error::WebView2Error(webview2_com::Error::TaskCanceled));
+            }
+            let webview = match Self::init_webview(
+              parent,
+              hwnd,
+              bounds,
+              attributes,
+              &env,
+              &controller,
+              pl_attrs,
+              true,
+            ) {
+              Ok(wv) => wv,
+              Err(err) => {
+                let _ = unsafe { controller.Close() };
+                return Err(err);
+              }
+            };
+            let drag_drop_controller =
+              drop_handler.map(|handler| DragDropController::new(hwnd, handler));
+            Ok(Self {
+              parent: RefCell::new(parent),
+              hwnd,
+              controller,
+              is_child: true,
+              webview,
+              env,
+              drag_drop_controller,
+            })
+          })();
+          if built.is_err() && unsafe { win32wm::IsWindow(hwnd).as_bool() } {
+            let _ = unsafe { DestroyWindow(hwnd) };
+          }
+          on_ready(built);
+          Ok(())
+        },
+      ));
+
+      unsafe { env10.CreateCoreWebView2ControllerWithOptions(hwnd, &controller_opts, &handler)? };
+      Ok(())
+    })()
+    .map_err(|err| {
+      let _ = unsafe { DestroyWindow(hwnd) };
+      err
+    })
+  }
+
   #[inline]
   fn new_in_hwnd(
     parent: HWND,

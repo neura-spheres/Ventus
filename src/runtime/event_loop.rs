@@ -1,5 +1,28 @@
 {
         *control_flow = ControlFlow::Wait;
+        let _evt_label = event_label(&event);
+        // Placed before all event-loop work (including incognito cleanup / popup closing)
+        // so neither watchdog nor MainEventTimer has a blind spot at the top of a turn.
+        let _watchdog_guard = main_watchdog.enter(_evt_label);
+        let _evt_timer = MainEventTimer {
+            start: Instant::now(),
+            label: _evt_label,
+        };
+        #[cfg(windows)]
+        let pending_popup_count = PENDING_POPUPS.with(|q| q.borrow().len())
+            + INFLIGHT_POPUPS.with(|m| m.borrow().len());
+        #[cfg(not(windows))]
+        let pending_popup_count = 0usize;
+        let in_flight_blur = BLUR_CAPTURE_GATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight_count(BLUR_CAPTURE_STALE_MS);
+        main_watchdog.set_counters(
+            content_views.len() + app_panel_views.len() + popups.len(),
+            in_flight_blur,
+            pending_popup_count,
+            normal_ubol.running || incognito_ubol.running,
+        );
         // Checked before every event, so no path that changes the workspace can skip it and a new
         // Incognito workspace never starts on the last one's profile.
         #[cfg(windows)]
@@ -17,6 +40,11 @@
         }
         let had_incognito = std::mem::replace(&mut incognito_open, state.tab_manager.has_incognito());
         if had_incognito && !incognito_open {
+            #[cfg(windows)]
+            {
+                clear_pending_popups(true);
+                clear_inflight_popups(true);
+            }
             let ids: Vec<u64> = popups.iter().filter(|(_, p)| p.incognito).map(|(id, _)| *id).collect();
             for id in ids {
                 close_popup(&mut popups, id);
@@ -57,12 +85,6 @@
             }
         }
         let _ = &elwt;
-        // Drop-guard times this whole turn and logs/escalates only if it ran long. Created
-        // before the match so it covers every arm, including the early-return ones.
-        let _evt_timer = MainEventTimer {
-            start: Instant::now(),
-            label: event_label(&event),
-        };
 
         if ai_chat_swapped || matches!(&event, Event::UserEvent(AppEvent::Chrome(
             ChromeCommand::AiStop | ChromeCommand::AiMessage { .. } |
@@ -895,6 +917,7 @@
 
             Event::UserEvent(AppEvent::Chrome(ChromeCommand::WindowDragStart)) => {
                 tracing::info!(target: "ventus::window", action = "drag", "window action");
+                let _wd_pause = pause_watchdog();
                 let _ = window.drag_window();
             }
 
@@ -988,6 +1011,8 @@
                 #[cfg(windows)]
                 {
                     let _ = auth_window.take();
+                    clear_pending_popups(false);
+                    clear_inflight_popups(false);
                 }
                 popups.clear();
                 close_chrome_controller(&chrome);
@@ -995,6 +1020,7 @@
                 incognito_ubol.close_pages();
                 #[cfg(windows)]
                 legacy_hosts.clear();
+                main_watchdog.shutdown();
                 shutdown_webview2(
                     crash_sentinel.as_deref(),
                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -1045,56 +1071,79 @@
             Event::UserEvent(AppEvent::CreatePopupWindow) => {
                 #[cfg(windows)]
                 {
-                    let pendings: Vec<PendingPopup> =
-                        PENDING_POPUPS.with(|q| q.borrow_mut().drain(..).collect());
-                    for pending in pendings {
+                    let (pending, has_more) = PENDING_POPUPS.with(|q| {
+                        let mut q = q.borrow_mut();
+                        (q.pop_front(), !q.is_empty())
+                    });
+                    if has_more {
+                        let _ = proxy_main.send_event(AppEvent::CreatePopupWindow);
+                    }
+                    if let Some(pending) = pending {
                         if pending.incognito && !state.tab_manager.has_incognito() {
                             let _ = unsafe { pending.deferral.Complete() };
-                            continue;
-                        }
-                        let id = next_popup_id;
-                        next_popup_id = next_popup_id.wrapping_add(1).max(1);
-                        let web_ctx = if pending.incognito {
-                            incognito_web_context.as_mut().unwrap()
                         } else {
-                            content_web_context.as_mut().unwrap()
-                        };
-                        let popup = spawn_popup_window(
-                            elwt,
-                            &window,
-                            pending,
-                            state.tab_manager.active_tab_id.as_deref(),
-                            id,
-                            proxy_main.clone(),
-                            web_ctx,
-                            &browser_args,
-                            webview_theme(&state.settings.appearance.theme),
-                            state.trust.clone(),
-                        );
-                        if let Some(p) = popup {
-                            if p.is_pip() {
-                                auto_pip_prompt = None;
-                                for (&old_id, existing) in popups.iter_mut().filter(|(_, p)| p.is_pip()) {
-                                    existing.request_pip_close(old_id, &proxy_main, &rt, false);
-                                }
-                                if let Some(opener) = p.opener_tab_id() {
-                                    set_pip_owner(opener, Some(id), true);
-                                }
-                            }
-                            if p.incognito {
-                                set_screenshot_protection(
-                                    p.window.hwnd() as isize,
-                                    incognito_capture_blocked(&state),
-                                );
-                            }
-                            layout_popup(&p);
-                            if p.is_auto_entered() {
-                                show_window_no_activate(&p.window);
+                            let id = next_popup_id;
+                            next_popup_id = next_popup_id.wrapping_add(1).max(1);
+                            let web_ctx = if pending.incognito {
+                                incognito_web_context.as_mut().unwrap()
                             } else {
-                                p.window.set_visible(true);
-                            }
-                            popups.insert(id, p);
+                                content_web_context.as_mut().unwrap()
+                            };
+                            start_spawn_popup_window(
+                                elwt,
+                                &window,
+                                pending,
+                                state.tab_manager.active_tab_id.as_deref(),
+                                id,
+                                proxy_main.clone(),
+                                web_ctx,
+                                &browser_args,
+                                webview_theme(&state.settings.appearance.theme),
+                                state.trust.clone(),
+                            );
                         }
+                    }
+                }
+            }
+
+            Event::UserEvent(AppEvent::PopupWebViewReady { id }) => {
+                #[cfg(windows)]
+                {
+                    let opener_alive = |tid: &str| {
+                        state.tab_manager.get_tab(tid).is_some()
+                            || tid
+                                .strip_prefix("__app__:")
+                                .is_some_and(|url| app_panel_views.contains_key(url))
+                    };
+                    if let Some(p) = finalize_popup_window(
+                        id,
+                        state.tab_manager.active_tab_id.as_deref(),
+                        state.tab_manager.has_incognito(),
+                        opener_alive,
+                        proxy_main.clone(),
+                    ) {
+                        if p.is_pip() {
+                            auto_pip_prompt = None;
+                            for (&old_id, existing) in popups.iter_mut().filter(|(_, p)| p.is_pip()) {
+                                existing.request_pip_close(old_id, &proxy_main, &rt, false);
+                            }
+                            if let Some(opener) = p.opener_tab_id() {
+                                set_pip_owner(opener, Some(id), true);
+                            }
+                        }
+                        if p.incognito {
+                            set_screenshot_protection(
+                                p.window.hwnd() as isize,
+                                incognito_capture_blocked(&state),
+                            );
+                        }
+                        layout_popup(&p);
+                        if p.is_auto_entered() {
+                            show_window_no_activate(&p.window);
+                        } else {
+                            p.window.set_visible(true);
+                        }
+                        popups.insert(id, p);
                     }
                 }
             }
@@ -1246,6 +1295,7 @@
             }
 
             Event::UserEvent(AppEvent::PopupDrag { id }) => {
+                let _wd_pause = pause_watchdog();
                 if let Some(p) = auto_pip_prompt.as_ref().filter(|p| p.id == id) {
                     let _ = p.window.drag_window();
                 } else if let Some(p) = popups.get(&id) {
@@ -1500,6 +1550,8 @@
                 #[cfg(windows)]
                 {
                     let _ = auth_window.take();
+                    clear_pending_popups(false);
+                    clear_inflight_popups(false);
                 }
                 popups.clear();
                 close_chrome_controller(&chrome);
@@ -1507,6 +1559,7 @@
                 incognito_ubol.close_pages();
                 #[cfg(windows)]
                 legacy_hosts.clear();
+                main_watchdog.shutdown();
                 shutdown_webview2(
                     crash_sentinel.as_deref(),
                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -2567,6 +2620,34 @@
                         serde_json::json!(count)
                     ));
                     return;
+                }
+                if let AppEvent::ContentBlurReady {
+                    seq,
+                    more_pending,
+                    ..
+                } = &mut app_event
+                {
+                    let seq = *seq;
+                    if seq != 0 {
+                        let (is_current, needs_retry) = {
+                            let mut gate = BLUR_CAPTURE_GATE
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            (gate.is_current(seq), gate.finish(seq))
+                        };
+                        if needs_retry {
+                            *more_pending = dispatch_blur_capture(
+                                &state,
+                                &content_views,
+                                &chrome,
+                                &proxy_main,
+                                &rt,
+                            );
+                        }
+                        if !is_current {
+                            return;
+                        }
+                    }
                 }
                 if let AppEvent::UbolDisabled { generation, incognito } = &app_event {
                     let gate = if *incognito { &mut incognito_ubol } else { &mut normal_ubol };
@@ -3629,29 +3710,18 @@
                             }
                         }
                         TabAction::CaptureContentBlur => {
-                            let captured = if let Some(id) = &state.tab_manager.active_tab_id {
-                                if let Some(wv) = content_views.get(id) {
-                                    capture_content_blur(wv, proxy_main.clone(), false);
-                                    true
-                                } else if state.glass_active
-                                    && !state.chrome_overlay_open
-                                    && state
-                                        .tab_manager
-                                        .active_tab()
-                                        .is_some_and(|t| t.is_neura_page())
-                                {
-                                    capture_content_blur(&chrome, proxy_main.clone(), true);
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-                            if !captured {
+                            if !dispatch_blur_capture(
+                                &state,
+                                &content_views,
+                                &chrome,
+                                &proxy_main,
+                                &rt,
+                            ) {
                                 let _ = proxy_main.send_event(AppEvent::ContentBlurReady {
                                     data_url: String::new(),
                                     from_chrome: false,
+                                    seq: 0,
+                                    more_pending: false,
                                 });
                             }
                         }
@@ -4318,6 +4388,11 @@
                                 save_session(&state);
                                 push_cloud_sync(&state, &mut sync_dirty, sync_engine.as_ref(), !new_window);
                                 save_open_cookies(&content_views, &state, &data_dir);
+                                #[cfg(windows)]
+                                {
+                                    clear_pending_popups(false);
+                                    clear_inflight_popups(false);
+                                }
                                 popups.clear();
                                 close_secondary_windows(&data_dir);
                                 // First, because the new process only waits a few seconds for this one.
@@ -4331,6 +4406,7 @@
                                 incognito_ubol.close_pages();
                                 #[cfg(windows)]
                                 legacy_hosts.clear();
+                                main_watchdog.shutdown();
                                 shutdown_webview2(
                                     crash_sentinel.as_deref(),
                                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -4412,6 +4488,8 @@
                             #[cfg(windows)]
                             {
                                 let _ = auth_window.take();
+                                clear_pending_popups(false);
+                                clear_inflight_popups(false);
                             }
                             popups.clear();
                             close_chrome_controller(&chrome);
@@ -4419,6 +4497,7 @@
                             incognito_ubol.close_pages();
                             #[cfg(windows)]
                             legacy_hosts.clear();
+                            main_watchdog.shutdown();
                             shutdown_webview2(
                                 crash_sentinel.as_deref(),
                                 &[webview_data_dir.as_path(), incognito_data_dir.as_path()],
@@ -4551,7 +4630,10 @@
                                 if let Some(dir) = default_dir {
                                     dlg = dlg.set_directory(dir);
                                 }
-                                if let Some(dest) = dlg.save_file() {
+                                if let Some(dest) = {
+                                    let _wd_pause = pause_watchdog();
+                                    dlg.save_file()
+                                } {
                                     let dest_str = dest.to_string_lossy().to_string();
                                     let fname = dest
                                         .file_name()
@@ -5265,6 +5347,10 @@
                 }
             }
 
+            #[cfg(windows)]
+            Event::WindowEvent { window_id, .. }
+                if INFLIGHT_POPUPS.with(|m| m.borrow().values().any(|p| p.window.id() == window_id)) => {}
+
             Event::WindowEvent {
                 window_id, event, ..
             } if popups.values().any(|p| p.window.id() == window_id) => {
@@ -5601,6 +5687,8 @@
                 #[cfg(windows)]
                 {
                     let _ = auth_window.take();
+                    clear_pending_popups(false);
+                    clear_inflight_popups(false);
                 }
                 popups.clear();
                 close_chrome_controller(&chrome);
@@ -5608,6 +5696,7 @@
                 incognito_ubol.close_pages();
                 #[cfg(windows)]
                 legacy_hosts.clear();
+                main_watchdog.shutdown();
                 shutdown_webview2(
                     crash_sentinel.as_deref(),
                     &[webview_data_dir.as_path(), incognito_data_dir.as_path()],

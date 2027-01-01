@@ -1497,6 +1497,7 @@ pub fn handle_chrome_command(
                 && value.is_empty()
                 && !remove
             {
+                let _wd_pause = crate::runtime::pause_watchdog();
                 let picked = rfd::FileDialog::new()
                     .set_title(if kind == "java" {
                         "Select java.exe or javaw.exe"
@@ -5349,6 +5350,7 @@ fn import_passwords_csv(state: &AppState, chrome: &WebView) {
             serde_json::to_string(message).unwrap_or_default()
         ));
     };
+    let _wd_pause = crate::runtime::pause_watchdog();
     let Some(path) = rfd::FileDialog::new()
         .set_title("Import passwords from CSV")
         .add_filter("Password CSV", &["csv"])
@@ -5391,6 +5393,7 @@ fn import_passwords_csv(state: &AppState, chrome: &WebView) {
     }
     notify("showSuccess", &message);
     if summary.added + summary.existing > 0 {
+        let _wd_pause = crate::runtime::pause_watchdog();
         let delete = rfd::MessageDialog::new()
             .set_title("Delete the CSV file?")
             .set_description(format!(
@@ -6523,11 +6526,13 @@ pub fn handle_app_event_inner(
         AppEvent::ContentBlurReady {
             data_url,
             from_chrome,
+            more_pending,
+            ..
         } => {
             let url_js = serde_json::to_string(&data_url).unwrap_or_default();
             let _ = chrome.evaluate_script(&format!(
-                "window.__neura && window.__neura.setContentBlur({}, {})",
-                url_js, from_chrome
+                "window.__neura && window.__neura.setContentBlur({}, {}, {})",
+                url_js, from_chrome, more_pending
             ));
             None
         }
@@ -8409,6 +8414,7 @@ pub fn normalize_homepage(input: &str) -> String {
 }
 
 fn pick_download_folder(current: &str) -> Option<String> {
+    let _wd_pause = crate::runtime::pause_watchdog();
     let mut dlg = rfd::FileDialog::new().set_title("Choose download folder");
     let cur = current.trim();
     if !cur.is_empty() {
