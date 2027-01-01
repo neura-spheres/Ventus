@@ -805,5 +805,10 @@ mod tests {
                     .contains("if (!isChromeRenderedPage()) {\r\n    _popupBlurInFlight = true;"),
             "openSettings must skip CaptureBlurBackdrop on chrome-rendered pages"
         );
+        assert!(
+            html.contains("function invalidateChromeBlur(")
+                && html.contains("_chromeBlurCapturedGen !== _chromeBlurDirtyGen"),
+            "chrome blur invalidation must stay sticky across in-flight captures, open popups, and timer resets"
+        );
     }
 }

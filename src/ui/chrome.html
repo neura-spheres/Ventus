@@ -8176,7 +8176,12 @@ function clearChromeOverlay(owner) {
 function dropPopupBlur(owner) {
   if (!_popupBlurRects.delete(owner)) return;
   if (!_popupBlurRects.size && !isChromeRenderedPage()) clearAllPopupBlur(false);
-  else syncPopupBlurStage();
+  else {
+    syncPopupBlurStage();
+    if (!_popupBlurRects.size && isChromeRenderedPage() && _chromeBlurCapturedGen !== _chromeBlurDirtyGen) {
+      scheduleChromeBlurPreWarm(120);
+    }
+  }
 }
 
 const GLASS_BLUR_OWNERS = new Set([
@@ -8192,6 +8197,9 @@ let _popupBlurInFlightAt = 0;
 let _popupBlurTabKey = '';
 let _popupBlurCapturedAt = 0;
 let _chromeBlurPreWarmTimer = 0;
+let _chromeBlurDirtyGen = 0;
+let _chromeBlurCaptureGen = 0;
+let _chromeBlurCapturedGen = -1;
 const POPUP_BLUR_PRECAPTURE_TTL = 1800;
 const POPUP_BLUR_INFLIGHT_TIMEOUT = 2500;
 
@@ -8303,6 +8311,7 @@ function sendBlurCapture(tabKey) {
   _popupBlurTabKey = tabKey;
   _popupBlurInFlight = true;
   _popupBlurInFlightAt = Date.now();
+  _chromeBlurCaptureGen = _chromeBlurDirtyGen;
   _frostShotUrl = sidebarInPicture() ? null : state.active_url || '';
   send('CaptureBlurBackdrop');
 }
@@ -8422,11 +8431,14 @@ async function takeSidebarFrostShot(dataUrl, fromChrome) {
 }
 
 function preCapturePopupBlur(urgent, force = false) {
+  if (force && isChromeRenderedPage()) _chromeBlurDirtyGen++;
   if (!shouldUsePopupContentBlur() || _popupBlurRects.size > 0 || isPopupBlurInFlight()) {
     return;
   }
   const tabKey = (state.active_tab_id || '') + '|' + (state.active_url || '');
-  if (!force && _popupBlurDataUrl && _popupBlurTabKey === tabKey) {
+  const chromeStale = isChromeRenderedPage()
+    && (!_popupBlurFromChrome || _chromeBlurCapturedGen !== _chromeBlurDirtyGen);
+  if (!force && !chromeStale && _popupBlurDataUrl && _popupBlurTabKey === tabKey) {
     // Chrome-rendered pages (neura://newtab, etc.) are static until explicitly invalidated
     // by navigation, scroll, resize, or theme/wallpaper changes; re-capturing on toolbar
     // hover/click stalls the chrome WebView for ~600 ms via full-screen PNG CapturePreview.
@@ -8439,6 +8451,7 @@ function preCapturePopupBlur(urgent, force = false) {
 }
 
 function scheduleChromeBlurPreWarm(delayMs = 180, force = false) {
+  if (force && isChromeRenderedPage()) _chromeBlurDirtyGen++;
   if (_chromeBlurPreWarmTimer) {
     clearTimeout(_chromeBlurPreWarmTimer);
     _chromeBlurPreWarmTimer = 0;
@@ -8449,18 +8462,18 @@ function scheduleChromeBlurPreWarm(delayMs = 180, force = false) {
     && (window._lastNavLoading || !document.getElementById('app').classList.contains('sidebar-auto-hide'))) return;
   _chromeBlurPreWarmTimer = setTimeout(() => {
     _chromeBlurPreWarmTimer = 0;
-    preCapturePopupBlur(true, force);
+    preCapturePopupBlur(true);
   }, delayMs);
 }
 
+function invalidateChromeBlur(delayMs = 180) {
+  if (!isChromeRenderedPage()) return;
+  _chromeBlurDirtyGen++;
+  scheduleChromeBlurPreWarm(delayMs);
+}
+
 function refreshChromeBlurIfIdle() {
-  if (isChromeRenderedPage() && shouldUsePopupContentBlur() && !_popupBlurRects.size) {
-    if (_popupBlurFromChrome) {
-      _popupBlurDataUrl = '';
-      _popupBlurCapturedAt = 0;
-    }
-    scheduleChromeBlurPreWarm();
-  }
+  invalidateChromeBlur(180);
 }
 
 function requestPopupContentBlur(force) {
@@ -8497,6 +8510,7 @@ function clearAllPopupBlur(keepRects) {
   _popupBlurInFlightAt = 0;
   _popupBlurTabKey = '';
   _popupBlurCapturedAt = 0;
+  _chromeBlurCapturedGen = -1;
   if (!keepRects) _popupBlurRects.clear();
   const stage = document.getElementById('popup-blur-stage');
   if (stage) {
@@ -9101,7 +9115,14 @@ window.__neura = {
       _popupBlurInFlight = false;
       _popupBlurInFlightAt = 0;
     }
-    if (!dataUrl) return;
+    const chromeDirtyWhileInFlight = !morePending
+      && !!fromChrome
+      && isChromeRenderedPage()
+      && _chromeBlurCaptureGen !== _chromeBlurDirtyGen;
+    if (!dataUrl) {
+      if (chromeDirtyWhileInFlight && !_popupBlurRects.size) scheduleChromeBlurPreWarm(120);
+      return;
+    }
     if (document.getElementById('settings-overlay').classList.contains('open')) {
       if (fromChrome) return;
       const el = document.getElementById('content-blur');
@@ -9116,7 +9137,11 @@ window.__neura = {
       _popupBlurDataUrl = dataUrl;
       _popupBlurFromChrome = !!fromChrome;
       _popupBlurCapturedAt = Date.now();
+      if (fromChrome) _chromeBlurCapturedGen = _chromeBlurCaptureGen;
       if (_popupBlurRects.size) syncPopupBlurStage(false);
+    }
+    if (chromeDirtyWhileInFlight && !_popupBlurRects.size) {
+      scheduleChromeBlurPreWarm(120);
     }
   },
   clearContentBlur() {
@@ -14661,11 +14686,13 @@ function setAppsFilter(id) {
   renderAppsBody();
   const root = document.getElementById('apps-placeholder');
   if (root) root.scrollTop = 0;
+  invalidateChromeBlur(180);
 }
 
 function onAppsSearch(v) {
   appsQuery = v || '';
   renderAppsBody();
+  invalidateChromeBlur(220);
 }
 
 function appIconCandidates(it) {
@@ -14876,6 +14903,7 @@ function setNewtabBg(css) {
   if (newtabBgCss === next) return;
   newtabBgCss = next;
   root.style.setProperty('--nt-bg-image', next);
+  invalidateChromeBlur(180);
 }
 
 const NT_NATURE_PHOTOS = [

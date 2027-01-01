@@ -1089,24 +1089,19 @@
                             } else {
                                 content_web_context.as_mut().unwrap()
                             };
-                            if start_spawn_popup_window(
+                            start_spawn_popup_window(
                                 elwt,
                                 &window,
                                 pending,
                                 state.tab_manager.active_tab_id.as_deref(),
                                 id,
                                 proxy_main.clone(),
+                                &rt,
                                 web_ctx,
                                 &browser_args,
                                 webview_theme(&state.settings.appearance.theme),
                                 state.trust.clone(),
-                            ) {
-                                let proxy_timeout = proxy_main.clone();
-                                rt.spawn(async move {
-                                    tokio::time::sleep(POPUP_BUILD_TIMEOUT).await;
-                                    let _ = proxy_timeout.send_event(AppEvent::PopupBuildTimeout { id });
-                                });
-                            }
+                            );
                         }
                     }
                 }

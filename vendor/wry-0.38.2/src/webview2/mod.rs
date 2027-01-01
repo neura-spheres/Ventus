@@ -5,8 +5,8 @@
 mod drag_drop;
 
 use std::{
-  borrow::Cow, cell::RefCell, collections::HashSet, fmt::Write, iter::once,
-  os::windows::prelude::OsStrExt, path::PathBuf, rc::Rc, sync::mpsc,
+  borrow::Cow, cell::RefCell, fmt::Write, iter::once, os::windows::prelude::OsStrExt,
+  path::PathBuf, rc::Rc, sync::mpsc,
 };
 
 use http::{Request, Response as HttpResponse, StatusCode};
@@ -144,43 +144,35 @@ impl InnerWebView {
 
       let handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
         move |error_code, controller| {
-          let finish_err = |err: Error, controller: Option<&ICoreWebView2Controller>, on_ready: Box<dyn FnOnce(Result<Self>)>| {
-            if let Some(c) = controller {
-              let _ = unsafe { c.Close() };
+          let mut ctrl = None;
+          let prep = (|| -> Result<(ICoreWebView2Controller, ICoreWebView2)> {
+            error_code?;
+            let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+            ctrl = Some(controller.clone());
+            if unsafe { !win32wm::IsWindow(parent).as_bool() || !win32wm::IsWindow(hwnd).as_bool() }
+            {
+              return Err(Error::WebView2Error(webview2_com::Error::TaskCanceled));
             }
-            if unsafe { win32wm::IsWindow(hwnd).as_bool() } {
-              let _ = unsafe { DestroyWindow(hwnd) };
-            }
-            on_ready(Err(err));
-          };
-          let on_ready: Box<dyn FnOnce(Result<Self>)> = Box::new(on_ready);
-          if let Err(err) = error_code {
-            finish_err(err.into(), None, on_ready);
-            return Ok(());
-          }
-          let Some(controller) = controller else {
-            finish_err(windows::core::Error::from(E_POINTER).into(), None, on_ready);
-            return Ok(());
-          };
-          if unsafe { !win32wm::IsWindow(parent).as_bool() || !win32wm::IsWindow(hwnd).as_bool() } {
-            finish_err(
-              Error::WebView2Error(webview2_com::Error::TaskCanceled),
-              Some(&controller),
-              on_ready,
-            );
-            return Ok(());
-          }
+            let webview = Self::init_webview_before_scripts(
+              hwnd,
+              &mut attributes,
+              &env,
+              &controller,
+              &pl_attrs,
+            )?;
+            Ok((controller, webview))
+          })();
 
-          let (webview, scheme, custom_protocols) = match Self::init_webview_before_scripts(
-            hwnd,
-            &mut attributes,
-            &env,
-            &controller,
-            &pl_attrs,
-          ) {
-            Ok(parts) => parts,
+          let (controller, webview) = match prep {
+            Ok(pair) => pair,
             Err(err) => {
-              finish_err(err, Some(&controller), on_ready);
+              if let Some(c) = ctrl {
+                let _ = unsafe { c.Close() };
+              }
+              if unsafe { win32wm::IsWindow(hwnd).as_bool() } {
+                let _ = unsafe { DestroyWindow(hwnd) };
+              }
+              on_ready(Err(err));
               return Ok(());
             }
           };
@@ -188,57 +180,46 @@ impl InnerWebView {
           // Never call `wait_with_pump` inside a WebView2 completion callback: WebView2
           // blocks dispatching subsequent completion handlers until this callback returns,
           // which deadlocks `AddScriptToExecuteOnDocumentCreated` and stalls the controller.
-          let mut scripts = std::collections::VecDeque::with_capacity(
-            1 + attributes.initialization_scripts.len(),
-          );
-          scripts.push_back(String::from(IPC_INIT_SCRIPT));
-          scripts.extend(std::mem::take(&mut attributes.initialization_scripts));
-
+          let scripts = once(String::from(IPC_INIT_SCRIPT))
+            .chain(std::mem::take(&mut attributes.initialization_scripts));
           let webview_for_scripts = webview.clone();
-          Self::add_scripts_async(
-            webview_for_scripts,
-            scripts,
-            Box::new(move |script_res| {
-              let built = (|| -> Result<Self> {
-                script_res?;
-                if unsafe {
-                  !win32wm::IsWindow(parent).as_bool() || !win32wm::IsWindow(hwnd).as_bool()
-                } {
-                  return Err(Error::WebView2Error(webview2_com::Error::TaskCanceled));
-                }
-                Self::finish_init_webview(
-                  parent,
-                  hwnd,
-                  bounds,
-                  attributes,
-                  &env,
-                  &controller,
-                  &webview,
-                  scheme,
-                  &custom_protocols,
-                  true,
-                )?;
-                let drag_drop_controller =
-                  drop_handler.map(|handler| DragDropController::new(hwnd, handler));
-                Ok(Self {
-                  parent: RefCell::new(parent),
-                  hwnd,
-                  controller: controller.clone(),
-                  is_child: true,
-                  webview,
-                  env,
-                  drag_drop_controller,
-                })
-              })();
-              if built.is_err() {
-                let _ = unsafe { controller.Close() };
-                if unsafe { win32wm::IsWindow(hwnd).as_bool() } {
-                  let _ = unsafe { DestroyWindow(hwnd) };
-                }
+          Self::add_scripts_async(webview_for_scripts, scripts, move |script_res| {
+            let built = (|| -> Result<Self> {
+              script_res?;
+              if unsafe {
+                !win32wm::IsWindow(parent).as_bool() || !win32wm::IsWindow(hwnd).as_bool()
+              } {
+                return Err(Error::WebView2Error(webview2_com::Error::TaskCanceled));
               }
-              on_ready(built);
-            }),
-          );
+              Self::finish_init_webview(
+                parent,
+                bounds,
+                attributes,
+                &env,
+                &controller,
+                &webview,
+                true,
+              )?;
+              let drag_drop_controller =
+                drop_handler.map(|handler| DragDropController::new(hwnd, handler));
+              Ok(Self {
+                parent: RefCell::new(parent),
+                hwnd,
+                controller: controller.clone(),
+                is_child: true,
+                webview,
+                env,
+                drag_drop_controller,
+              })
+            })();
+            if built.is_err() {
+              let _ = unsafe { controller.Close() };
+              if unsafe { win32wm::IsWindow(hwnd).as_bool() } {
+                let _ = unsafe { DestroyWindow(hwnd) };
+              }
+            }
+            on_ready(built);
+          });
           Ok(())
         },
       ));
@@ -520,7 +501,7 @@ impl InnerWebView {
     env: &ICoreWebView2Environment,
     controller: &ICoreWebView2Controller,
     pl_attrs: &super::PlatformSpecificWebViewAttributes,
-  ) -> Result<(ICoreWebView2, &'static str, HashSet<String>)> {
+  ) -> Result<ICoreWebView2> {
     let webview = unsafe { controller.CoreWebView2()? };
 
     // Theme
@@ -556,34 +537,35 @@ impl InnerWebView {
     // asynchronously via `add_scripts_async` in `new_as_child_async`).
     unsafe { Self::attach_ipc_message_handler(&webview, attributes, &mut token)? };
 
-    // Custom protocols handler
-    let scheme = if pl_attrs.use_https { "https" } else { "http" };
-    let custom_protocols: HashSet<String> = attributes
-      .custom_protocols
-      .iter()
-      .map(|n| n.0.clone())
-      .collect();
+    // Custom protocols handler (rewrite `attributes.url` in-place before draining protocols)
     if !attributes.custom_protocols.is_empty() {
+      let scheme = if pl_attrs.use_https { "https" } else { "http" };
+      if let Some(url) = attributes.url.as_mut() {
+        if let Some(pos) = url.find("://") {
+          let name = &url[..pos];
+          if attributes.custom_protocols.iter().any(|(n, _)| n == name) {
+            // WebView2 supports non-standard protocols only on Windows 10+, so we have to use this workaround
+            // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/73
+            *url = url.replace(&format!("{name}://"), &format!("{scheme}://{name}."));
+          }
+        }
+      }
       unsafe {
         Self::attach_custom_protocol_handler(&webview, env, hwnd, scheme, attributes, &mut token)?
       };
     }
 
-    Ok((webview, scheme, custom_protocols))
+    Ok(webview)
   }
 
   #[inline]
-  #[allow(clippy::too_many_arguments)]
   fn finish_init_webview(
     parent: HWND,
-    _hwnd: HWND,
     bounds: Rect,
     attributes: WebViewAttributes,
     env: &ICoreWebView2Environment,
     controller: &ICoreWebView2Controller,
     webview: &ICoreWebView2,
-    scheme: &'static str,
-    custom_protocols: &HashSet<String>,
     is_child: bool,
   ) -> Result<()> {
     let mut token = EventRegistrationToken::default();
@@ -609,16 +591,7 @@ impl InnerWebView {
     }
 
     // Navigation
-    if let Some(mut url) = attributes.url {
-      if let Some(pos) = url.find("://") {
-        let name = &url[..pos];
-        if custom_protocols.contains(name) {
-          // WebView2 supports non-standard protocols only on Windows 10+, so we have to use this workaround
-          // See https://github.com/MicrosoftEdge/WebView2Feedback/issues/73
-          url = url.replace(&format!("{name}://"), &format!("{scheme}://{name}."))
-        }
-      }
-
+    if let Some(url) = attributes.url {
       if let Some(headers) = attributes.headers {
         load_url_with_headers(webview, env, &url, headers)?;
       } else {
@@ -664,7 +637,7 @@ impl InnerWebView {
     pl_attrs: super::PlatformSpecificWebViewAttributes,
     is_child: bool,
   ) -> Result<ICoreWebView2> {
-    let (webview, scheme, custom_protocols) =
+    let webview =
       Self::init_webview_before_scripts(hwnd, &mut attributes, env, controller, &pl_attrs)?;
 
     // Initialize scripts (IPC bridge first, then user initialization scripts)
@@ -673,18 +646,7 @@ impl InnerWebView {
       Self::add_script_to_execute_on_document_created(&webview, js)?;
     }
 
-    Self::finish_init_webview(
-      parent,
-      hwnd,
-      bounds,
-      attributes,
-      env,
-      controller,
-      &webview,
-      scheme,
-      &custom_protocols,
-      is_child,
-    )?;
+    Self::finish_init_webview(parent, bounds, attributes, env, controller, &webview, is_child)?;
 
     Ok(webview)
   }
@@ -1326,12 +1288,12 @@ impl InnerWebView {
     .map_err(Into::into)
   }
 
-  fn add_scripts_async(
-    webview: ICoreWebView2,
-    mut scripts: std::collections::VecDeque<String>,
-    on_done: Box<dyn FnOnce(Result<()>)>,
-  ) {
-    let Some(js) = scripts.pop_front() else {
+  fn add_scripts_async<I, F>(webview: ICoreWebView2, mut scripts: I, on_done: F)
+  where
+    I: Iterator<Item = String> + 'static,
+    F: FnOnce(Result<()>) + 'static,
+  {
+    let Some(js) = scripts.next() else {
       on_done(Ok(()));
       return;
     };

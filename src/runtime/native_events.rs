@@ -1409,6 +1409,18 @@ impl wry::raw_window_handle::HasWindowHandle for RawParentHwnd {
 }
 
 #[cfg(windows)]
+struct AbortOnDrop(Option<tokio::task::AbortHandle>);
+
+#[cfg(windows)]
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+#[cfg(windows)]
 struct InflightPopup {
     // Declared BEFORE `window` so child WebView2 controllers close before the parent HWND is destroyed.
     slots: PopupBuildSlots<WebView>,
@@ -1424,6 +1436,7 @@ struct InflightPopup {
     content_ms: Option<u64>,
     bar_ms: Option<u64>,
     trust: crate::browser::trust::Shared,
+    timeout_abort: AbortOnDrop,
 }
 
 #[cfg(windows)]
@@ -1456,14 +1469,24 @@ const POPUP_BUILD_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[cfg(windows)]
 fn timeout_inflight_popup(id: u64) {
-    let timed_out = INFLIGHT_POPUPS.with(|m| m.borrow_mut().remove(&id));
+    let timed_out = INFLIGHT_POPUPS.with(|m| {
+        let mut map = m.borrow_mut();
+        // If both controllers already settled, let the queued PopupWebViewReady finish it.
+        if map
+            .get(&id)
+            .is_some_and(|p| p.slots.content.is_some() && p.slots.bar.is_some())
+        {
+            return None;
+        }
+        map.remove(&id)
+    });
     if let Some(p) = timed_out {
         tracing::warn!(
             target: "ventus::perf",
             id,
             incognito = p.incognito,
-            content_ready = p.slots.has_content(),
-            bar_ready = p.slots.has_bar(),
+            content_ready = p.slots.content.is_some(),
+            bar_ready = p.slots.bar.is_some(),
             elapsed_ms = p.started.elapsed().as_millis() as u64,
             "popup WebView async creation timed out; releasing deferral to unblock opener"
         );
@@ -1479,11 +1502,12 @@ fn start_spawn_popup_window(
     active: Option<&str>,
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
+    rt: &tokio::runtime::Runtime,
     web_context: &mut wry::WebContext,
     browser_args: &str,
     theme: WebViewTheme,
     trust: crate::browser::trust::Shared,
-) -> bool {
+) {
     let started = Instant::now();
     let deferral = DeferralGuard(Some(pending.deferral));
     let pip_hint = if pending.is_blank {
@@ -1498,13 +1522,13 @@ fn start_spawn_popup_window(
         let opener_tab_id = pending.opener_tab_id.clone().unwrap_or_default();
         if auto_pip_returned(hint.trigger == PipTrigger::TabSwitch, &opener_tab_id, active) {
             let _ = unsafe { pending.args.SetHandled(true) };
-            return false;
+            return;
         }
         if hint.trigger != PipTrigger::Manual {
             match current_permission_action(&hint.origin, "auto_pip").as_str() {
                 "block" => {
                     let _ = unsafe { pending.args.SetHandled(true) };
-                    return false;
+                    return;
                 }
                 _ if hint.trigger == PipTrigger::TabSwitch => {}
                 "allow" if !pending.incognito => {}
@@ -1528,7 +1552,7 @@ fn start_spawn_popup_window(
             .with_undecorated_shadow(false)
             .build(elwt)
         else {
-            return false;
+            return;
         };
         window.set_outer_position(tao::dpi::PhysicalPosition::new(rect.x, rect.y));
         keep_pip_frameless(&window);
@@ -1575,7 +1599,7 @@ fn start_spawn_popup_window(
             .with_undecorated_shadow(false)
             .build(elwt)
         else {
-            return false;
+            return;
         };
         center_popup(&window, main_window, w, total_h);
         set_window_corners(&window, false);
@@ -1634,11 +1658,12 @@ fn start_spawn_popup_window(
                 content_ms: None,
                 bar_ms: None,
                 trust,
+                timeout_abort: AbortOnDrop(None),
             },
         );
     });
 
-    let content_started = build_popup_content_webview_async(
+    let start_res = build_popup_content_webview_async(
         &parent_hwnd,
         content_rect,
         web_context,
@@ -1646,29 +1671,42 @@ fn start_spawn_popup_window(
         theme,
         id,
         proxy.clone(),
-    );
-    let bar_started = content_started
-        && build_popup_bar_webview_async(
+    )
+    .map_err(|e| ("content", e))
+    .and_then(|()| {
+        build_popup_bar_webview_async(
             &parent_hwnd,
             bar_rect,
             web_context,
-            proxy,
+            proxy.clone(),
             id,
             &bar_html,
             theme,
-        );
-    if !bar_started {
+        )
+        .map_err(|e| ("bar", e))
+    });
+    if let Err((part, error)) = start_res {
         tracing::warn!(
             target: "ventus::perf",
             id,
-            content_started,
+            part,
+            %error,
             "popup async WebView2 creation failed to start"
         );
         let removed = INFLIGHT_POPUPS.with(|m| m.borrow_mut().remove(&id));
         drop(removed);
-        return false;
+        return;
     }
-    INFLIGHT_POPUPS.with(|m| m.borrow().contains_key(&id))
+    INFLIGHT_POPUPS.with(|m| {
+        if let Some(slot) = m.borrow_mut().get_mut(&id) {
+            let proxy_timeout = proxy;
+            let handle = rt.spawn(async move {
+                tokio::time::sleep(POPUP_BUILD_TIMEOUT).await;
+                let _ = proxy_timeout.send_event(AppEvent::PopupBuildTimeout { id });
+            });
+            slot.timeout_abort.0 = Some(handle.abort_handle());
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -1768,11 +1806,11 @@ fn complete_inflight_popup_part(
         "com:popup_bar_ready"
     });
     let part = if is_content { "content" } else { "bar" };
-    let ok = res.is_ok();
+    let mapped = res.map_err(|e| e.to_string());
+    let err_msg = mapped.as_ref().err().cloned();
     let (ready, elapsed_ms) = INFLIGHT_POPUPS.with(|m| {
         if let Some(slot) = m.borrow_mut().get_mut(&id) {
             let elapsed = slot.started.elapsed().as_millis() as u64;
-            let mapped = res.map_err(|e| e.to_string());
             let done = if is_content {
                 slot.content_ms = Some(elapsed);
                 slot.slots.set_content(mapped)
@@ -1785,15 +1823,26 @@ fn complete_inflight_popup_part(
             (false, None)
         }
     });
-    tracing::debug!(
-        target: "ventus::perf",
-        id,
-        part,
-        ok,
-        ready,
-        elapsed_ms = elapsed_ms.unwrap_or(0),
-        "popup async WebView2 controller settled"
-    );
+    if let Some(error) = err_msg {
+        tracing::warn!(
+            target: "ventus::perf",
+            id,
+            part,
+            ready,
+            elapsed_ms = elapsed_ms.unwrap_or(0),
+            %error,
+            "popup async WebView2 controller failed"
+        );
+    } else {
+        tracing::debug!(
+            target: "ventus::perf",
+            id,
+            part,
+            ready,
+            elapsed_ms = elapsed_ms.unwrap_or(0),
+            "popup async WebView2 controller settled"
+        );
+    }
     if ready {
         let _ = proxy.send_event(AppEvent::PopupWebViewReady { id });
     }
@@ -1808,7 +1857,7 @@ fn build_popup_content_webview_async(
     theme: WebViewTheme,
     id: u64,
     proxy: tao::event_loop::EventLoopProxy<AppEvent>,
-) -> bool {
+) -> wry::Result<()> {
     // No URL and no init script: WebView2 navigates this WebView to the popup target itself
     // once it is handed over via SetNewWindow. Same WebContext + browser args as the opener so
     // the new-window handoff is accepted.
@@ -1822,7 +1871,6 @@ fn build_popup_content_webview_async(
         .with_additional_browser_args(browser_args.to_string())
         .with_web_context(web_context)
         .build_as_child_async(move |res| complete_inflight_popup_part(id, true, res, &proxy))
-        .is_ok()
 }
 
 #[cfg(windows)]
@@ -1880,10 +1928,9 @@ fn build_popup_bar_webview_async(
     id: u64,
     html: &str,
     theme: WebViewTheme,
-) -> bool {
+) -> wry::Result<()> {
     popup_bar_builder(window, rect, web_context, proxy.clone(), id, html, theme)
         .build_as_child_async(move |res| complete_inflight_popup_part(id, false, res, &proxy))
-        .is_ok()
 }
 
 #[cfg(windows)]
@@ -2451,25 +2498,27 @@ impl<W> Default for PopupBuildSlots<W> {
 }
 
 impl<W> PopupBuildSlots<W> {
-    fn has_content(&self) -> bool {
-        self.content.is_some()
-    }
-
-    fn has_bar(&self) -> bool {
-        self.bar.is_some()
-    }
-
     fn set_content(&mut self, res: Result<W, String>) -> bool {
+        let failed = res.is_err();
+        let other_failed = self.bar.as_ref().is_some_and(Result::is_err);
         self.content = Some(res);
-        self.bar.is_some()
+        !other_failed && (failed || self.bar.is_some())
     }
 
     fn set_bar(&mut self, res: Result<W, String>) -> bool {
+        let failed = res.is_err();
+        let other_failed = self.content.as_ref().is_some_and(Result::is_err);
         self.bar = Some(res);
-        self.content.is_some()
+        !other_failed && (failed || self.content.is_some())
     }
 
     fn take_ready(self) -> Result<(W, W), String> {
+        if let Some(Err(e)) = self.content {
+            return Err(e);
+        }
+        if let Some(Err(e)) = self.bar {
+            return Err(e);
+        }
         let content = self
             .content
             .ok_or_else(|| "popup content controller missing".to_string())??;
@@ -2609,19 +2658,27 @@ mod pip_tests {
     }
 
     #[test]
-    fn popup_build_slots_require_both_controllers_and_handle_errors() {
+    fn popup_build_slots_require_both_controllers_and_fast_fail_on_error() {
         let mut a = PopupBuildSlots::<&str>::default();
-        assert!(!a.has_content() && !a.has_bar());
+        assert!(a.content.is_none() && a.bar.is_none());
         assert!(!a.set_content(Ok("content_wv")));
-        assert!(a.has_content() && !a.has_bar());
+        assert!(a.content.is_some() && a.bar.is_none());
         assert!(a.set_bar(Ok("bar_wv")));
-        assert!(a.has_content() && a.has_bar());
+        assert!(a.content.is_some() && a.bar.is_some());
         assert_eq!(a.take_ready(), Ok(("content_wv", "bar_wv")));
 
+        // Fast-fail on first error without waiting for the second controller, and do not
+        // dispatch a duplicate ready signal if the second controller also errors later.
         let mut b = PopupBuildSlots::<&str>::default();
-        assert!(!b.set_bar(Ok("bar_wv")));
-        assert!(b.set_content(Err("boom".into())));
-        assert_eq!(b.take_ready(), Err("boom".into()));
+        assert!(b.set_content(Err("content boom".into())));
+        assert!(!b.set_bar(Err("bar boom".into())));
+        assert_eq!(b.take_ready(), Err("content boom".into()));
+
+        // Error on second controller after first succeeded still surfaces cleanly.
+        let mut c = PopupBuildSlots::<&str>::default();
+        assert!(!c.set_content(Ok("content_wv")));
+        assert!(c.set_bar(Err("bar boom".into())));
+        assert_eq!(c.take_ready(), Err("bar boom".into()));
     }
 
     #[test]
